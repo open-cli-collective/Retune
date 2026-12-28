@@ -5,7 +5,7 @@ use crate::{
     player::{lettering, minutes, place, text, Player, SCALE},
 };
 use chrono::{DateTime, Local};
-use gpui::{div, prelude::*, px, App, Context, Div, FocusHandle, SharedString, Task, Window};
+use gpui::{div, prelude::*, px, App, Context, Div, FocusHandle, Task, Window};
 use retune_app::{
     api::{LibrarySources, Services, Track, TrackInfoView},
     tasks,
@@ -31,7 +31,30 @@ pub struct About {
     pub secs: u64,
 }
 
-type Line = (&'static str, String);
+struct Line {
+    /// At most 14 letters.
+    label: &'static str,
+    value: String,
+    /// The last one is long, and has the rest of the window.
+    long: bool,
+}
+
+fn line(label: &'static str, value: impl Into<String>) -> Line {
+    Line {
+        label,
+        value: value.into(),
+        long: false,
+    }
+}
+
+/// Where the track is: a file, or something of Spotify.
+fn source(path: Option<&str>, uri: &str) -> Line {
+    let line = match path {
+        Some(path) => line("File", path),
+        None => line("Spotify ID", uri),
+    };
+    Line { long: true, ..line }
+}
 
 /// Of the library, or only what the list knew.
 struct Shown {
@@ -79,19 +102,16 @@ fn sources(from: &LibrarySources) -> String {
 /// What the list knew. For a track of the library, only until that is read.
 fn outside(about: &About) -> Shown {
     let mut lines = vec![
-        ("Name", about.name.clone()),
-        ("Artist", about.artist.clone()),
-        ("Album", about.album.clone()),
-        ("Time", minutes(about.secs)),
+        line("Name", &about.name),
+        line("Artist", &about.artist),
+        line("Album", &about.album),
+        line("Time", minutes(about.secs)),
     ];
     if about.id.is_none() {
-        lines.push(("In library", "No. Save it to see more".into()));
-        lines.push(match about.uri.strip_prefix("file://") {
-            Some(path) => ("File", path.into()),
-            None => ("Spotify ID", about.uri.clone()),
-        });
+        lines.push(line("In library", "No. Save it to see more"));
+        lines.push(source(about.uri.strip_prefix("file://"), &about.uri));
     }
-    lines.retain(|(_, value)| !value.is_empty());
+    lines.retain(|line| !line.value.is_empty());
     Shown {
         lines,
         stars: 0,
@@ -111,34 +131,30 @@ fn inside(track: Track, info: TrackInfoView) -> Shown {
     };
     let quality = track.bitrate_kbps.map(|rate| format!("{rate} kbps"));
     let kind = [track.kind, quality].into_iter().flatten();
-    let place = match info.local_path {
-        Some(path) => ("File", path),
-        None => ("Spotify ID", info.uri),
-    };
     let skipped = match info.enabled {
         true => "",
         false => "Plays only when you choose it",
     };
     let mut lines = vec![
-        ("Name", info.name),
-        ("Artist", info.art),
-        ("Album", info.alb),
-        ("Track", number),
-        ("Genre", genre),
-        ("Time", minutes(track.duration_secs)),
-        ("Released", track.release_date.unwrap_or_default()),
-        ("Kind", kind.collect::<Vec<_>>().join(", ")),
-        ("Plays", info.play_count.to_string()),
-        (
+        line("Name", info.name),
+        line("Artist", info.art),
+        line("Album", info.alb),
+        line("Track", number),
+        line("Genre", genre),
+        line("Time", minutes(track.duration_secs)),
+        line("Released", track.release_date.unwrap_or_default()),
+        line("Kind", kind.collect::<Vec<_>>().join(", ")),
+        line("Plays", info.play_count.to_string()),
+        line(
             "Last played",
             moment(info.last_played_at, "%b %-d, %Y, %-H:%M", "Never"),
         ),
-        ("Added", moment(info.added_at, "%b %-d, %Y", "Unknown")),
-        ("From", sources(&info.sources)),
-        ("Skipped", skipped.into()),
-        place,
+        line("Added", moment(info.added_at, "%b %-d, %Y", "Unknown")),
+        line("From", sources(&info.sources)),
+        line("Skipped", skipped),
+        source(info.local_path.as_deref(), &info.uri),
     ];
-    lines.retain(|(_, value)| !value.is_empty());
+    lines.retain(|line| !line.value.is_empty());
     Shown {
         lines,
         stars: info
@@ -202,27 +218,24 @@ impl Info {
         }));
     }
 
-    fn line(at: usize, (label, value): &Line) -> Div {
+    fn line(at: usize, line: &Line) -> Div {
         let top = 23. + at as f32 * LINE;
-        let value: SharedString = value.clone().into();
-        // The last one is long, and has the rest of the window.
-        let long = matches!(*label, "File" | "Spotify ID");
-        let height = if long { 3. * LINE } else { LINE };
-        let area = (LEFT, top, WIDTH - LEFT - 12., height);
+        let label = (12., top, LEFT - 14., LINE);
+        let value = (LEFT, top, WIDTH - LEFT - 12., LINE);
         div()
-            .child(text((12., top, LEFT - 14., LINE), 6., art::FAINT, *label))
-            .child(
-                lettering(area, 6., art::GREEN)
-                    .line_height(px(LINE * SCALE))
-                    .when(long, |place| place.whitespace_normal())
-                    .when(!long, |place| place.text_ellipsis())
-                    .child(value),
-            )
+            .child(text(label, 6., art::FAINT, line.label))
+            .child(match line.long {
+                true => lettering(value, 6., art::GREEN)
+                    .h(px(3. * LINE * SCALE))
+                    .whitespace_normal()
+                    .child(line.value.clone()),
+                false => text(value, 6., art::GREEN, line.value.clone()),
+            })
     }
 }
 
 impl Render for Info {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let shown = &self.shown;
         let lines = shown.lines.iter().enumerate();
         let stars = (0..5).map(|star| {
@@ -235,7 +248,7 @@ impl Render for Info {
                 .child(art::icon(art::STAR, color))
         });
         let stars: Vec<_> = stars.collect();
-        frame(TITLE, (WIDTH, HEIGHT), &self.focus)
+        frame(TITLE, (WIDTH, HEIGHT), &self.focus, window)
             .child(place((7., 19., WIDTH - 14., HEIGHT - 44.)).child(art::bevel(false, art::LCD)))
             .children(lines.map(|(at, line)| Self::line(at, line)))
             .when(self.about.id.is_some(), |view| {
@@ -287,7 +300,7 @@ impl Player {
         let services = Arc::clone(&self.services);
         self.open_side(
             |this| &mut this.info,
-            (TITLE, WIDTH, HEIGHT),
+            (TITLE.into(), WIDTH, HEIGHT),
             move |window, cx| Info::new(services, about, window, cx),
             cx,
         );
@@ -307,8 +320,8 @@ mod tests {
         rig.cx.run_until_parked();
         let read = |info: &Info, _: &App| {
             let mut lines = info.shown.lines.iter();
-            let line = lines.find(|(name, _)| *name == label);
-            line.map(|(_, value)| value.clone())
+            let line = lines.find(|line| line.label == label);
+            line.map(|line| line.value.clone())
         };
         rig.cx.update(|cx| window.read_with(cx, read)).unwrap()
     }
@@ -401,7 +414,7 @@ mod tests {
         };
         let labels = |about: &About| -> Vec<_> {
             let lines = outside(about).lines;
-            lines.into_iter().map(|line| line.0).collect()
+            lines.into_iter().map(|line| line.label).collect()
         };
         assert_eq!(labels(&about), ["Name", "Time"]);
         about.id = None;

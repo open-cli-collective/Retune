@@ -2,12 +2,13 @@
 //! the lights show what is saved.
 use crate::{
     art,
-    frame::{frame, named, width_of},
+    frame::frame,
+    label::{fit, in_a_row, labelled, switch, width, width_of, width_of_lit},
     menus::{ConnectSpotify, DisconnectSpotify},
     player::{place, text, words, Area, Player},
 };
 use gpui::{
-    div, prelude::*, rgb, Context, Div, Entity, FocusHandle, SharedString, Stateful, Task, Window,
+    div, prelude::*, Context, Div, Entity, FocusHandle, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
     api::{AudioCacheUsage, PlaybackBackend, Services, SettingsPatch, SettingsView, UserMessage},
@@ -19,6 +20,8 @@ pub const TITLE: &str = "PREFERENCES";
 pub const WIDTH: f32 = 300.;
 pub const HEIGHT: f32 = ACCOUNT + 40.;
 const LEFT: f32 = 78.;
+/// From there to the edge.
+const ROOM: f32 = WIDTH - 7. - LEFT;
 const LINE: f32 = 17.;
 const GB: u64 = 1024 * 1024 * 1024;
 
@@ -43,6 +46,7 @@ macro_rules! choice {
 }
 
 struct Line {
+    /// At most 17 letters.
     label: &'static str,
     choices: Vec<Choice>,
 }
@@ -120,19 +124,19 @@ fn library(now: &SettingsView) -> Vec<Line> {
 /// Its name, how far down it is, and where each choice is.
 type Placed = (&'static str, f32, Vec<(Area, Choice)>);
 
-fn placed(lines: Vec<Line>, mut top: f32) -> Vec<Placed> {
-    let place = |line: Line| {
-        let mut left = LEFT;
-        let choices = line.choices.into_iter().map(|choice| {
-            let area = (left, top, width_of(&choice.name) + 6., 13.);
-            left += area.2 + 3.;
-            (area, choice)
-        });
-        let placed = (line.label, top, choices.collect());
-        top += LINE;
-        placed
+fn placed(lines: Vec<Line>, top: f32, window: &Window) -> Vec<Placed> {
+    let place = |(at, line): (usize, Line)| {
+        let top = top + at as f32 * LINE;
+        let widths = line.choices.iter();
+        let widths = widths.map(|choice| width_of_lit(&choice.name, window));
+        let areas = in_a_row((LEFT, top, 13.), fit(widths.collect(), ROOM));
+        (
+            line.label,
+            top,
+            areas.into_iter().zip(line.choices).collect(),
+        )
     };
-    lines.into_iter().map(place).collect()
+    lines.into_iter().enumerate().map(place).collect()
 }
 
 const AUDIO: f32 = 30.;
@@ -252,12 +256,18 @@ impl Preferences {
         }
     }
 
-    fn line(&self, (label, top, choices): Placed, cx: &mut Context<Self>) -> Div {
+    fn line(
+        &self,
+        at: usize,
+        (label, top, choices): Placed,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
+            .id(("line", at))
             .child(text((12., top, LEFT - 14., 13.), 6., art::BRIGHT, label))
             .children(choices.into_iter().enumerate().map(|(at, (area, choice))| {
                 let Choice { name, on, patch } = choice;
-                lit((label, at), area, name, on)
+                switch(("choice", at), area, name, on)
                     .on_click(cx.listener(move |this, _, _, cx| this.save(patch.clone(), cx)))
             }))
     }
@@ -270,28 +280,25 @@ fn gigabytes(bytes: u64) -> String {
     }
 }
 
-fn lit(id: (&'static str, usize), area: Area, name: String, on: bool) -> Stateful<Div> {
-    let light = if on { art::GREEN } else { art::DIM };
-    named(id, area, "")
-        .child(place((4., area.3 / 2. - 2., 4., 4.)).bg(rgb(light)))
-        .child(text((11., 0., area.2 - 12., area.3), 6., art::BRIGHT, name))
-}
-
 impl Render for Preferences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let player = self.player.read(cx);
         let (now, connection) = (player.settings.clone(), player.connection.clone());
         let heading = |top: f32, name| text((9., top - 13., 120., 12.), 6., art::GOLD, name);
-        let lines = placed(audio(&now), AUDIO)
-            .into_iter()
-            .chain(placed(library(&now), LIBRARY));
-        let lines: Vec<_> = lines.map(|line| self.line(line, cx)).collect();
+        let lines = placed(audio(&now), AUDIO, window).into_iter().chain(placed(
+            library(&now),
+            LIBRARY,
+            window,
+        ));
+        let lines = lines.enumerate();
+        let lines: Vec<_> = lines.map(|(at, line)| self.line(at, line, cx)).collect();
         let others = self
             .usage
             .as_ref()
             .map_or(0, |usage| usage.other_quality_bytes);
         let some = self.usage.as_ref().is_some_and(|usage| usage.bytes > 0);
         let connected = connection.as_ref().is_some_and(|to| to.connected);
+        // At most 24 letters.
         let account = match &connection {
             None => "",
             Some(to) if to.needs_reauth => "New permissions needed",
@@ -299,7 +306,23 @@ impl Render for Preferences {
             Some(_) => "Not connected",
         };
         let reconnect = connection.as_ref().is_some_and(|to| to.needs_reauth);
-        let clear = (LEFT + 74., CACHE - 1., 43., 13.);
+        let used = self.cache_line(now.audio_cache_gb);
+        let mut clear = vec![];
+        if !self.clearing {
+            clear.extend(some.then_some((false, "CLEAR ALL")));
+            clear.extend((others > 0).then_some((true, "CLEAR OTHER QUALITIES")));
+        }
+        let widths = clear.iter().map(|(_, name)| width_of(name, window));
+        let widths = std::iter::once(width(&used, 6., window) + 2.).chain(widths);
+        let mut areas = in_a_row((LEFT, CACHE - 1., 13.), fit(widths.collect(), ROOM)).into_iter();
+        let used = areas.next().map(|area| text(area, 6., art::BRIGHT, used));
+        let clear = clear.into_iter().zip(areas);
+        let clear = clear.map(|((only_others, name), area)| {
+            labelled(("clear", usize::from(only_others)), area, name)
+                .on_click(cx.listener(move |this, _, _, cx| this.clear(only_others, cx)))
+        });
+        let clear: Vec<_> = clear.collect();
+        // At most 77 letters.
         let note = match (&self.problem, now.playback_backend) {
             (Some(problem), _) => (art::GOLD, problem.clone()),
             (None, PlaybackBackend::Connect) => {
@@ -308,28 +331,11 @@ impl Render for Preferences {
             }
             (None, _) => (art::GREEN, "Every change is saved right away.".into()),
         };
-        frame(TITLE, (WIDTH, HEIGHT), &self.focus)
+        frame(TITLE, (WIDTH, HEIGHT), &self.focus, window)
             .child(heading(AUDIO, "AUDIO"))
             .children(lines)
-            .child(text(
-                (LEFT, CACHE - 1., 72., 13.),
-                6.,
-                art::BRIGHT,
-                self.cache_line(now.audio_cache_gb),
-            ))
-            .when(some && !self.clearing, |view| {
-                view.child(
-                    named(("clear", 0), clear, "CLEAR ALL")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear(false, cx))),
-                )
-            })
-            .when(others > 0 && !self.clearing, |view| {
-                let area = (clear.0 + 46., clear.1, 90., 13.);
-                view.child(
-                    named(("clear", 1), area, "CLEAR OTHER QUALITIES")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear(true, cx))),
-                )
-            })
+            .children(used)
+            .children(clear)
             .child(heading(LIBRARY, "LIBRARY"))
             .child(text(
                 (12., ACCOUNT, LEFT - 14., 13.),
@@ -339,14 +345,14 @@ impl Render for Preferences {
             ))
             .child(text((LEFT, ACCOUNT, 90., 13.), 6., art::BRIGHT, account))
             .when(connection.is_some(), |view| {
-                let area = (LEFT + 92., ACCOUNT, 54., 13.);
-                let (name, area) = match connected && !reconnect {
-                    true => ("DISCONNECT", area),
-                    false => ("CONNECT", area),
+                let connect = !connected || reconnect;
+                let name = match connect {
+                    true => "CONNECT",
+                    false => "DISCONNECT",
                 };
-                let connect = name == "CONNECT";
+                let wide = width_of(name, window).clamp(54., ROOM - 92.);
                 view.child(
-                    named(("account", 0), area, name).on_click(
+                    labelled("account", (LEFT + 92., ACCOUNT, wide, 13.), name).on_click(
                         move |_, window, cx| match connect {
                             true => window.dispatch_action(Box::new(ConnectSpotify), cx),
                             false => window.dispatch_action(Box::new(DisconnectSpotify), cx),
@@ -369,7 +375,7 @@ impl Player {
         let (services, player) = (Arc::clone(&self.services), cx.entity());
         self.open_side(
             |this| &mut this.preferences,
-            (TITLE, WIDTH, HEIGHT),
+            (TITLE.into(), WIDTH, HEIGHT),
             move |window, cx| Preferences::new(services, player, window, cx),
             cx,
         );
@@ -382,23 +388,25 @@ mod tests {
     use crate::{menus::ShowPreferences, player::tests::Rig};
 
     /// All of them, from the settings that are saved now.
-    fn choices(rig: &Rig) -> Vec<(Area, Choice)> {
+    fn choices(rig: &mut Rig) -> Vec<(Area, Choice)> {
         let now = rig.services.settings();
-        let lines = placed(audio(&now), AUDIO)
-            .into_iter()
-            .chain(placed(library(&now), LIBRARY));
-        lines.flat_map(|(_, _, choices)| choices).collect()
+        let mut lines = vec![];
+        rig.with(|_, window, _| {
+            lines = placed(audio(&now), AUDIO, window);
+            lines.extend(placed(library(&now), LIBRARY, window));
+        });
+        lines.into_iter().flat_map(|line| line.2).collect()
     }
 
     #[test]
     fn every_choice_fits_in_the_window() {
-        let rig = Rig::open();
+        let mut rig = Rig::open();
         let size = SettingsPatch {
             audio_cache_gb: Some(500),
             ..Default::default()
         };
         tasks::block_on(rig.services.update_settings(size)).unwrap();
-        for ((left, _, width, _), choice) in choices(&rig) {
+        for ((left, _, width, _), choice) in choices(&mut rig) {
             assert!(left + width <= WIDTH - 7., "{}", choice.name);
         }
     }
@@ -425,20 +433,20 @@ mod tests {
             "ADD MY ENTIRE SPOTIFY LIBRARY",
             "CONNECT WHEN RETROAMP STARTS",
         ] {
-            let find = |rig: &Rig| {
+            let find = |rig: &mut Rig| {
                 let mut choices = choices(rig).into_iter();
                 choices.find(|(_, choice)| choice.name == name).unwrap()
             };
-            let ((left, top, width, height), before) = find(&rig);
+            let ((left, top, width, height), before) = find(&mut rig);
             rig.click(left + width / 2., top + height / 2.);
             for _ in 0..800 {
                 rig.cx.run_until_parked();
-                if find(&rig).1.on != before.on {
+                if find(&mut rig).1.on != before.on {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            assert_ne!(find(&rig).1.on, before.on, "{name}");
+            assert_ne!(find(&mut rig).1.on, before.on, "{name}");
         }
         let now = rig.services.settings();
         assert_eq!((now.streaming_bitrate, now.audio_cache_gb), (96, 10));

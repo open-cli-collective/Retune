@@ -1,7 +1,8 @@
 //! The Last.fm strip, and the light that shows the account while it is closed.
 use crate::{
     art,
-    player::{button, place, switch, text, words, Player, HEIGHT, WIDTH},
+    label::{labelled, switch, width_of, width_of_lit},
+    player::{place, text, words, Player, HEIGHT, WIDTH},
 };
 use gpui::{div, prelude::*, Context, Div, Task, Window};
 use retune_app::{
@@ -131,13 +132,16 @@ impl Player {
         }
     }
 
-    pub fn lastfm_strip(&self, cx: &mut Context<Self>) -> Div {
+    pub fn lastfm_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let top = HEIGHT + self.playlist.height();
         let connected = self.connected();
-        let (account, left) = match connected {
-            true => ("DISCONNECT", 12.),
-            false => ("CONNECT", 17.),
+        const SCROBBLE: &str = "SCROBBLE";
+        let account = match connected {
+            true => "DISCONNECT",
+            false => "CONNECT",
         };
+        let scrobble = width_of_lit(SCROBBLE, window).max(52.);
+        let wide = width_of(account, window).max(60.);
         div()
             .child(place((0., top, WIDTH, STRIP_HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(place((7., top + 6., 259., 13.)).child(art::bevel(false, art::LCD)))
@@ -150,15 +154,14 @@ impl Player {
             .child(
                 switch(
                     "scrobble",
-                    (7., top + 21., 52., 13.),
-                    "SCROBBLE",
+                    (7., top + 21., scrobble, 13.),
+                    SCROBBLE,
                     connected && self.settings.lastfm_scrobbling,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_scrobbling(cx))),
             )
             .child(
-                button("account", (206., top + 21., 60., 13.))
-                    .child(text((left, 0., 60. - left, 13.), 6., art::BRIGHT, account))
+                labelled("account", (266. - wide, top + 21., wide, 13.), account)
                     .on_click(cx.listener(|this, _, _, cx| this.change_account(cx))),
             )
     }
