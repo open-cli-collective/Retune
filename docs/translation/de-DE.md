@@ -139,6 +139,8 @@ Same term in both players unless the Retroamp column says otherwise.
 | unknown artist / album | Ohne Interpret / Ohne Album | same | Parallel to *Ohne Genre*; *Unbekannter Interpret* is too long for Retroamp. |
 | Retroamp buttons | | SPIELEN, + DAZU, SPEICHERN, ENTFERNEN, ZUM ALBUM, ZUM INTERPRETEN, MEHR, SPALTEN, ÖFFNEN | Largest group must stay ≤ 40 letters (35 now). |
 | saved mark (narrow column) | | GESP. | Only abbreviation so far; max 8. |
+| in library (Get Info, Retroamp) | | *In Mediathek*: Retune's own library; value *Nein – speichern, um mehr zu sehen* | |
+| cache usage (Retroamp) | | `{ $used } von { $limit } GB`; buttons *LEEREN*, *ANDERE QUALITÄTEN LEEREN* | Line ≤ 41 letters without values; *belegt* dropped, the label *Audio-Cache* carries it. |
 | permissions needed | neue Berechtigungen nötig | *Berechtigungen fehlen* (max 24) | |
 | Spotify developer terms | Client ID, Redirect URI, Web API | same | English on Spotify's site; quote them „…“. |
 | ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
