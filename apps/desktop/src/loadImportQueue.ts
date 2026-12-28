@@ -25,7 +25,7 @@ function focusFor(window: QueueWindow, request: OpenQueue) {
 function navigation(window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   if (!window.index) throw new Error('Missing Last.fm queue index.')
   const snapshot: QueueSnapshot = {
-    focus: focusFor(window, request), revision: window.revision, sort: request.sort, query: request.query,
+    focus: focusFor(window, request), revision: window.revision, sort: request.sort, query: request.query, states: request.states,
     matches: queueMatches(window.matches),
     rows: new Map(window.items.map(item => [item.page, item])),
   }
@@ -91,10 +91,10 @@ const pendingFocus = new WeakMap<QueueSnapshot, { selected: number; archived: bo
 export function loadReviewCursor(snapshot: QueueSnapshot, selected: number, archived: boolean): Promise<ReviewCursor> {
   const cached = reviewCursor(snapshot, selected, archived)
   if (cached) return Promise.resolve(cached)
-  const { revision, sort, query } = snapshot
+  const { revision, sort, query, states } = snapshot
   const pending = pendingFocus.get(snapshot)
   if (pending && pending.selected === selected && pending.archived === archived && pending.query === query) return pending.result
-  const result = readQueueWindow({ kind: 'focus', revision, sort, query, selected, archived }).then(({ cursor }) => {
+  const result = readQueueWindow({ kind: 'focus', revision, sort, query, states, selected, archived }).then(({ cursor }) => {
     if (!cursor) throw new Error('Missing Last.fm review cursor.')
     return cursor
   }).finally(() => {
@@ -128,7 +128,7 @@ export async function resolveQueueRow(item: ImportQueueItem): Promise<ImportQueu
 export async function loadImportQueue(isCurrent: () => boolean, request?: OpenQueue, previous: ImportQueueItem[] = []): Promise<ImportQueueItem[]> {
   // Capture the filter membership before an in-flight search can replace it.
   const snapshot = previous[0]?.snapshot
-  const base = snapshot && request && snapshot.sort === request.sort && snapshot.query === request.query ? { ...snapshot } : undefined
+  const base = snapshot && request && snapshot.sort === request.sort && snapshot.query === request.query && snapshot.states === request.states ? { ...snapshot } : undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const items: ImportQueueItem[] = []
     let cursor = 0

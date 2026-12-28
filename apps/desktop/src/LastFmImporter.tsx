@@ -12,7 +12,7 @@ import { libraryGateway } from './libraryGateway.ts'
 import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewReceipt } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stateWords, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
 import { filledIn, formatDate, formatMoment, formatNumber, formatSigned, perLanguage } from './formats.ts'
 import { albumTypeName } from './labels.ts'
 import { showLanguage } from './language.ts'
@@ -1223,7 +1223,8 @@ export default function LastFmImporter() {
   const archiveQueue = useMemo(() => archivedImportQueue(orderedQueue), [orderedQueue])
   const visibleQueue = queueView === 'archives' ? archiveQueue : activeQueue
   // Queue edits replace the affected item, so unchanged rows can reuse their search text.
-  const searchText = queueSearchTexts()
+  // Replaced together with the filter, after a change of language too.
+  const [searchText, setSearchText] = useState(queueSearchTexts)
   const filteredQueue = useMemo(() => filterImportQueue(visibleQueue, queueFilter, searchText), [visibleQueue, queueFilter, searchText])
   const selectableFilteredQueue = useMemo(() => queueView === 'active' ? filteredQueue.filter((item) => item.status !== 'failed') : [], [filteredQueue, queueView])
   const selectAllBatches = useRef<HTMLInputElement>(null)
@@ -1262,7 +1263,7 @@ export default function LastFmImporter() {
   const [applyProjections] = useState(() => new WeakSet<ImportQueueItem[]>())
   const loadQueue = useCallback((generation: number, anchor = selectedPageRef.current) => loadImportQueue(
     () => isCurrentImportRefresh(generation, refreshGeneration),
-    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: anchor },
+    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, states: stateWords(), archived: queueViewRef.current === 'archives', selected: anchor },
     confirmedQueue.current,
   ), [])
   const refresh = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
@@ -1371,34 +1372,38 @@ export default function LastFmImporter() {
     if (applyProjections.has(queue)) return
     if (!snapshot?.focus || selectedPage === undefined || reviewCursor(snapshot, selectedPage, archived)) return
     let active = true
-    const request = { kind: 'focus', revision: snapshot.revision, selected: selectedPage, sort: snapshot.sort, query: queueFilter, archived } as const
+    const request = { sort: snapshot.sort, query: queueFilter, archived }
     void loadReviewCursor(snapshot, selectedPage, archived).then(cursor => {
       if (active && cursor && snapshot.query === request.query) snapshot.focus = { ...request, anchor: selectedPage, cursor }
     }).catch(error => { if (active) handleQueueError(error) })
     return () => { active = false }
   }, [applyProjections, queue, snapshot, selectedPage, queueView, queueFilter, handleQueueError])
+  const states = stateWords()
   const applyFilter = useCallback((query: string) => {
+    const show = () => { setQueueFilter(query); setSearchText(queueSearchTexts()) }
     filterDraft.current = query
     const generation = ++filterGeneration.current
     if (snapshot && !query.trim()) {
       snapshot.query = query
+      snapshot.states = states
       snapshot.matches = undefined
     }
-    if (!snapshot || snapshot.query === query) {
-      setQueueFilter(query)
+    if (!snapshot || (snapshot.query === query && snapshot.states === states)) {
+      show()
       return
     }
     const selected = selectedPageRef.current
     const archived = queueView === 'archives'
-    void readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, archived }).then(response => {
+    void readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, states, archived }).then(response => {
       if (generation !== filterGeneration.current) return
       cacheQueueRows(snapshot, response.items)
       snapshot.matches = queueMatches(response.matches)
       snapshot.query = query
+      snapshot.states = states
       if (response.cursor && selected !== undefined) snapshot.focus = { anchor: selected, archived, sort: snapshot.sort, query, cursor: response.cursor }
-      setQueueFilter(query)
+      show()
     }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })
-  }, [snapshot, queueView, handleQueueError])
+  }, [snapshot, queueView, states, handleQueueError])
   useEffect(() => {
     applyFilter(filterDraft.current)
     return () => { filterGeneration.current += 1 }

@@ -67,11 +67,14 @@ export type ImportVariant = {
   latest: number
 }
 
+/** What the list shows for the states of a batch, so that the backend finds a batch by it. One object per language. */
+export type StateWords = Record<Exclude<QueueStatus, 'pending'> | 'archived', string>
+
 export type QueueRequest =
-  | { kind: 'open'; base?: number; sort: ImportSort; query: string; archived: boolean; selected?: number }
-  | { kind: 'focus'; selected: number; sort: ImportSort; query: string; archived: boolean; revision: number }
+  | { kind: 'open'; base?: number; sort: ImportSort; query: string; states: StateWords; archived: boolean; selected?: number }
+  | { kind: 'focus'; selected: number; sort: ImportSort; query: string; states: StateWords; archived: boolean; revision: number }
   | { kind: 'sort'; sort: ImportSort; revision: number }
-  | { kind: 'filter'; selected?: number; sort: ImportSort; revision: number; query: string; archived: boolean }
+  | { kind: 'filter'; selected?: number; sort: ImportSort; revision: number; query: string; states: StateWords; archived: boolean }
   | { kind: 'rows'; revision: number; pages: number[] }
 
 export type QueueEntry = [page: number, plays: number, imported?: number, remainingPlays?: number, status?: QueueStatus | null, archived?: boolean, remaining?: boolean]
@@ -83,6 +86,8 @@ export type QueueSnapshot = {
   revision: number
   sort: ImportSort
   query: string
+  /** The words that `matches` and `focus` are based on. */
+  states: StateWords
   matches?: Pick<Set<number>, 'has'>
   rows: Map<number, ImportQueueItem>
 }
@@ -142,19 +147,18 @@ export function archivedImportQueue(items: ImportQueueItem[]): ImportQueueItem[]
   return items.filter((item) => item.archived)
 }
 
-const stateWords = perLanguage(() => ({
+export const stateWords = perLanguage((): StateWords => ({
   archived: t({ message: 'archived', comment: 'State of a batch' }),
   done: t({ message: 'done', comment: 'State of a batch' }),
   failed: t({ message: 'failed', comment: 'State of a batch' }),
   skipped: t({ message: 'skipped', comment: 'State of a batch' }),
   'ignored-album': t({ message: 'ignored album', comment: 'State of a batch' }),
   'ignored-artist': t({ message: 'ignored artist', comment: 'State of a batch' }),
-  pending: '',
-} satisfies Record<QueueStatus | 'archived', string>))
+}))
 
 /** The word that the list shows for the state of a batch, if any. */
 export const batchState = ({ archived, status }: Pick<ImportQueueItem, 'archived' | 'status'>) =>
-  archived ? stateWords().archived : status ? stateWords()[status] : ''
+  archived ? stateWords().archived : status && status !== 'pending' ? stateWords()[status] : ''
 
 // Match the folded, independent source fields projected by retune-app.
 // Keep provider matching rules separate from this local substring search.

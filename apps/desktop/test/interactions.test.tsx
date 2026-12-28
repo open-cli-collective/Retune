@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlbumPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview, TrackSort } from '../src/types.ts'
 import { ignoreInputMethodKeys } from '../src/inputMethod.ts'
+import { showLanguage } from '../src/language.ts'
 import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
@@ -2927,6 +2928,34 @@ describe('mounted native interaction boundaries', () => {
     expect(view.textContent).toContain('Combine selected (498)')
     await act(async () => list.querySelector<HTMLButtonElement>('[data-import-nav="queue"]')!.click())
     expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.album === 'Release 499' && args?.batchId === 499)).toBe(true)
+  })
+
+  it('filters by the states as they are on screen, again after a change of language', async () => {
+    const { state, queue, pages } = importerFixtures()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') {
+        const { kind, states } = args!.view as { kind: string; states: Record<string, string> }
+        const cursor = { selected: 1, previous: null, next: null }
+        if (kind === 'open') return { revision: 1, cursor, index: queue.map(({ page }) => [page, 3]), items: queue }
+        return { revision: 1, cursor, items: [], ...(kind === 'filter' && { matches: states.skipped === 'übersprungen' ? [2] : [] }) }
+      }
+      if (command === 'lastfm_import_page') return pages.get(1)
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
+    await waitFor(() => expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(2))
+    await typeInput(input, 'übersp')
+    await act(async () => key(input, 'Enter'))
+    await waitFor(() => expect(view.querySelector('.import-queue-empty')).not.toBeNull())
+    try {
+      await act(() => showLanguage('de'))
+      await waitFor(() => expect(view.querySelector('[data-import-nav="queue"]')?.getAttribute('aria-label')).toContain('Release Two'))
+      const { states } = invokeMock.mock.calls.findLast(([, args]) => args?.view?.kind === 'filter')![1]!.view
+      expect(Object.keys(states).sort()).toEqual(['archived', 'done', 'failed', 'ignored-album', 'ignored-artist', 'skipped'])
+    } finally { await act(() => showLanguage('en')) }
   })
 
   it('retries queue pagination once when an apply changes the queue mid-load', async () => {
