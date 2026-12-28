@@ -1,0 +1,3 @@
+# The program embeds these, and a test compares them, so they are the same on Windows.
+*.ftl text eol=lf
+*.po text eol=lf
