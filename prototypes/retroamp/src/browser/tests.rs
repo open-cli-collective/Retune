@@ -485,7 +485,6 @@ fn artist(name: &str) -> SearchArtist {
     SearchArtist {
         id: name.to_lowercase(),
         name: name.into(),
-        descriptor: "Artist".into(),
         genre: None,
         followers: None,
         image_url: None,

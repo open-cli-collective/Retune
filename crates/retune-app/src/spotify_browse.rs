@@ -36,8 +36,7 @@ pub struct SearchAlbum {
 pub struct SearchArtist {
     pub id: String,
     pub name: String,
-    pub descriptor: String,
-    /// The first one Spotify names, for frontends that word the rest themselves.
+    /// The first one Spotify names.
     pub genre: Option<String>,
     pub followers: Option<u64>,
     pub image_url: Option<String>,
@@ -87,21 +86,6 @@ pub struct SearchResultsWithSource {
     pub source: SearchSource,
 }
 
-pub fn compact_count(count: u64) -> String {
-    if count >= 1_000_000 {
-        let value = count as f64 / 1_000_000.0;
-        if count % 1_000_000 < 100_000 {
-            format!("{value:.0}M")
-        } else {
-            format!("{value:.1}M")
-        }
-    } else if count >= 1_000 {
-        format!("{}K", count / 1_000)
-    } else {
-        count.to_string()
-    }
-}
-
 pub fn title_case(value: &str) -> String {
     value
         .split_whitespace()
@@ -116,18 +100,6 @@ pub fn title_case(value: &str) -> String {
         .join(" ")
 }
 
-pub fn artist_descriptor(artist: &Artist) -> String {
-    let mut parts = Vec::from_iter(artist_genre(artist));
-    if let Some(followers) = &artist.followers {
-        parts.push(format!("{} followers", compact_count(followers.total)));
-    }
-    if parts.is_empty() {
-        "Artist".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
 fn artist_genre(artist: &Artist) -> Option<String> {
     artist.genres.first().map(|genre| title_case(genre))
 }
@@ -139,7 +111,6 @@ fn artist_followers(artist: &Artist) -> Option<u64> {
 
 fn search_artist(artist: Artist) -> SearchArtist {
     SearchArtist {
-        descriptor: artist_descriptor(&artist),
         genre: artist_genre(&artist),
         followers: artist_followers(&artist),
         image_url: image_url(&artist.images),
@@ -531,8 +502,7 @@ pub struct AlbumPageView {
 pub struct ArtistPageView {
     pub id: String,
     pub name: String,
-    pub descriptor: String,
-    /// The first one Spotify names, for frontends that word the rest themselves.
+    /// The first one Spotify names.
     pub genre: Option<String>,
     pub followers: Option<u64>,
     pub image_url: Option<String>,
@@ -835,7 +805,6 @@ pub async fn artist_page(
     let artist = provider.artist(spotify_id(artist_id, "artist")?).await?;
     let _grant = session.commit_revision(revision).await?;
     Ok(ArtistPageView {
-        descriptor: artist_descriptor(&artist),
         genre: artist_genre(&artist),
         followers: artist_followers(&artist),
         image_url: image_url(&artist.images),

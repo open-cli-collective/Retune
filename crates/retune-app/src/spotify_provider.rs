@@ -2124,7 +2124,6 @@ mod tests {
             SearchArtist {
                 id: "artist1".into(),
                 name: "Artist".into(),
-                descriptor: "Modern Classical · 1.2M followers".into(),
                 genre: Some("Modern Classical".into()),
                 followers: Some(1_234_567),
                 image_url: Some("small".into()),
@@ -2204,13 +2203,6 @@ mod tests {
                 "10"
             );
         }
-    }
-
-    #[test]
-    fn formats_compact_counts() {
-        assert_eq!(compact_count(1_234_567), "1.2M");
-        assert_eq!(compact_count(903_400), "903K");
-        assert_eq!(compact_count(999), "999");
     }
 
     #[test]
