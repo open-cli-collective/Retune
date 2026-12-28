@@ -141,6 +141,9 @@ Same term in both players unless the Retroamp column says otherwise.
 | saved mark (narrow column) | | GESP. | Only abbreviation so far; max 8. |
 | in library (Get Info, Retroamp) | | *In Mediathek*: Retune's own library; value *Nein – speichern, um mehr zu sehen* | |
 | cache usage (Retroamp) | | `{ $used } von { $limit } GB`; buttons *LEEREN*, *ANDERE QUALITÄTEN LEEREN* | Line ≤ 41 letters without values; *belegt* dropped, the label *Audio-Cache* carries it. |
+| Try again / Connect again (short messages) | Erneut versuchen / erneut verbinden | same; cut the lead to a noun phrase: *Playlist geändert. Erneut versuchen* | Retroamp messages ≤ 45 letters, no full stop. |
+| Spotify quota (short) | Development-Mode-Kontingent von Spotify | *Spotify-Kontingent* | |
+| skipped tracks message | | *Alle diese Titel werden übersprungen* | Matches Get Info *Übersprungen*. |
 | permissions needed | neue Berechtigungen nötig | *Berechtigungen fehlen* (max 24) | |
 | Spotify developer terms | Client ID, Redirect URI, Web API | same | English on Spotify's site; quote them „…“. |
 | ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
