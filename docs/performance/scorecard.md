@@ -511,9 +511,9 @@ Retune `8c5cdd02` → `66853be7`, [librespot 4063529 → 2934cc0](https://github
 | Five startup seeks, delayed metadata and key | 1,165.66 ms | 600.33 ms | 48.5% |
 | Bytes sent during a five-second pause, 55 ms response | 8,123,810 | 279,325 | 96.6% |
 | Mean requests through cache completion after four seeks | 83 | 56 | 32.5% |
-| Inventory and index, 10,000 files, directory-entry change alone | 30.51 ms | 23.87 ms | 21.8% |
+| Inventory and index, 10,000 files, directory-entry metadata reuse and path moves | 30.51 ms | 23.87 ms | 21.8% |
 
-The first five rows use both endpoint builds with a shared loopback bandwidth limit and a silent Retune sink. The remaining rows isolate changes. An ordinary 55 ms open remained flat at 183.80 → 185.44 ms. During two pairs of full-file seek runs, short callbacks in the eight post-seek windows fell from 110 to zero. Mean time to the first post-seek write was flat. Pausing delays full cache completion, and a speculative end-page read can cost extra bytes on a skipped track.
+The first five rows use both measured endpoint builds with a shared loopback bandwidth limit and a silent Retune sink. The remaining rows isolate changes. An ordinary 55 ms open remained flat at 183.80 → 185.44 ms. During two pairs of full-file seek runs, short callbacks in the eight post-seek windows fell from 110 to zero. Mean time to the first post-seek write was flat. Pausing delays full cache completion, and a speculative end-page read can cost extra bytes on a skipped track.
 
 In the first three seconds, 27 of 40 constrained starts on the original fork had at least one short callback (185 total). Immediately before the final refill fix, 29 of 40 did (226 total). The pinned build had zero in 40. The fast control had zero in ten on each revision. The original runs were separate. The latter two alternated. A 360 ms skip on the 180 / 95 ms profile cost one additional request and 8 KiB. The pinned build completed a six-minute track with repeated three-second outages and eight pauses, then replayed from a byte-identical cache without another request.
 
