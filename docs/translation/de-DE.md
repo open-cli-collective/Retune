@@ -144,6 +144,10 @@ Same term in both players unless the Retroamp column says otherwise.
 | Try again / Connect again (short messages) | Erneut versuchen / erneut verbinden | same; cut the lead to a noun phrase: *Playlist geändert. Erneut versuchen* | Retroamp messages ≤ 45 letters, no full stop. |
 | Spotify quota (short) | Development-Mode-Kontingent von Spotify | *Spotify-Kontingent* | |
 | skipped tracks message | | *Alle diese Titel werden übersprungen* | Matches Get Info *Übersprungen*. |
+| Spotify authorization (browser sign-in) | Anmeldung bei Spotify | | *fehlgeschlagen / läuft bereits / hat zu lange gedauert / ist abgelaufen* |
+| playback authorization | die Wiedergabe erlauben; *Spotify-Wiedergabe erlauben* | WIEDERGABE ERLAUBEN | |
+| Built-in playback | integrierte Wiedergabe | the player | |
+| rate limited (requests) | Spotify nimmt (bis {time}) keine Anfragen mehr an | Spotify bittet zu warten | |
 | permissions needed | neue Berechtigungen nötig | *Berechtigungen fehlen* (max 24) | |
 | Spotify developer terms | Client ID, Redirect URI, Web API | same | English on Spotify's site; quote them „…“. |
 | overlay (the user's own details, kept in Retune) | eigene Angaben; *Save Overlay* → *Angaben speichern*; "Your overlay wins" → *In Retune gilt deine Angabe* | | Never say *Overlay* to users. "local overlay" → *lokale Mediathek*. |
