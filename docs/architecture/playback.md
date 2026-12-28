@@ -468,8 +468,9 @@ order, including shuffle and repeat. Predictive and automatic targets read
 identities without populating lazy queue metadata. Single selection and hover
 do not fetch media. A canceled double-click can
 still fetch audio, but only the normal play command can start it. Busy
-controllers drop hints. The player has one preload slot, so a current
-automatic preload suggestion reserves it until the next actual load or stop.
+controllers drop hints. The player has one preload slot. Once it suggests
+an automatic preload, the reducer blocks predictive hints until the next
+actual load. Stopping releases the download but leaves that guard in place.
 
 A speculative decoder can fetch the ranges it needs to open the track.
 Background read-ahead starts only on selection. The opening response can
