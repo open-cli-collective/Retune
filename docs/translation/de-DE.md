@@ -25,6 +25,15 @@ and menus (*Titel hinzufügen*), passive or impersonal status (*Wird
 synchronisiert …*, *Keine Titel gefunden.*). Use *du* only where a sentence
 genuinely speaks to the person (*Melde dich bei Spotify an, um …*).
 
+Confirmed by the user (2026-12-28).
+
+**Rule for every later language:** each language and region (xx-YY) gets its
+own decision, based on how music and consumer apps address people there, with
+the reason recorded in its glossary. Informal address is only the starting
+point where that convention leaves the choice open. The question may not be a
+pronoun at all (for example the politeness level in Japanese), and regions of
+one language may differ.
+
 ## Form and typography
 
 | Topic | Rule | Example |
@@ -43,7 +52,7 @@ genuinely speaks to the person (*Melde dich bei Spotify an, um …*).
 | Bitrate | *kbit/s*, not *kbps* | |
 | Dates | *30.07.2004*; short *30. Juli*; Retroamp *30.07.* | |
 | Durations | *7:33 Std.* in Retune totals; Retroamp *1:00 h* | *91 Titel, 7:33 Std.* |
-| Uppercase (Retroamp) | No ß in caps: write SS or reword; check the pixel font renders Ä Ö Ü | |
+| Uppercase (Retroamp) | Labels are Menlo (monospaced), so Ä Ö Ü ß render; space is counted in characters, all equally wide. In caps write ß as SS (*GRÖSSE*), not ẞ | |
 | Plurals | German needs `one` and `other` only | `{count, plural, one {# Titel} other {# Titel}}` |
 | Placeholders | Avoid articles or adjective endings that depend on an unknown placeholder; reword with a colon or apposition | *Playlist: {name}* |
 
@@ -118,5 +127,9 @@ Same term in both players unless the Retroamp column says otherwise.
 
 ## Open questions
 
-- Retroamp pixel font: does it render Ä Ö Ü? If not, every uppercase label needs
-  rewording (ask "Retune i18n: Retroamp").
+None open.
+
+## Settled questions
+
+- Retroamp font (2026-12-28): labels use Menlo, not a pixel font; only the
+  clock digits are hand-drawn. Umlauts and ß are fine; count characters.
