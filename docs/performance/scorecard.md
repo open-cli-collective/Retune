@@ -498,6 +498,47 @@ These separate experiments stay outside the fixed interaction totals.
 - With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
 - With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
 
+### [#231](https://github.com/open-cli-collective/Retune/pull/231) · Interactive Spotify seeks and track changes
+
+[librespot changes](https://github.com/rianjs/librespot/compare/def6853...e18adbf) with Retune `0afe241a` → `36dd46c4`. These are exploratory measurements on battery with other processes active. They stay outside the fixed interaction totals.
+
+The release harness used Retune’s built-in Spotify sink, converter and a silent 48 kHz consumer. A localhost range server served six minutes of synthetic Vorbis noise. Metadata and key responses were synthetic and immediate. Times run from the last command to the first observed increase in samples written after the target Playing or Seeked event. This can include a later write and excludes device latency. No live Spotify or frontend timings are implied.
+
+**Cold destination.** Five trials per build in alternating order. Every response waited 35 ms and every 8 KiB fragment waited 4 ms. A switch interrupted a seek to 226 s after 65 ms. The hinted switch also included a preload 30 ms before the load. Values are medians.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Cold switch without a seek | 139.20 ms | 139.52 ms |
+| Switch during seek | 373.80 ms | 137.76 ms |
+| Six immediate selections during seek, final target | 375.08 ms | 140.07 ms |
+| Hinted switch during seek | 339.60 ms | 138.13 ms |
+| Single uncached seek | 299.20 ms | 263.37 ms |
+| Switch to first request for the new track during seek | 232.88 ms | 1.82 ms |
+| Last successful old-track server write after switch | 236.85 ms | 5.11 ms |
+| Old-track bytes written after switch | 296 KiB | 16 KiB |
+| Unused hint, bytes written in 900 ms | 1,159,937 B | 130,843 B |
+| Selecting a ready hint | 0.45 ms | 0.41 ms |
+
+Server writes can include in-flight data. Counts cover the command through 80 ms after the observed sink write except for the separate 900 ms hint window. The six-selection test checked all six request IDs. Direct cold starts and ready hints were effectively unchanged.
+
+**Blocking reads.** Five earlier and five later trials with immediate prefix and tail responses and 12 ms per 8 KiB in the middle. The replacement seek landed at 137 s. The burst included six intermediate positions. A separate three-pair starvation test delayed the old track’s first middle range by 850 ms per fragment.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Second uncached seek | 9,784.11 ms | 790.69 ms |
+| Eight-position scrub | 14,102.18 ms | 783.01 ms |
+| Seek events per burst | 8 | 1 |
+| HTTP requests per burst including startup | 30 | 10 |
+| Switch while seeking | 401.46 ms | 2.40 ms |
+| Switch during a stalled ordinary packet read | 650.80 ms | 5.85 ms |
+
+**What changed.** Promoting the decoder’s first missing byte brought the burst to 4,294 ms. Coalescing queued scrubs brought it to 1,445 ms. Waking the active read brought it to 1,087 ms. Publishing smaller batches through the Ogg probe window reduced the wait further. These timings overlap and cannot be added.
+
+- Across five pairs, interrupting a manual replay at a nonzero position reduced a subsequent switch from 712.48 ms to 2.36 ms. Pause, ordinary seek and automatic load remain ordering barriers.
+- Explicit stop releases preloads. In five pairs with a queued output and a speculative load, cutting the queue reduced time to Stopped from 575.19 ms to 0.13 ms. Automatic completion still drains the output. Across 16 cached synthetic tracks with 400 ms handoff delays, all 3,102,930 interleaved samples reached the silent consumer. No output buffer ran short between the first and last end events.
+- Holding back speculative read-ahead and finishing the opening response alongside a demanded end-page probe avoided a duplicate prefix request. In two high-latency runs with 300 ms responses and 110 ms per 8 KiB, waiting for the next decoder read after selection produced 14 and 15 short output buffers over 3.2 seconds. Priming on selection produced zero in both runs.
+- We rejected fixed random-access probes that increased request counts and an eager end-page request that saved about 18 ms on direct loads but increased requests from 10 to 15 over a sequence of 50 ms skips. The latter experiment ran during compilation. Treat its timing as directional.
+
 ## Last.fm importer
 
 | Action | Before (ms) | After (ms) | Time saved (ms) | Reduction | Evidence |

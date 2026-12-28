@@ -624,7 +624,7 @@ impl PlayerBackend {
         match self {
             Self::Connect(backend) => backend.step(client, direction).await,
             Self::Local(backend) => {
-                backend.stop();
+                backend.stop(LoadCause::Manual);
                 Ok(())
             }
         }
@@ -663,11 +663,11 @@ impl PlayerBackend {
         }
     }
 
-    async fn stop(&mut self, client: Option<&LiveClient>) -> Result<(), String> {
+    async fn stop(&mut self, client: Option<&LiveClient>, cause: LoadCause) -> Result<(), String> {
         match self {
             Self::Connect(backend) => backend.stop(client).await,
             Self::Local(backend) => {
-                backend.stop();
+                backend.stop(cause);
                 Ok(())
             }
         }
@@ -1423,7 +1423,7 @@ impl Playback {
         client: Option<&LiveClient>,
     ) -> Result<(), String> {
         self.state.lock().await.file.stop_silently();
-        backend.stop(client).await
+        backend.stop(client, LoadCause::Manual).await
     }
 
     /// Plays the current track from its beginning if it was stopped.
@@ -1861,7 +1861,7 @@ impl Playback {
             }
             if self.local_requested() {
                 drop(state);
-                return Ok(backend.stop(client.as_deref()).await?);
+                return Ok(backend.stop(client.as_deref(), cause).await?);
             }
             let client = require_spotify(client.as_deref())?;
             drop(state);
@@ -1955,7 +1955,7 @@ impl Playback {
             // FileEngine only takes the URI. The controller retains the
             // canonical queue and validates the intent again after stop.
             drop(state);
-            backend.stop(client.as_deref()).await?;
+            backend.stop(client.as_deref(), cause).await?;
             let mut state = self.state.lock().await;
             if state.generation != generation
                 || !self.is_current_play_intent(intent)
@@ -2024,7 +2024,7 @@ impl Playback {
         }
         let generation = state.generation;
         drop(state);
-        if let Err(error) = backend.stop(client).await {
+        if let Err(error) = backend.stop(client, LoadCause::Manual).await {
             log::warn!("Could not stop playback after authorization rejection: {error}");
         }
         let mut state = self.state.lock().await;
@@ -2711,7 +2711,13 @@ mod tests {
                 }
             }
         }).await.expect("same track should recover and decode after reconnection");
-        playback.backend.lock().await.stop(None).await.unwrap();
+        playback
+            .backend
+            .lock()
+            .await
+            .stop(None, LoadCause::Manual)
+            .await
+            .unwrap();
     }
 
     #[test]

@@ -322,7 +322,7 @@ impl LocalBackend {
             .duration_secs;
         let position_ms = u32::try_from(seconds.min(duration).saturating_mul(1000))
             .map_err(|_| "seek position out of range".to_string())?;
-        runtime.player.seek(position_ms);
+        runtime.player.seek_latest(position_ms);
         Ok(())
     }
 
@@ -336,9 +336,12 @@ impl LocalBackend {
         Ok(())
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(super) fn stop(&mut self, cause: super::LoadCause) {
         if let Some(runtime) = &self.runtime {
-            runtime.player.stop();
+            match cause {
+                super::LoadCause::Manual => runtime.player.stop_replacing(),
+                super::LoadCause::Automatic => runtime.player.stop(),
+            }
         }
         self.snapshot = None;
         self.playing = false;
@@ -346,7 +349,7 @@ impl LocalBackend {
 
     pub(super) fn teardown(&mut self) {
         if let Some(runtime) = self.runtime.take() {
-            runtime.player.stop();
+            runtime.player.stop_replacing();
             runtime.session.shutdown();
         }
         self.playing = false;
@@ -487,7 +490,7 @@ impl Sink for SpotifySink {
     }
 
     // A rapid resume can already have released the hold by the time the
-    // player processes the pause. Only a terminal stop should drain.
+    // player processes the pause. Only natural completion should drain.
     fn pause(&mut self) -> SinkResult<()> {
         self.output.pause();
         Ok(())
@@ -844,6 +847,11 @@ mod tests {
                 Ok(())
             }
 
+            fn stop(&mut self) -> SinkResult<()> {
+                let _ = self.0.send("drain");
+                Ok(())
+            }
+
             fn discard_pending(&mut self) {
                 let _ = self.0.send("discard");
             }
@@ -859,14 +867,27 @@ mod tests {
         player.pause();
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Paused { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "pause");
-        player.seek(250);
+        player.seek_latest(250);
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "discard");
         player.play();
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
-        player.seek(500);
+        player.seek_latest(500);
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "discard");
+        player.stop_replacing();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "discard");
+        assert_eq!(rx.try_recv().unwrap(), "pause");
+        assert!(rx.try_recv().is_err());
+
+        // The ordinary stop used at natural completion still drains.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_directory, player, mut events) = player_for_fixture(FullSink(tx));
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        player.stop();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "drain");
         assert!(rx.try_recv().is_err());
     }
 
