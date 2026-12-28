@@ -437,7 +437,10 @@ the output immediately on pause. The player passes an explicit pause to
 the sink so it keeps its queue even when a rapid resume has already released
 the hold. If Play is already next in the command queue when the player
 receives Pause during playback, it reports both transitions without stopping
-the device. It never waits for a possible resume. A natural stop drains
+the device. It never waits for a possible resume. Selecting another Spotify
+track while paused keeps the device silent until the player discards the old
+queue and starts the replacement. A pause during loading also pauses a sink
+left running by a gapless transition. A natural stop drains
 the last samples. The player discards the queue on its decoder thread
 before seeking. This keeps a delayed caller from discarding the first
 samples at the new position.
