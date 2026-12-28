@@ -266,8 +266,9 @@ usable while signed out of Last.fm or Spotify.
   stays correct and playback continues from the already open file. Opening,
   clearing and trimming run one at a time. Each played track's file IDs are
   recorded with the quality settings that play them, so that files for other
-  settings can be cleared on their own. A cache holding symlinks is not
-  used, because eviction would follow them.
+  settings can be cleared on their own. The same traversal collects file
+  IDs and builds librespot's eviction queue. A symlink or scan error disables
+  the cache before any eviction. The inventory reflects files before pruning.
 - Spotify Connect controls the active Spotify device through the Web API and
   polls its state. Queue requests read at most 200 URIs directly from active
   playback order. Longer runs start at the requested position with offset zero.

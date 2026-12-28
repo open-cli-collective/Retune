@@ -131,8 +131,8 @@ impl Turn {
 }
 
 /// Opens the cache. librespot evicts least recently used files down to the
-/// limit here and after every later save, but cannot change a live limit. It
-/// follows symlinks to do so, so a cache holding any is not used.
+/// limit here and after every later save, but cannot change a live limit. The
+/// inventory scan rejects symlinks before eviction.
 pub(super) fn open(app_data_dir: &Path, limit_gb: u16, qualities: &QualityIndex) -> Option<Cache> {
     let (cache, files) = open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)?;
     // Files evicted just now are forgotten the next time.
@@ -144,23 +144,9 @@ pub(super) fn open(app_data_dir: &Path, limit_gb: u16, qualities: &QualityIndex)
 fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<(Cache, HashSet<FileId>)> {
     let audio_path = app_data_dir.join(DIRECTORY);
     let mut files = HashSet::new();
-    match contains_symlink(&audio_path, &mut files) {
-        Ok(false) => {}
-        Ok(true) => {
-            log::warn!("Audio cache unavailable: it contains a symlink");
-            return None;
-        }
-        Err(error) => {
-            log::warn!("Audio cache unavailable: {error}");
-            return None;
-        }
-    }
-    match Cache::new(
-        None::<&Path>,
-        None::<&Path>,
-        Some(audio_path.as_path()),
-        Some(limit),
-    ) {
+    match Cache::new_audio_with_inventory(&audio_path, limit, |path| {
+        files.extend(file_id(path));
+    }) {
         Ok(cache) => Some((cache, files)),
         Err(error) => {
             log::warn!("Audio cache unavailable: {error}");
@@ -231,26 +217,6 @@ pub(super) fn clear(
 
 fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
-}
-
-/// Collects the cached files on the way.
-fn contains_symlink(path: &Path, files: &mut HashSet<FileId>) -> io::Result<bool> {
-    let metadata = match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        metadata => metadata?,
-    };
-    if !metadata.is_dir() {
-        return Ok(metadata.is_symlink());
-    }
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_symlink() || (kind.is_dir() && contains_symlink(&entry.path(), files)?) {
-            return Ok(true);
-        }
-        files.extend(file_id(&entry.path()));
-    }
-    Ok(false)
 }
 
 /// Reads the ID back from librespot's `ab/cdef...` cache layout.
@@ -480,4 +446,27 @@ mod tests {
 
         assert!(kept.exists());
     }
+}
+
+#[test]
+#[ignore = "release filesystem benchmark, isolated cache"]
+fn measure_audio_cache_open() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(DIRECTORY);
+    for i in 0..256 {
+        fs::create_dir_all(root.join(format!("{i:02x}"))).unwrap();
+    }
+    for n in 0..10_000 {
+        fs::write(root.join(format!("{:02x}/{n:038x}", n % 256)), []).unwrap();
+    }
+    let mut times = Vec::new();
+    for _ in 0..11 {
+        let now = Instant::now();
+        let (_cache, files) = open_with_limit(dir.path(), GIB).unwrap();
+        times.push(now.elapsed().as_micros());
+        assert_eq!(files.len(), 10_000);
+    }
+    times.sort_unstable();
+    eprintln!("cache_open median_us={} max_us={}", times[5], times[10]);
 }

@@ -628,8 +628,10 @@ override instead of storing redundant defaults.
 
 The audio cache contains complete encrypted Spotify audio files keyed by
 Spotify `FileId`. A cache miss downloads ranges into a sparse temporary file;
-only a completed download is copied into `audio-cache`. Interrupted and abandoned
-downloads therefore do not become persistent cache entries.
+the completed file moves into `audio-cache` by atomic rename. If the move fails
+(for example, across volumes), the player stages a copy beside the destination
+before replacing it. Readers opening a file ID cannot see a partial copy.
+Publication and eviction run on a blocking worker.
 
 The cache limit is the `audioCacheGb` setting. When a completed file pushes it over the
 limit, the least-recently-used entries are removed until it fits. Hits update the
