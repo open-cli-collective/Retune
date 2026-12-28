@@ -498,6 +498,42 @@ These separate experiments stay outside the fixed interaction totals.
 - With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
 - With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
 
+### Reusing Spotify opens and keeping cache accounting consistent
+
+Retune `8c5cdd02` → `a4b617ce` and [librespot 4063529 → 03b49c1](https://github.com/rianjs/librespot/compare/4063529...03b49c1). Exploratory release runs on Apple Silicon, AC power, with other build, VM and indexing activity. These supplemental measurements share work with other rows and stay outside the fixed totals.
+
+| Cold operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Same-track hint during opening, target bytes sent | 261,686 | 130,843 | 50.0% |
+| Second selection while opening, 55 ms response delay | 185.94 ms | 125.91 ms | 32.3% |
+| Five startup seeks, 55 ms response delay | 1,382.39 ms | 1,130.09 ms | 18.3% |
+| Same burst, target range requests | 20 | 15 | 25.0% |
+| Second selection while opening, 160 ms response delay | 502.02 ms | 335.31 ms | 33.2% |
+| Five startup seeks, 160 ms response delay | 3,456.18 ms | 3,097.57 ms | 10.4% |
+| Five startup seeks, delayed metadata and key | 1,196.03 ms | 850.09 ms | 28.9% |
+| Five startup seeks, 300 ms response delay | 6,727.51 ms | 6,083.86 ms | 9.6% |
+
+The release harness drove the fork's player with Retune's sink, resampler and silent 48 kHz consumer. A loopback HTTP range server supplied six minutes of seeded noise. Measure from the second selection or first scrub until the first observed sink write after the target Playing event. This excludes UI and physical device latency. A burst targets 40, 60, 80, 100 and 137 seconds, 42 ms apart. The two playback builds used the same harness, differing in the player through `09b6cf0`. Retune already filters most active hints, so the first row primarily covers direct player callers.
+
+Medians of 13, 9, 9 and 5 alternating pairs respectively. Response delay / pacing per 8 KiB / time before acting were 55/4/55, 160/11/165, 30/3/140 and 300/26/410 ms. The third profile also added 85 ms of metadata work and a 180 ms key response. Ordinary cold selections showed no clear gain. They took 182.41 → 184.06 ms and 496.03 → 504.55 ms in the first two profiles. The first attempted fix locked the destination too early and increased bytes in the 55 ms burst. Interrupting the worker's seek through handoff kept a single opening request and reduced median target traffic from 695.8 to 687.8 KiB.
+
+Correctness checks included five request boundaries and eight destination positions. Across 40 groups the first five decoded packet timestamps, lengths and sample hashes agreed with the reference, including a return to the original target. Switch and stop cases emitted no stale target packets. Tests targeting the eighth and eleventh requests originally fired after the initial position was already playing. Those cases were excluded and repeated at an initial position still seeking at both boundaries. A separate run of 240 two-second synthetic tracks with repeated hints and 400 ms handoffs consumed all 46,543,936 samples with zero short buffers.
+
+A seek during opening no longer announces a second request ID. Selecting another track from pause also keeps the old queue muted until the cut. With 0/2/20 ms injected between caller release and dispatch, the baseline silent callback took old samples in 0/3/12 of 12 switches respectively. The paired fix in `03b49c1` and `a4b617ce` had zero in all three groups. The injected delay models an adverse scheduling window. Its frequency in ordinary use is unknown.
+
+| Cache operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Eviction index, 10,000 synthetic paths | 4,098,416 B | 2,442,424 B | 40.4% |
+| Insert those paths, index only | 3.535 ms | 1.395 ms | 60.5% |
+| Open directory and collect 10,000 IDs | 34.950 ms | 30.598 ms | 12.5% |
+| Read 10,000 quality records | 1.166 ms | 0.403 ms | 65.4% |
+| Read 50,000 quality records | 5.691 ms | 2.090 ms | 63.3% |
+| Clear 41 of 4,096 files and count survivors, no live session | 18.028 ms | 12.589 ms | 30.2% |
+
+The index benchmark used 21 alternating pairs with the extracted eviction structure and a counting allocator. Bytes are live allocation requests for the structure alone. The directory test used the actual cache and inventory modules, 256 buckets of empty files, seven alternating runs of 15 warm scans. Quality reads used seven alternating runs of 13 reads per size with deterministic mixed IDs. A 50,000-record read took 3.320 ms after just the ID change. Reserving space and reading rows directly brought it to 2.090 ms. No change to the file format, generation checks or syncs. Clearing used five pairs of five trials. The live path still rescans so it can include concurrent publications.
+
+Four concurrent publishers raced across four IDs with a 4,000-byte cache limit. In three pairs of 200 trials, stale index totals fell from 376/600 to 0/600. Ordering final renames and removals increased median time for 200 contested trials from 764 to 999 ms. Ordinary operations stayed close in 15 pairs of 128 samples on a sparse 8 MiB download with a separate open reader. Median publication took 112.1 → 113.0 µs, a cache hit 10.17 → 10.27 µs and removal 683.1 → 683.6 µs. The lock excludes payload copies and cache hits.
+
 ### Spotify audio cache publication and quality tracking
 
 Retune `d530c0c4` → `5146482d` with [librespot e18adbf → 4063529](https://github.com/rianjs/librespot/compare/e18adbf...4063529). These background operations stay outside the fixed interaction totals.
