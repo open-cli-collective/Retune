@@ -1,8 +1,8 @@
 ### Everything that Retroamp says, in English. The other languages translate this.
 ###
 ### The comment above a text says where it is, for whoever translates it. "Max 9"
-### is the number of letters that its place has room for, whatever the language.
-### A test checks them. Without one the place grows, or the end is cut off with
+### is the number of letters that its place has room for, whatever the language,
+### without those of the values in it. A test checks them. Without one the place grows, or the end is cut off with
 ### an ellipsis.
 
 ## Now and then, in several windows
@@ -48,13 +48,13 @@ seek-to = Seek to { $time } / { $length }
 # In the display while someone drags the volume.
 volume-percent = Volume: { $percent }%
 # Below the display, with the volume from 0 to 100.
-# Max 11
+# Max 8
 volume-short = VOL { $percent }
 # Below the display: what plays is a file on this computer. The same place says SPOTIFY for the others.
 # Max 10
 playing-local = LOCAL
 # Below the display: how good the sound of the track is, in kilobits per second.
-# Max 15
+# Max 11
 bitrate = { $rate } kbps
 # Switch with a light that plays the tracks in random order.
 # Max 9
@@ -445,17 +445,17 @@ column-release = RELEASE
 # Max 13
 column-type = TYPE
 # The first line of the lists of genres, artists and albums, which chooses all of them.
-# Max 24
+# Max 20
 all-genres = { $count ->
     [one] All ({ $count } genre)
    *[other] All ({ $count } genres)
 }
-# Max 24
+# Max 20
 all-artists = { $count ->
     [one] All ({ $count } artist)
    *[other] All ({ $count } artists)
 }
-# Max 24
+# Max 20
 all-albums = { $count ->
     [one] All ({ $count } album)
    *[other] All ({ $count } albums)
@@ -562,12 +562,12 @@ connect-again = Connect again
 # Max 10
 back-button = ◂ BACK
 # On the page of an artist: how many albums, singles and compilations there are, and how many of them the user has.
-# Max 58
+# Max 50
 releases = { $count ->
     [one] { $count } release
    *[other] { $count } releases
 }
-# Max 58
+# Max 50
 releases-and-mine = { releases }, { $mine } in your library
 # In a list of releases: what kind it is.
 # Max 13
@@ -591,7 +591,7 @@ connect-heading = CONNECT SPOTIFY TO START
 # Max 83
 connect-step-1 = 1. Create your own free app on Spotify's site.
 # "Web API" and "Redirect URI" are what Spotify's site calls them, in English only. An address with 30 letters follows. Keep the spaces, which put it below the text of step 1.
-# Max 83
+# Max 53
 connect-step-1-details = { "   " }Choose Web API. Redirect URI: { $address }
 # Opens Spotify's site in the browser.
 # Max 22
