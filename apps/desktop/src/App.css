@@ -218,6 +218,9 @@ button.primary:focus-visible, :root[data-theme="light"] .sidebar-actions button.
 .spotify-copy small { margin-top: 2px; color: var(--dim); font-weight: 400; }
 .spotify-link { padding: 4px 0; border: 0; color: var(--accent); background: transparent; }
 .spotify-row time { color: var(--dim); }
+/* Invisible, below the button's own word. `roomFor` in ui.ts. */
+[data-room] { white-space: nowrap; }
+[data-room]::after { content: attr(data-room); display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 .spotify-add:disabled, .spotify-link:disabled { opacity: .65; }
 .spotify-result-actions { min-width: 0; display: grid; grid-template-columns: 54px 28px minmax(68px, max-content) 16px; align-items: center; gap: 6px; }
 .spotify-result-meta { min-width: 0; overflow: hidden; color: var(--dim); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
@@ -273,7 +276,7 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--focus-ring); ou
 .top-tracks { padding-bottom: 12px; }
 .spotify-top-track-row { min-height: 22px; display: grid; grid-template-columns: 27px minmax(120px, 1fr) minmax(120px, 1fr) 42px; align-items: center; gap: 5px; padding: 0 10px 0 15px; }
 .spotify-top-track-row > strong, .spotify-top-track-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.status-bar { height: 26px; flex: 0 0 26px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 0 8px; overflow: hidden; border-top: 1px solid var(--border); background: linear-gradient(var(--head1), var(--head2)); color: var(--dim); white-space: nowrap; }
+.status-bar { height: 26px; flex: 0 0 26px; display: grid; grid-template-columns: minmax(0, auto) minmax(max-content, 1fr) max-content; align-items: center; padding: 0 8px; overflow: hidden; border-top: 1px solid var(--border); background: linear-gradient(var(--head1), var(--head2)); color: var(--dim); white-space: nowrap; }
 .status-bar > span { min-width: 0; overflow: hidden; }
 .status-spotify { justify-self: stretch; text-align: left; }
 .status-library { z-index: 1; justify-self: center; padding: 0 8px; background: linear-gradient(var(--head1), var(--head2)); }
@@ -285,7 +288,8 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--focus-ring); ou
 .status-sync-link:disabled { color: var(--dim); text-decoration: none; cursor: default; }
 .status-spotify { display: flex; }
 /* Shortened first, so that the button after it stays in reach. */
-.status-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-spotify > * { flex: none; }
+.status-spotify > .status-facts, .sync-status > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status-facts + span { white-space: pre; }
 .status-separator { flex: none; color: var(--dim); }
 .sync-status { display: flex; align-items: center; justify-content: center; gap: 8px; }

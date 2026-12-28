@@ -52,6 +52,11 @@ msgstr "{0, plural, one {# entry this session} other {# entries this session}}"
 msgid "{0, plural, one {# error} other {# errors}}"
 msgstr "{0, plural, one {# error} other {# errors}}"
 
+#. placeholder {0}: known.args.count
+#: src/messages.ts
+msgid "{0, plural, one {# file could not be imported.} other {# files could not be imported.}}"
+msgstr "{0, plural, one {# file could not be imported.} other {# files could not be imported.}}"
+
 #. placeholder {0}: missingUris.length
 #. placeholder {1}: tracks.length
 #. placeholder {2}: tracks.length
@@ -140,6 +145,10 @@ msgstr "{count, plural, one {# chapter} other {# chapters}}, {time} hours"
 msgid "{count, plural, one {# episode} other {# episodes}}, {time} hours"
 msgstr "{count, plural, one {# episode} other {# episodes}}, {time} hours"
 
+#: src/messages.ts
+msgid "{count, plural, one {# local file can’t be added to Spotify} other {# local files can’t be added to Spotify}}: {list}. Local files stay local."
+msgstr "{count, plural, one {# local file can’t be added to Spotify} other {# local files can’t be added to Spotify}}: {list}. Local files stay local."
+
 #: src/trackDecisionDialogs.tsx
 msgid "{count, plural, one {# play} other {# plays}}"
 msgstr "{count, plural, one {# play} other {# plays}}"
@@ -212,6 +221,11 @@ msgstr "{more, plural, one {View # more artist} other {View # more artists}}"
 #: src/spotifySearch.ts
 msgid "{more, plural, one {View # more track} other {View # more tracks}}"
 msgstr "{more, plural, one {View # more track} other {View # more tracks}}"
+
+#. Last entry of a list of names
+#: src/messages.ts
+msgid "{more} more"
+msgstr "{more} more"
 
 #: src/App.tsx
 #: src/viewShared.tsx
@@ -323,6 +337,10 @@ msgstr "✓ In Library"
 msgid "✓ In Library — Remove"
 msgstr "✓ In Library — Remove"
 
+#: src/messages.ts
+msgid "A local import is already running."
+msgstr "A local import is already running."
+
 #: src/trackDecisionDialogs.tsx
 msgid "A saved album first, then the entry with the most plays."
 msgstr "A saved album first, then the entry with the most plays."
@@ -429,6 +447,10 @@ msgstr "All ({count, plural, one {# Podcaster} other {# Podcasters}})"
 #: src/labels.ts
 msgid "All ({count, plural, one {# Show} other {# Shows}})"
 msgstr "All ({count, plural, one {# Show} other {# Shows}})"
+
+#: src/messages.ts
+msgid "Another library transaction is already applying."
+msgstr "Another library transaction is already applying."
 
 #: src/dialogViews.tsx
 msgid "Appearance"
@@ -572,6 +594,18 @@ msgstr "Choose a track to play"
 msgid "Choose an enabled track to play."
 msgstr "Choose an enabled track to play."
 
+#: src/messages.ts
+msgid "Choose an existing library entry or a Spotify track."
+msgstr "Choose an existing library entry or a Spotify track."
+
+#: src/messages.ts
+msgid "Choose tracks of the same media type."
+msgstr "Choose tracks of the same media type."
+
+#: src/messages.ts
+msgid "Choose tracks that are still in the Retune library."
+msgstr "Choose tracks that are still in the Retune library."
+
 #. Button: remove the rating
 #: src/dialogViews.tsx
 msgid "Clear"
@@ -617,6 +651,10 @@ msgstr "Connect Spotify and sync to pull your saved music into a local overlay."
 #: src/App.tsx
 msgid "Connect to Spotify"
 msgstr "Connect to Spotify"
+
+#: src/messages.ts
+msgid "Connect to Spotify and allow built-in playback to shadow playlists."
+msgstr "Connect to Spotify and allow built-in playback to shadow playlists."
 
 #: src/dialogViews.tsx
 msgid "Connect to Spotify automatically at launch"
@@ -1601,6 +1639,10 @@ msgstr "One Retune entry"
 msgid "Only used by built-in playback."
 msgstr "Only used by built-in playback."
 
+#: src/messages.ts
+msgid "Only your playlists can be changed."
+msgstr "Only your playlists can be changed."
+
 #: src/App.tsx
 msgid "Open in Spotify"
 msgstr "Open in Spotify"
@@ -1729,9 +1771,21 @@ msgstr "Playback was stopped."
 msgid "Playlist changed before playback. Select the track again."
 msgstr "Playlist changed before playback. Select the track again."
 
+#: src/messages.ts
+msgid "Playlist changed elsewhere — reloaded."
+msgstr "Playlist changed elsewhere — reloaded."
+
+#: src/messages.ts
+msgid "Playlist data must be refreshed from Spotify before another change."
+msgstr "Playlist data must be refreshed from Spotify before another change."
+
 #: src/App.tsx
 msgid "Playlist name"
 msgstr "Playlist name"
+
+#: src/messages.ts
+msgid "Playlist name is required and must not be too long."
+msgstr "Playlist name is required and must not be too long."
 
 #: src/App.tsx
 msgid "Playlist tracks"
@@ -1904,9 +1958,17 @@ msgstr "Restarting built-in playback…"
 msgid "Restore entries with their metadata and history. Restoring here does not save anything in Spotify."
 msgstr "Restore entries with their metadata and history. Restoring here does not save anything in Spotify."
 
+#: src/messages.ts
+msgid "Restore recovery is required before changes can be saved. Restart Retune to recover."
+msgstr "Restore recovery is required before changes can be saved. Restart Retune to recover."
+
 #: src/App.tsx
 msgid "Restore Spotify playlist order"
 msgstr "Restore Spotify playlist order"
+
+#: src/messages.ts
+msgid "Restore this track before undoing its merge."
+msgstr "Restore this track before undoing its merge."
 
 #: src/trackDecisionDialogs.tsx
 msgid "Restoring…"
@@ -2036,6 +2098,14 @@ msgstr "Select a contiguous block of tracks to reorder."
 #: src/App.tsx
 msgid "Select All"
 msgstr "Select All"
+
+#: src/messages.ts
+msgid "Select at least two distinct tracks to merge."
+msgstr "Select at least two distinct tracks to merge."
+
+#: src/messages.ts
+msgid "Select every occurrence of a duplicate track before removing it."
+msgstr "Select every occurrence of a duplicate track before removing it."
 
 #: src/App.tsx
 msgid "Selection includes local files — Spotify playlists can't contain them."
@@ -2220,6 +2290,10 @@ msgstr "Spotify does not make this playlist’s tracks available to Retune."
 msgid "Spotify has a problem. Try again later."
 msgstr "Spotify has a problem. Try again later."
 
+#: src/messages.ts
+msgid "Spotify has no page for this."
+msgstr "Spotify has no page for this."
+
 #: src/dialogViews.tsx
 msgid "Spotify ID"
 msgstr "Spotify ID"
@@ -2313,6 +2387,10 @@ msgstr "Sync from Spotify"
 msgid "Sync now"
 msgstr "Sync now"
 
+#: src/messages.ts
+msgid "Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums."
+msgstr "Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums."
+
 #: src/trackDecisionDialogs.tsx
 msgid "Sync Spotify to check membership before removing this track."
 msgstr "Sync Spotify to check membership before removing this track."
@@ -2347,8 +2425,16 @@ msgid "The browser could not be opened."
 msgstr "The browser could not be opened."
 
 #: src/messages.ts
+msgid "The change could not be saved."
+msgstr "The change could not be saved."
+
+#: src/messages.ts
 msgid "The change may have reached Spotify. Check before trying again."
 msgstr "The change may have reached Spotify. Check before trying again."
+
+#: src/messages.ts
+msgid "The chosen recording is no longer available."
+msgstr "The chosen recording is no longer available."
 
 #: src/messages.ts
 msgid "The queue has changed. Try again."
@@ -2382,6 +2468,10 @@ msgstr "The Spotify sign-in could not be read or saved."
 msgid "The Spotify sign-in has expired. Connect again."
 msgstr "The Spotify sign-in has expired. Connect again."
 
+#: src/messages.ts
+msgid "The text is too long."
+msgstr "The text is too long."
+
 #: src/dialogViews.tsx
 msgid "Theme"
 msgstr "Theme"
@@ -2389,6 +2479,10 @@ msgstr "Theme"
 #: src/messages.ts
 msgid "There is nothing to review."
 msgstr "There is nothing to review."
+
+#: src/messages.ts
+msgid "These tracks changed while the dialog was open. Reload the merge preview and review the updated history."
+msgstr "These tracks changed while the dialog was open. Reload the merge preview and review the updated history."
 
 #: src/trackDecisionDialogs.tsx
 msgid "This action applies to the chosen recording only. Other merged Spotify recordings keep their current saved status."
@@ -2402,6 +2496,10 @@ msgstr "This album has no Spotify tracks to open."
 msgid "This artist has no Spotify tracks to open."
 msgstr "This artist has no Spotify tracks to open."
 
+#: src/messages.ts
+msgid "This playlist contains items Retune does not support."
+msgstr "This playlist contains items Retune does not support."
+
 #: src/App.tsx
 msgid "This playlist has no enabled, playable tracks."
 msgstr "This playlist has no enabled, playable tracks."
@@ -2414,9 +2512,25 @@ msgstr "This recording is not individually saved in Spotify."
 msgid "This revision of the review list has expired."
 msgstr "This revision of the review list has expired."
 
+#: src/messages.ts
+msgid "This shadow belongs to another Spotify account."
+msgstr "This shadow belongs to another Spotify account."
+
 #: src/App.tsx
 msgid "This track can’t be played because its source isn’t supported."
 msgstr "This track can’t be played because its source isn’t supported."
+
+#: src/messages.ts
+msgid "This track has no merge to undo."
+msgstr "This track has no merge to undo."
+
+#: src/messages.ts
+msgid "This track is no longer in Removed tracks."
+msgstr "This track is no longer in Removed tracks."
+
+#: src/messages.ts
+msgid "This track is not from Spotify."
+msgstr "This track is not from Spotify."
 
 #: src/labels.ts
 msgid "Time"
@@ -2596,6 +2710,10 @@ msgstr "Your cached library is unchanged. Try another network or VPN, then retry
 #: src/libraryViews.tsx
 msgid "Your library is empty"
 msgstr "Your library is empty"
+
+#: src/messages.ts
+msgid "Your own playlists already sync with Retune."
+msgstr "Your own playlists already sync with Retune."
 
 #: src/spotifyViews.tsx
 msgid "Your search results are unchanged. Try another network or VPN, then retry."

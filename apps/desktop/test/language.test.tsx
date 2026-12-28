@@ -121,6 +121,12 @@ describe('messages of the backend', () => {
     expect(text('spotify-refused', { status: 1403 })).toBe('Spotify refused the request (HTTP 1403).')
   })
 
+  it('count files and name the first of them', () => {
+    expect(text('files-not-imported', { count: 1, paths: ['a'] })).toBe('1 file could not be imported.')
+    expect(text('files-not-for-spotify', { count: 1, names: ['One'] })).toBe('1 local file can’t be added to Spotify: One. Local files stay local.')
+    expect(text('files-not-for-spotify', { count: 5, names: ['One', 'Two', 'Three'] })).toBe('5 local files can’t be added to Spotify: One, Two, Three, 2 more. Local files stay local.')
+  })
+
   it('say how far a partial sync came', () => {
     const progress = [{ section: 'albums', done: 1200, total: 5000 }, { section: 'tracks', done: 0, total: 1 }, { section: 'shows', done: 0, total: null }]
     const partial = (args: object) => text('sync-partial', { progress: [], quotaExhausted: false, resumeAt: null, ...args })
