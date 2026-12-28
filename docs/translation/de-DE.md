@@ -71,7 +71,7 @@ Same term in both players unless the Retroamp column says otherwise.
 | Music (sidebar source) | Musik | Alle Titel (for *All music*) | |
 | My music (Retroamp tree) | — | MEINE MUSIK | |
 | playlist | Playlist, pl. Playlists (die) | PLAYLISTS | Spotify, Apple Music and most Germans say *Playlist*; *Wiedergabeliste* sounds like 2005 Windows. |
-| queue | Warteschlange | Warteschlange | Spotify German. Verb: *in die Warteschlange stellen*; menu *Als Nächstes spielen*, *Später spielen*. |
+| queue | Warteschlange | the list *Läuft gerade* (`{ now-playing }`); Retroamp never shows *Warteschlange* | Spotify German. Verb: *in die Warteschlange stellen*; menu *Als Nächstes spielen*, *Später spielen*. |
 | Now playing | Läuft gerade | Läuft gerade | Shorter and livelier than *Aktuelle Wiedergabe*. |
 | track / song (an item) | Titel, pl. Titel | Titel | iTunes German. Counts: *91 Titel*. Avoid *Song* in UI text, *Track* entirely. |
 | title / name (column) | Name | TITEL | In Retune the item is already *Titel*, so its name column is *Name* (as in iTunes German); Retroamp has no clash. |
@@ -138,7 +138,7 @@ Same term in both players unless the Retroamp column says otherwise.
 | search history (Retroamp heading) | | SUCHVERLAUF | Avoids clash with the *SUCHEN* button. |
 | unknown artist / album | Ohne Interpret / Ohne Album | same | Parallel to *Ohne Genre*; *Unbekannter Interpret* is too long for Retroamp. |
 | Retroamp buttons | | SPIELEN, + DAZU, SPEICHERN, ENTFERNEN, ZUM ALBUM, ZUM INTERPRETEN, MEHR, SPALTEN, ÖFFNEN | Largest group must stay ≤ 40 letters (35 now). |
-| saved mark (narrow column) | | GESP. | Only abbreviation so far; max 8. |
+| saved mark (narrow column) | | MEINS | "Mine" = in the user's library; a real word beats *GESP.* (max 8). |
 | in library (Get Info, Retroamp) | | *In Mediathek*: Retune's own library; value *Nein – speichern, um mehr zu sehen* | |
 | cache usage (Retroamp) | | `{ $used } von { $limit } GB`; buttons *LEEREN*, *ANDERE QUALITÄTEN LEEREN* | Line ≤ 41 letters without values; *belegt* dropped, the label *Audio-Cache* carries it. |
 | Try again / Connect again (short messages) | Erneut versuchen / erneut verbinden | same; cut the lead to a noun phrase: *Playlist geändert. Erneut versuchen* | Retroamp messages ≤ 45 letters, no full stop. |
@@ -194,6 +194,14 @@ by a platform-specific path.
 ## Open questions
 
 None open.
+
+## Working agreement
+
+- The user does not speak German and leaves the German choices to the
+  translator; the frontend sessions may object only on technical grounds.
+- The translator may open pull requests for this glossary from
+  `i18n/glossary-de` into `feat/typed-failures-for-i18n` (never `main`).
+  The coordinating session reviews and merges them.
 
 ## Settled questions
 
