@@ -7,6 +7,7 @@ use crate::{
         ImportedBackup,
     },
     durable_file::atomic_write,
+    message::UserMessage,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -29,7 +30,7 @@ impl BackupImport {
 }
 
 impl Services {
-    pub async fn export_backup(&self, path: PathBuf) -> Result<(), String> {
+    pub async fn export_backup(&self, path: PathBuf) -> Result<(), UserMessage> {
         let lastfm_mappings = self.lastfm_import.export_mappings().await;
         let (library, settings, playlists) =
             snapshot_export_aggregates(&self.library, &self.settings, &self.playlists)?;
@@ -46,24 +47,31 @@ impl Services {
         })
         .await
         .map_err(|error| error.to_string())?
+        .map_err(Into::into)
     }
 
     /// Reads a backup without changing anything. With `replace` it will
     /// restore everything it holds; otherwise only its tracks are merged in.
-    pub async fn read_backup(&self, path: PathBuf, replace: bool) -> Result<BackupImport, String> {
+    pub async fn read_backup(
+        &self,
+        path: PathBuf,
+        replace: bool,
+    ) -> Result<BackupImport, UserMessage> {
         crate::tasks::spawn_blocking(move || {
             import_with_settings_and_mappings(&read_backup(&path)?, replace)
         })
         .await
         .map_err(|error| error.to_string())?
         .map(|contents| BackupImport { contents, replace })
+        .map_err(Into::into)
     }
 
-    pub async fn apply_backup(self: &Arc<Self>, backup: BackupImport) -> Result<(), String> {
+    pub async fn apply_backup(self: &Arc<Self>, backup: BackupImport) -> Result<(), UserMessage> {
         let services = Arc::clone(self);
         crate::tasks::spawn_blocking(move || services.apply_backup_blocking(backup))
             .await
             .map_err(|error| error.to_string())?
+            .map_err(Into::into)
     }
 
     fn apply_backup_blocking(self: &Arc<Self>, backup: BackupImport) -> Result<(), String> {

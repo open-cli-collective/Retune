@@ -15,6 +15,7 @@ use crate::{
         service::should_poll,
         worker::{drain_apply, Handoff},
     },
+    message::UserMessage,
     spotify_session::Provider,
     unix_now,
 };
@@ -59,8 +60,8 @@ impl Services {
         self.lastfm.state().await
     }
 
-    pub async fn disconnect_lastfm(&self) -> Result<LastFmState, String> {
-        self.lastfm.disconnect().await
+    pub async fn disconnect_lastfm(&self) -> Result<LastFmState, UserMessage> {
+        self.lastfm.disconnect().await.map_err(Into::into)
     }
 
     /// How far reading new plays from Last.fm has come.
@@ -75,14 +76,14 @@ impl Services {
 
     /// Returns the Last.fm page where the user approves access. Open it, then
     /// call `finish_lastfm` once they have.
-    pub async fn connect_lastfm(&self) -> Result<LastFmState, String> {
+    pub async fn connect_lastfm(&self) -> Result<LastFmState, UserMessage> {
         let (url, state) = self.lastfm.connect().await?;
         (self.open_url)(url.as_str())
             .map_err(|_| "Could not open Last.fm in the system browser.")?;
         Ok(state)
     }
 
-    pub async fn finish_lastfm(self: &Arc<Self>) -> Result<LastFmState, String> {
+    pub async fn finish_lastfm(self: &Arc<Self>) -> Result<LastFmState, UserMessage> {
         self.lastfm.finish().await?;
         self.lastfm.activate_connection().await;
         let services = Arc::clone(self);
@@ -243,8 +244,8 @@ impl Services {
     }
 
     /// Adds plays recorded by Last.fm since the last sync.
-    pub async fn sync_plays(self: &Arc<Self>) -> Result<ImportStateView, String> {
-        self.sync_plays_with(false).await
+    pub async fn sync_plays(self: &Arc<Self>) -> Result<ImportStateView, UserMessage> {
+        self.sync_plays_with(false).await.map_err(Into::into)
     }
 
     async fn sync_plays_with(
@@ -289,7 +290,7 @@ impl Services {
     pub async fn start_import(
         self: &Arc<Self>,
         defaults: Option<ImportDefaults>,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let services = Arc::clone(self);
         self.importer()
             .start_import(
@@ -300,6 +301,7 @@ impl Services {
                 || self.import_changed(),
             )
             .await
+            .map_err(Into::into)
     }
 
     /// Queues one reviewed batch. The result arrives as `ImportApplyFinished`.
@@ -312,7 +314,7 @@ impl Services {
         archive_remainder: bool,
         options: ReviewControls,
         next: Option<ReviewBatchKey>,
-    ) -> Result<ReviewReceipt, String> {
+    ) -> Result<ReviewReceipt, UserMessage> {
         let batch_id = batch.batch_id;
         self.importer()
             .apply(
@@ -328,10 +330,13 @@ impl Services {
             .await
             .inspect_err(|error| {
                 log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}")
-            })
+            }).map_err(Into::into)
     }
 
-    pub async fn retry_import(self: &Arc<Self>, batch_id: u32) -> Result<ImportStateView, String> {
+    pub async fn retry_import(
+        self: &Arc<Self>,
+        batch_id: u32,
+    ) -> Result<ImportStateView, UserMessage> {
         self.importer()
             .retry_apply(
                 batch_id,
@@ -341,7 +346,7 @@ impl Services {
             .await
             .inspect_err(|error| {
                 log::warn!(target: "lastfm_import", "retry refused batch={batch_id}: {error}")
-            })
+            }).map_err(Into::into)
     }
 
     /// Waits until no download, sync or apply is running. For a host that has
@@ -362,9 +367,10 @@ impl Services {
     }
 
     /// Queues every batch with a confident match.
-    pub async fn accept_all_imports(self: &Arc<Self>) -> Result<ImportStateView, String> {
+    pub async fn accept_all_imports(self: &Arc<Self>) -> Result<ImportStateView, UserMessage> {
         self.importer()
             .accept_all(|| self.start_apply_worker(), || self.import_changed())
             .await
+            .map_err(Into::into)
     }
 }

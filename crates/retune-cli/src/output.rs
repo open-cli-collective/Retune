@@ -1,12 +1,19 @@
 //! Results for a person or a script go to the output, and everything else to
 //! the error output, as JSON.
-use retune_app::api::{AppEvent, PlayerStateEvent};
-use serde_json::Value;
+use retune_app::api::{AppEvent, PlayerStateEvent, UserMessage};
+use serde_json::{json, Value};
 use std::{
     io::{IsTerminal, Write},
     sync::{mpsc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
+
+/// Why something failed: the text as `error`, next to its `code` and `args`.
+pub fn failure(UserMessage { reason, message }: &UserMessage) -> Value {
+    let mut line = json!(reason);
+    line["error"] = message.as_str().into();
+    line
+}
 
 /// A closed output, such as `| head`, must not lose the work already done.
 pub fn print(value: &Value) {

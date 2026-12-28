@@ -546,6 +546,7 @@ mod tests {
         };
         let exported = Settings {
             frontend: "retune-desktop".into(),
+            language: Some("de".into()),
             theme: Theme::Dark,
             zoom: 1.4,
             zebra: false,
@@ -677,6 +678,7 @@ mod tests {
         assert_eq!(restored.sort_column.as_deref(), Some("plays"));
         assert!(restored.sort_desc);
         assert!(restored.shuffle);
+        assert_eq!(restored.language, None, "belongs to who uses this machine");
         assert_eq!(restored.spotify_client_id, "local-machine");
         assert!(restored.auto_add_spotify_library);
         assert!(restored.auto_connect);

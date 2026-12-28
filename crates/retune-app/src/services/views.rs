@@ -4,6 +4,7 @@ use super::Services;
 use crate::{
     library::BrowseSnapshot,
     library_view::SelectionDto,
+    message::UserMessage,
     suggestions::{genre_values, MetadataValues},
     track_edits::validate_metadata,
     track_order::TrackSort,
@@ -128,7 +129,7 @@ impl Services {
         query: Option<String>,
         view: Option<KnownView>,
         navigate: Option<NavigationRequest>,
-    ) -> Result<String, String> {
+    ) -> Result<String, UserMessage> {
         let KnownView {
             sort,
             known_revision,
@@ -206,13 +207,14 @@ impl Services {
         })
         .await
         .map_err(|error| error.to_string())?
+        .map_err(Into::into)
     }
 
     /// The names already in use, for completion. `None` if `known` is current.
     pub async fn metadata_values(
         &self,
         known: Option<u64>,
-    ) -> Result<Option<MetadataValues>, String> {
+    ) -> Result<Option<MetadataValues>, UserMessage> {
         let snapshot = self.library.browse_snapshot(None);
         if known == Some(snapshot.metadata) {
             return Ok(None);
@@ -220,12 +222,14 @@ impl Services {
         crate::tasks::spawn_blocking(move || snapshot.metadata_values(known))
             .await
             .map_err(|error| error.to_string())
+            .map_err(Into::into)
     }
 
-    pub async fn genres(&self) -> Result<Vec<String>, String> {
+    pub async fn genres(&self) -> Result<Vec<String>, UserMessage> {
         let library = self.library.read_snapshot();
         crate::tasks::spawn_blocking(move || genre_values(&library))
             .await
             .map_err(|error| error.to_string())
+            .map_err(Into::into)
     }
 }

@@ -31,7 +31,8 @@ complete client in Go, without dependencies.
 ```
 
 `retune schema` prints a JSON Schema of every method, with a description, its
-parameters and its result, and of every event. It is made from the code, so it
+parameters and its result, of every event, and as `failure` of every message with
+its code. It is made from the code, so it
 is always complete. Types for another language can be generated from it.
 
 Things to know:
@@ -46,8 +47,9 @@ Things to know:
 - Every request needs `"jsonrpc":"2.0"`. An `id` is a string or a number. A
   request without one gets no reply. Batches are not supported.
 - An action that has nothing to tell replies `null`.
-- A failed request has the code `-32000` and a message for the user. The other
-  codes are JSON-RPC's own and point to a mistake in the frontend.
+- A failed request has the code `-32000`, a `message` for the user, and `data`
+  with a `code` that says what happened. See [Messages](#messages-and-languages).
+  The other codes are JSON-RPC's own and point to a mistake in the frontend.
 
 Retune also sends these notifications:
 
@@ -191,7 +193,42 @@ without them does not fail. The reply has `started: false` and names what it
 not in the library cannot be looked up without the first permission, so that
 does fail.
 
+## Messages and languages
+
+Retune speaks English, and knows nothing about other languages. A frontend that
+does brings its own translations. Whatever Retune says comes as a `UserMessage`:
+
+```json
+{"code":"syncing-saved","args":{"section":"albums"},"message":"Syncing saved albums…"}
+```
+
+- `code` says what happened, and does not change. Translate this, and compare
+  only this: `import-queue-expired`, for example, means to open the list again.
+- `args` has the values to put into the translation, if there are any. Numbers and
+  times are not formatted.
+- `message` is the text in English. Show it for every code you do not know, such
+  as a newer one. Its wording can change at any time.
+
+Most problems still have the code `other`, which means that there is only the
+text. They get a code of their own over time.
+
+The events `notice`, `operationError` and `syncProgress` carry the same. A
+`syncProgress` of `null` means that nothing is left to show. The commands of the
+CLI print a failure as `{"error":"<message>","code":"…","args":{…}}`.
+
+The `language` setting is what the user chose for the interface, or `null` for the
+language of the system. All frontends share it, but each reads it for itself: Retune
+keeps the text without looking at it. `settingsChanged` tells when it has changed.
+
+Some text is data and must not be translated before it is sent back, such as
+`Uncategorized`, the genre of tracks without one (`api::UNCATEGORIZED`). Translate it
+only where it is shown.
+
 ## Changing the API
+
+A new message gets a variant in `crates/retune-app/src/message.rs`, with its values and
+the English text. A code that frontends know is never renamed or given another
+meaning.
 
 Add a method to `Services`, list it in `crates/retune-app/src/request.rs`, and
 export its types in `api.rs`. Tests then ask for a command in `retune`

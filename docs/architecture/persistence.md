@@ -117,6 +117,10 @@ owners. Full Spotify sync receives both; content actions and importer policy
 receive only cooldown persistence. Their filenames and JSON formats are
 unchanged.
 
+`language` in `settings.json` is an opaque choice of the user for all frontends,
+or `null` for the system's language. It is only checked for its length, never
+interpreted, and like other preferences of this machine it is not in backups.
+
 `settings.json` retains `next_spotify_sync` as a serde-defaulted private Unix
 deadline. It is written with the rest of settings but is omitted from
 `SettingsView` and `SettingsPatch`, so the frontend cannot accidentally edit the

@@ -12,7 +12,10 @@ use super::{
     ReviewAction, ReviewBatchKey, ReviewControls, Service,
 };
 
-use crate::lastfm::deferred::{self, SaveHost, UpstreamHost};
+use crate::{
+    lastfm::deferred::{self, SaveHost, UpstreamHost},
+    message::UserMessage,
+};
 
 pub struct UseCases<'a, Provider, Connected> {
     service: &'a Arc<Service>,
@@ -229,7 +232,7 @@ where
     pub async fn queue_view(
         &self,
         request: super::QueueRequest,
-    ) -> Result<Option<super::QueueWindow>, String> {
+    ) -> Result<Option<super::QueueWindow>, UserMessage> {
         if !self.readable().await? {
             return Ok(None);
         }

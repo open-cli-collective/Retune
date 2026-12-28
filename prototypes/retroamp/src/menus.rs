@@ -222,7 +222,7 @@ fn show_retune(services: Arc<Services>, cx: &mut App) {
         // The switch needs the services' own runtime.
         let left = tasks::spawn(async move { leaving.switch_to(RETUNE).await }).await;
         match left
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string().into())
             .and_then(|left| left)
         {
             Ok(()) => cx.update(|cx| cx.quit()),

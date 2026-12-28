@@ -1,7 +1,7 @@
 use crate::AppState;
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, Cover, SearchResults,
-    SpotifySyncStatus,
+    SpotifySyncStatus, UserMessage,
 };
 use serde::Deserialize;
 use tauri::Manager;
@@ -9,7 +9,7 @@ use tauri::Manager;
 #[tauri::command]
 pub(super) async fn spotify_sync_status(
     state: tauri::State<'_, AppState>,
-) -> Result<SpotifySyncStatus, String> {
+) -> Result<SpotifySyncStatus, UserMessage> {
     state.services.sync_status().await
 }
 
@@ -42,12 +42,12 @@ pub(super) fn spotify_item_link(
 #[tauri::command]
 pub(super) async fn connection_state(
     state: tauri::State<'_, AppState>,
-) -> Result<ConnectionState, String> {
+) -> Result<ConnectionState, UserMessage> {
     state.services.connection().await
 }
 
 #[tauri::command]
-pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>().services.connect_spotify().await
 }
 
@@ -63,7 +63,7 @@ pub(super) fn start_spotify_sign_in(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .authorize_spotify_playback()
@@ -71,7 +71,7 @@ pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<
 }
 
 #[tauri::command]
-pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>().services.disconnect_spotify().await
 }
 
@@ -111,13 +111,13 @@ pub(super) async fn track_artwork(
     state: tauri::State<'_, AppState>,
     uri: String,
     min_width: Option<u32>,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, UserMessage> {
     let min_width = min_width.unwrap_or(64).clamp(1, 2048);
-    cover_response(state.artwork(&uri, min_width).await?)
+    Ok(cover_response(state.artwork(&uri, min_width).await?)?)
 }
 
 #[tauri::command]
-pub(super) async fn sync_from_spotify(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn sync_from_spotify(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>().services.sync_spotify().await
 }
 
@@ -126,7 +126,7 @@ pub(super) async fn spotify_search(
     app: tauri::AppHandle,
     query: String,
     offset: u32,
-) -> Result<SearchResults, String> {
+) -> Result<SearchResults, UserMessage> {
     app.state::<AppState>()
         .services
         .search_spotify(&query, offset)
@@ -137,7 +137,7 @@ pub(super) async fn spotify_search(
 pub(super) async fn spotify_album_page(
     state: tauri::State<'_, AppState>,
     uri: String,
-) -> Result<AlbumPageView, String> {
+) -> Result<AlbumPageView, UserMessage> {
     state.services.spotify_album(&uri).await
 }
 
@@ -145,7 +145,7 @@ pub(super) async fn spotify_album_page(
 pub(super) async fn spotify_artist_page(
     state: tauri::State<'_, AppState>,
     artist_id: String,
-) -> Result<ArtistPageView, String> {
+) -> Result<ArtistPageView, UserMessage> {
     state.services.spotify_artist(&artist_id).await
 }
 
@@ -153,7 +153,7 @@ pub(super) async fn spotify_artist_page(
 pub(super) async fn spotify_artist_following(
     state: tauri::State<'_, AppState>,
     artist_id: String,
-) -> Result<bool, String> {
+) -> Result<bool, UserMessage> {
     state.services.follows_artist(&artist_id).await
 }
 
@@ -162,7 +162,7 @@ pub(super) async fn spotify_follow_artist(
     state: tauri::State<'_, AppState>,
     artist_id: String,
     follow: bool,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     state.services.follow_artist(&artist_id, follow).await
 }
 
@@ -171,7 +171,7 @@ pub(super) async fn spotify_artist_albums(
     app: tauri::AppHandle,
     artist_id: String,
     offset: u32,
-) -> Result<ArtistAlbumsPage, String> {
+) -> Result<ArtistAlbumsPage, UserMessage> {
     app.state::<AppState>()
         .services
         .spotify_artist_albums(&artist_id, offset)
@@ -184,7 +184,7 @@ pub(super) async fn add_spotify_album(
     uri: String,
     name: String,
     artist: String,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .save_spotify_album(&uri, &name, &artist)
@@ -192,7 +192,10 @@ pub(super) async fn add_spotify_album(
 }
 
 #[tauri::command]
-pub(super) async fn remove_spotify_album(app: tauri::AppHandle, uri: String) -> Result<(), String> {
+pub(super) async fn remove_spotify_album(
+    app: tauri::AppHandle,
+    uri: String,
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .unsave_spotify_album(uri)
@@ -200,7 +203,10 @@ pub(super) async fn remove_spotify_album(app: tauri::AppHandle, uri: String) -> 
 }
 
 #[tauri::command]
-pub(super) async fn add_spotify_track(app: tauri::AppHandle, uri: String) -> Result<(), String> {
+pub(super) async fn add_spotify_track(
+    app: tauri::AppHandle,
+    uri: String,
+) -> Result<(), UserMessage> {
     add_spotify_tracks(app, vec![uri]).await.map(|_| ())
 }
 
@@ -208,7 +214,7 @@ pub(super) async fn add_spotify_track(app: tauri::AppHandle, uri: String) -> Res
 pub(super) async fn add_spotify_tracks(
     app: tauri::AppHandle,
     uris: Vec<String>,
-) -> Result<Vec<u64>, String> {
+) -> Result<Vec<u64>, UserMessage> {
     app.state::<AppState>()
         .services
         .save_spotify_tracks(uris)
@@ -216,7 +222,10 @@ pub(super) async fn add_spotify_tracks(
 }
 
 #[tauri::command]
-pub(super) async fn remove_spotify_track(app: tauri::AppHandle, uri: String) -> Result<(), String> {
+pub(super) async fn remove_spotify_track(
+    app: tauri::AppHandle,
+    uri: String,
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .unsave_spotify_track(uri)

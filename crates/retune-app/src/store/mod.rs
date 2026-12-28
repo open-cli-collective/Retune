@@ -1446,6 +1446,7 @@ mod tests {
         let store = FsSettingsStore::new(dir.path());
         let settings = Settings {
             theme: Theme::Dark,
+            language: Some("pt-BR".into()),
             zoom: 1.3,
             frontend: "retune-desktop".into(),
             zebra: false,

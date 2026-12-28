@@ -747,7 +747,7 @@ describe('mounted native interaction boundaries', () => {
     })
     const view = await render(<App />)
     await waitFor(() => expect(channel).toBeDefined())
-    await act(async () => channel!.onmessage({ type: 'operationError', payload: 'HTTP 500 for /me' }))
+    await act(async () => channel!.onmessage({ type: 'operationError', payload: { code: 'other', message: 'HTTP 500 for /me' } }))
     const text = view.querySelector('.error-banner')?.textContent
     expect(text).toContain('Bug tab in Preferences')
     expect(text).not.toContain('/me')

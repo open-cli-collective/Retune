@@ -7,14 +7,14 @@ use crate::{
     art,
     field::{field, Field},
     info::About,
-    player::{lit, minutes, place, text, Area},
+    player::{lit, minutes, place, text, words, Area},
     playlist::hours,
     rows::Rows,
 };
 use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task};
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    SearchGroup, SearchResults, Services, SettingsPatch, TrackRef, SPOTIFY_APPS_PAGE,
+    SearchGroup, SearchResults, Services, SettingsPatch, TrackRef, UserMessage, SPOTIFY_APPS_PAGE,
     SPOTIFY_REDIRECT_URI,
 };
 use std::{sync::Arc, time::Duration};
@@ -575,7 +575,7 @@ fn extend<T>(all: &mut SearchGroup<T>, more: SearchGroup<T>, offset: u32) {
     }
 }
 
-async fn cover(url: String) -> Result<Option<art::Picture>, String> {
+async fn cover(url: String) -> Result<Option<art::Picture>, UserMessage> {
     let load = async {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(20));
         let mut answer = client.build()?.get(url).send().await?.error_for_status()?;
@@ -593,10 +593,10 @@ async fn cover(url: String) -> Result<Option<art::Picture>, String> {
     };
     retune_app::tasks::spawn_blocking(move || art::Picture::read(&bytes))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string().into())
 }
 
-async fn album_tracks(on: Arc<Services>, uri: String) -> Result<Vec<TrackRef>, String> {
+async fn album_tracks(on: Arc<Services>, uri: String) -> Result<Vec<TrackRef>, UserMessage> {
     let album = on.spotify_album(&uri).await?;
     let tracks = album.tracks.into_iter().map(|track| track.uri);
     Ok(tracks.map(TrackRef::Uri).collect())
@@ -612,7 +612,7 @@ impl Browser {
         let work = |on: Arc<Services>| async move { on.connection().await };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(connection) => this.connection_changed(connection, cx),
-            Err(error) => this.say(error, cx),
+            Err(error) => this.say(words(error), cx),
         };
         self.spotify.reading_connection = Some(self.ask(work, then, cx));
     }
@@ -664,7 +664,7 @@ impl Browser {
             Err(error) => {
                 // The next look at the tab tries again.
                 this.spotify.reading_following = None;
-                this.say(error, cx);
+                this.say(words(error), cx);
             }
         };
         self.spotify.reading_following = Some(self.ask(work, then, cx));
@@ -696,13 +696,13 @@ impl Browser {
 
     fn wait_for_browser<F>(&mut self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
     where
-        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+        F: std::future::Future<Output = Result<(), UserMessage>> + Send + 'static,
     {
         self.spotify.waiting = true;
-        let then = |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
+        let then = |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
             this.spotify.waiting = false;
             if let Err(error) = result {
-                this.say(error, cx);
+                this.say(words(error), cx);
             }
             this.read_connection(cx);
         };
@@ -721,7 +721,7 @@ impl Browser {
             this.spotify.searching = None;
             match result {
                 Ok(results) => this.show_results(query, results),
-                Err(error) => this.say(error, cx),
+                Err(error) => this.say(words(error), cx),
             }
         };
         self.spotify.searching = Some(self.ask(work, then, cx));
@@ -787,7 +787,7 @@ impl Browser {
                     extend(&mut found.results.albums, albums, offset);
                     extend(&mut found.results.tracks, tracks, offset);
                 }
-                (Err(error), _) => this.say(error, cx),
+                (Err(error), _) => this.say(words(error), cx),
                 _ => {}
             }
         };
@@ -840,7 +840,7 @@ impl Browser {
         if let Some(url) = image_url {
             let (work, id) = (move |_| cover(url), id.clone());
             let then = move |this: &mut Self,
-                             result: Result<Option<_>, String>,
+                             result: Result<Option<_>, UserMessage>,
                              _: &mut Context<Self>| {
                 // A page without its picture is still worth reading.
                 if let (Ok(Some(picture)), Some(page)) = (result, this.spotify.artist_page(&id)) {
@@ -871,7 +871,7 @@ impl Browser {
                 Ok(albums) => page.show(albums),
                 Err(error) => {
                     page.next = Some(offset);
-                    this.say(error, cx);
+                    this.say(words(error), cx);
                 }
             }
         };
@@ -900,7 +900,7 @@ impl Browser {
         if let Some(url) = image {
             let (work, uri) = (move |_| cover(url), uri.clone());
             let then = move |this: &mut Self,
-                             result: Result<Option<_>, String>,
+                             result: Result<Option<_>, UserMessage>,
                              _: &mut Context<Self>| {
                 if let (Ok(Some(picture)), Some(page)) = (result, this.spotify.album_page(&uri)) {
                     page.picture = Some(Arc::new(picture));
@@ -918,7 +918,7 @@ impl Browser {
         let work = move |on: Arc<Services>| async move { on.spotify_album(&asked).await };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(view) => this.show_album(&to, view),
-            Err(error) => this.say(error, cx),
+            Err(error) => this.say(words(error), cx),
         };
         let reading = self.ask(work, then, cx);
         if let Some(page) = self.spotify.album_page(&uri) {
@@ -1028,14 +1028,15 @@ impl Browser {
                 false => on.unsave_spotify_track(asked).await,
             }
         };
-        let then = move |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
-            if let Err(error) = result {
-                return this.say(error, cx);
-            }
-            this.spotify.mark_track(&uri, save);
-            this.reread_album(cx);
-            this.say(if save { "Track saved" } else { "Track removed" }, cx);
-        };
+        let then =
+            move |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
+                if let Err(error) = result {
+                    return this.say(words(error), cx);
+                }
+                this.spotify.mark_track(&uri, save);
+                this.reread_album(cx);
+                this.say(if save { "Track saved" } else { "Track removed" }, cx);
+            };
         self.ask(work, then, cx).detach();
     }
 
@@ -1054,14 +1055,15 @@ impl Browser {
                 false => on.unsave_spotify_album(asked).await,
             }
         };
-        let then = move |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
-            if let Err(error) = result {
-                return this.say(error, cx);
-            }
-            this.spotify.mark_album(&uri, save);
-            this.reread_album(cx);
-            this.say(if save { "Album saved" } else { "Album removed" }, cx);
-        };
+        let then =
+            move |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
+                if let Err(error) = result {
+                    return this.say(words(error), cx);
+                }
+                this.spotify.mark_album(&uri, save);
+                this.reread_album(cx);
+                this.say(if save { "Album saved" } else { "Album removed" }, cx);
+            };
         self.ask(work, then, cx).detach();
     }
 
@@ -1102,7 +1104,7 @@ impl Browser {
                 };
                 this.say(format!("{what} {name}"), cx);
             }
-            Err(error) => this.say(error, cx),
+            Err(error) => this.say(words(error), cx),
         };
         self.ask(work, then, cx).detach();
     }

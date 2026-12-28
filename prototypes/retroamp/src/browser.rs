@@ -12,7 +12,7 @@ use crate::{
     },
     field::FieldEvent,
     info::About,
-    player::{button, lettering, lit, place, text, Area, Player, SCALE},
+    player::{button, lettering, lit, place, text, words, Area, Player, SCALE},
     resize::{self, Pull, Stretch},
     rows::{along, Rows},
 };
@@ -24,7 +24,7 @@ use gpui::{
 };
 use mine::Mine;
 use retune_app::{
-    api::{AppEvent, PlayOutcome, Services, TrackRef},
+    api::{AppEvent, PlayOutcome, Services, TrackRef, UserMessage},
     tasks,
 };
 use spotify::Spotify;
@@ -441,16 +441,18 @@ impl Browser {
     fn ask<T, F>(
         &self,
         work: impl FnOnce(Arc<Services>) -> F,
-        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Result<T, UserMessage>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Task<()>
     where
         T: Send + 'static,
-        F: Future<Output = Result<T, String>> + Send + 'static,
+        F: Future<Output = Result<T, UserMessage>> + Send + 'static,
     {
         let work = tasks::spawn(work(Arc::clone(&self.services)));
         cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let result = work
+                .await
+                .unwrap_or_else(|error| Err(error.to_string().into()));
             let _ = this.update(cx, |this, cx| {
                 then(this, result, cx);
                 cx.notify();
@@ -465,7 +467,7 @@ impl Browser {
         start: Option<usize>,
         cx: &mut Context<Self>,
     ) where
-        F: Future<Output = Result<Vec<TrackRef>, String>> + Send,
+        F: Future<Output = Result<Vec<TrackRef>, UserMessage>> + Send,
     {
         let work = move |on: Arc<Services>| async move {
             on.play_tracks_from(tracks(Arc::clone(&on)), start).await
@@ -479,7 +481,7 @@ impl Browser {
             Ok(_) => {
                 let _ = this.player.update(cx, |player, cx| player.show_playing(cx));
             }
-            Err(error) => this.say(error, cx),
+            Err(error) => this.say(words(error), cx),
         };
         self.ask(work, then, cx).detach();
     }
@@ -489,7 +491,7 @@ impl Browser {
         tracks: impl FnOnce(Arc<Services>) -> F + Send + 'static,
         cx: &mut Context<Self>,
     ) where
-        F: Future<Output = Result<Vec<TrackRef>, String>> + Send,
+        F: Future<Output = Result<Vec<TrackRef>, UserMessage>> + Send,
     {
         let work = move |on: Arc<Services>| async move {
             let tracks = tracks(Arc::clone(&on)).await?;
@@ -499,8 +501,8 @@ impl Browser {
         let then = |this: &mut Self, result, cx: &mut Context<Self>| {
             let message = match result {
                 Ok(1) => "Added 1 track to what is playing".into(),
-                Ok(count) => format!("Added {count} tracks to what is playing"),
-                Err(error) => error,
+                Ok(count) => format!("Added {count} tracks to what is playing").into(),
+                Err(error) => words(error),
             };
             this.say(message, cx);
         };

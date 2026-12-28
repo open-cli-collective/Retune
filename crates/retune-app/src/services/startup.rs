@@ -6,6 +6,7 @@ use super::{
 use crate::{
     handover::Handover,
     local_files,
+    message::UserMessage,
     playback::{PlaybackBackend, PlaybackWorker},
     spotify_sync::scheduled_sync_deadline,
     store::{Cooldown, StoreError},
@@ -48,7 +49,7 @@ impl Services {
             return;
         };
         if let Some(notice) = boot.recovery_notice {
-            let _ = self.emit(AppEvent::Notice(notice));
+            let _ = self.emit(AppEvent::Notice(notice.into()));
         }
         let handed_over = boot.handover.is_some();
         if background == Background::Full {
@@ -213,7 +214,7 @@ impl Services {
         });
         if let Some(notice) = notice {
             log::warn!("{notice}");
-            let _ = self.emit(AppEvent::Notice(notice));
+            let _ = self.emit(AppEvent::Notice(notice.into()));
         }
         if let Err(error) = self.publish_connection().await {
             self.notify_error(error);
@@ -254,8 +255,11 @@ impl Services {
             // every switch would use up what it allows.
             StartupAction::Nothing if handed_over => Ok(()),
             StartupAction::Nothing => match self.provider() {
-                Ok(client) => self.sync_playlists(client.as_ref()).await,
-                Err(error) => Err(error),
+                Ok(client) => self
+                    .sync_playlists(client.as_ref())
+                    .await
+                    .map_err(Into::into),
+                Err(error) => Err(error.into()),
             },
         };
         if let Err(error) = result {
@@ -413,7 +417,7 @@ fn startup_action(
 
 /// `Nothing` still refreshes playlists in the background. Nobody asked for that
 /// and the cached playlists stay in place, so its failure is only logged.
-fn startup_failure_event(action: StartupAction, error: String) -> Option<AppEvent> {
+fn startup_failure_event(action: StartupAction, error: UserMessage) -> Option<AppEvent> {
     match action {
         StartupAction::Sync => Some(AppEvent::SyncFailed),
         StartupAction::Connect => Some(AppEvent::OperationError(error)),
@@ -553,7 +557,7 @@ mod tests {
 
     #[test]
     fn startup_playlist_refresh_failure_is_not_shown() {
-        let quota = || "Spotify Development Mode quota exhausted for /me".to_string();
+        let quota = || UserMessage::from("Spotify Development Mode quota exhausted for /me");
         assert!(startup_failure_event(StartupAction::Nothing, quota()).is_none());
         assert!(matches!(
             startup_failure_event(StartupAction::Sync, quota()),

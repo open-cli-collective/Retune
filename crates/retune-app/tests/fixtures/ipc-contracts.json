@@ -1,5 +1,10 @@
 {
+  "importQueueExpired": {
+    "code": "import-queue-expired",
+    "message": "This revision of the review list has expired."
+  },
   "settingsPatch": {
+    "language": "pt-BR",
     "theme": "dark",
     "browserPanes": {
       "cat": false,

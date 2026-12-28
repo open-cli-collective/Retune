@@ -2,6 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     library::BrowseSnapshot,
+    message::UserMessage,
     playback::{
         PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackDurableEffect,
         PlaybackEffect, PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest,
@@ -42,19 +43,20 @@ impl Services {
         self: &Arc<Self>,
         request: PlayRequest,
         disconnected_target: Option<&str>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.requests()
             .start(request, disconnected_target, |effect| {
                 self.handle_playback(effect)
             })
             .await
+            .map_err(Into::into)
     }
 
     /// Plays what `find` returns, unless something newer plays by then.
     pub(super) async fn play_found(
         self: &Arc<Self>,
-        find: impl Future<Output = Result<PlayRequest, String>>,
-    ) -> Result<PlayOutcome, String> {
+        find: impl Future<Output = Result<PlayRequest, UserMessage>>,
+    ) -> Result<PlayOutcome, UserMessage> {
         self.requests()
             .start_found(find, |effect| self.handle_playback(effect))
             .await
@@ -65,20 +67,22 @@ impl Services {
     }
 
     /// After `stop`, playing starts the current track again.
-    pub async fn set_playing(self: &Arc<Self>, playing: bool) -> Result<(), String> {
+    pub async fn set_playing(self: &Arc<Self>, playing: bool) -> Result<(), UserMessage> {
         self.requests()
             .set_playing(Some(playing), |effect| self.handle_playback(effect))
             .await
+            .map_err(Into::into)
     }
 
-    pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), String> {
+    pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), UserMessage> {
         self.requests()
             .set_playing(None, |effect| self.handle_playback(effect))
             .await
+            .map_err(Into::into)
     }
 
     /// Stops at the current track and keeps the queue.
-    pub async fn stop(&self) -> Result<(), String> {
+    pub async fn stop(&self) -> Result<(), UserMessage> {
         let client = self.provider().ok();
         let intent = self.playback.stop(client.as_deref()).await?;
         self.abandon_start(intent, "Playback was stopped.");
@@ -90,10 +94,11 @@ impl Services {
         self: &Arc<Self>,
         revision: u64,
         index: usize,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.requests()
             .play_queued(revision, index, |effect| self.handle_playback(effect))
             .await
+            .map_err(Into::into)
     }
 
     pub(super) async fn add_resources(
@@ -104,15 +109,19 @@ impl Services {
     }
 
     /// 1 plays the next track, -1 the previous one.
-    pub async fn step(self: &Arc<Self>, direction: i8) -> Result<(), String> {
+    pub async fn step(self: &Arc<Self>, direction: i8) -> Result<(), UserMessage> {
         self.requests()
             .step(direction, |effect| self.handle_playback(effect))
             .await
+            .map_err(Into::into)
     }
 
-    pub async fn seek(&self, seconds: u64) -> Result<(), String> {
+    pub async fn seek(&self, seconds: u64) -> Result<(), UserMessage> {
         let client = self.provider().ok();
-        self.playback.seek(client.as_deref(), seconds).await
+        self.playback
+            .seek(client.as_deref(), seconds)
+            .await
+            .map_err(Into::into)
     }
 
     /// A play request that waits until the user allows Spotify playback.
@@ -125,7 +134,7 @@ impl Services {
     }
 
     /// Volume, repeat and shuffle. They apply at once and are saved.
-    pub async fn set_transport(&self, preference: TransportPreference) -> Result<(), String> {
+    pub async fn set_transport(&self, preference: TransportPreference) -> Result<(), UserMessage> {
         self.playback
             .set_preference(
                 &self.settings,
@@ -135,6 +144,7 @@ impl Services {
                 |event| self.emit(AppEvent::Player(event)),
             )
             .await
+            .map_err(Into::into)
     }
 
     pub(super) async fn resume_pending(self: &Arc<Self>, claim: Option<PendingRetry>) {

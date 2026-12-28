@@ -639,17 +639,17 @@ fn removed_tracks(library: &Library, membership: &PublishedMembership) -> Vec<De
 }
 /// Tell the host after a committed edit, including one whose save reported an
 /// error after replacing the published library.
-pub async fn notify_edit<S: OverlayStore, P: WritePolicy, T>(
+pub async fn notify_edit<S: OverlayStore, P: WritePolicy, T, E: From<String>>(
     library: &LibraryState<S, P>,
-    edit: impl std::future::Future<Output = Result<T, String>>,
+    edit: impl std::future::Future<Output = Result<T, E>>,
     notify: impl FnOnce() -> Result<(), String>,
-) -> Result<T, String> {
+) -> Result<T, E> {
     let before = library.read_snapshot();
     let result = edit.await;
     if result.is_ok() || !std::sync::Arc::ptr_eq(&before, &library.read_snapshot()) {
         let emitted = notify();
         // Preserve the persistence error even if delivery also failed.
-        return result.and_then(|value| emitted.map(|()| value));
+        return result.and_then(|value| Ok(emitted.map(|()| value)?));
     }
     result
 }

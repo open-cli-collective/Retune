@@ -5,6 +5,7 @@ use crate::lastfm::mutation::{self, SessionMutation};
 #[cfg(test)]
 use crate::lastfm::publication;
 use crate::lastfm::publication::PublicationHost;
+use crate::message::UserMessage;
 
 use super::store::{DeferredSaves, ImportStorage, LoadedImport};
 /// The files are only read by a failed load, never changed.
@@ -2154,7 +2155,7 @@ impl Service {
         self: &Arc<Self>,
         request: QueueRequest,
         cooldown: Option<crate::store::Cooldown>,
-    ) -> Result<Option<QueueWindow>, String> {
+    ) -> Result<Option<QueueWindow>, UserMessage> {
         // Move the guard and lease together. Neither cancellation nor a newer
         // open may replace the resident session during snapshot publication.
         let mut resident = self.lock_resident_session().await?;
@@ -2193,7 +2194,7 @@ impl Service {
                 .map(Some)
         })
         .await
-        .map_err(|_| "Last.fm queue projection failed.".to_string())?
+        .map_err(|_| "Last.fm queue projection failed.")?
     }
 
     pub async fn queue_page(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, String> {

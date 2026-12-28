@@ -5,7 +5,7 @@ use crate::{
     info::About,
     lastfm::STRIP_HEIGHT,
     layout::Layout,
-    player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
+    player::{lettering, minutes, place, text, words, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
     rows::Rows,
 };
 use gpui::{
@@ -194,14 +194,16 @@ impl Player {
         let source = self.playlist.source.clone();
         let work = tasks::spawn(async move { services.track_list(source).await });
         self.playlist.loading = Some(cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let result = work
+                .await
+                .unwrap_or_else(|error| Err(error.to_string().into()));
             let _ = this.update(cx, |this, cx| {
                 match result {
                     // The rows belong to the choices now. Closing those reads
                     // the list again.
                     Ok(_) if this.playlist.choices.is_some() => {}
                     Ok(list) => this.show_list(list),
-                    Err(error) => this.say(error, cx),
+                    Err(error) => this.say(words(error), cx),
                 }
                 cx.notify();
             });
@@ -275,10 +277,12 @@ impl Player {
         let services = Arc::clone(&self.services);
         let work = tasks::spawn(async move { services.list_playlists(&[]).await });
         self.playlist.choosing = Some(cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let result = work
+                .await
+                .unwrap_or_else(|error| Err(error.to_string().into()));
             let _ = this.update(cx, |this, cx| {
                 let lists = result.unwrap_or_else(|error| {
-                    this.say(error, cx);
+                    this.say(words(error), cx);
                     Vec::new()
                 });
                 let own = [

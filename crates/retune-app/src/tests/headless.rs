@@ -60,16 +60,18 @@ fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
         let window = review.open(&session, page.items, sort, "", false, None);
         println!("review open {:?}", start.elapsed());
         let start = Instant::now();
-        let result = review.read(
-            &session,
-            QueueRequest::Filter {
-                selected: None,
-                sort,
-                archived: false,
-                revision: window.revision,
-                query,
-            },
-        )?;
+        let result = review
+            .read(
+                &session,
+                QueueRequest::Filter {
+                    selected: None,
+                    sort,
+                    archived: false,
+                    revision: window.revision,
+                    query,
+                },
+            )
+            .map_err(|error| error.message)?;
         println!(
             "filter {:?}, hits {:?}",
             start.elapsed(),

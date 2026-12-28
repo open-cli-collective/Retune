@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
 import { diagnosticLevels, formatDiagnosticReport, reportWindow, type DiagnosticLevel, type DiagnosticReport } from './diagnostics.ts'
 import type { AudioCacheUsage, LastFmImportState, LastFmState, MetadataValues, PlaybackAuthorizationPrompt, PlayThresholdPercent, PlaylistTrack, Settings, Theme, TrackInfo } from './types.ts'
-import { clearedTrackRating, completePrefix, overlayEditTargets, prepareCompletion } from './ui.ts'
+import { clearedTrackRating, completePrefix, overlayEditTargets, prepareCompletion, UNCATEGORIZED } from './ui.ts'
 import { ModalDialog, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -46,7 +46,7 @@ export function AutocompleteInput({ suggestions, value, onValue, placeholder, di
 }
 
 export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInfo; onCancel: () => void; onSaved: () => void; onError: (error: string) => void }) {
-  const [draft, setDraft] = useState({ name: track.name, artist: track.artist, album: track.album, genre: track.genre === 'Uncategorized' ? '' : track.genre })
+  const [draft, setDraft] = useState({ name: track.name, artist: track.artist, album: track.album, genre: track.genre === UNCATEGORIZED ? '' : track.genre })
   const [suggestions, setSuggestions] = useState<MetadataValues>({ artists: [], albums: [], genres: [] })
   const [rating, setRating] = useState(track.rating)
   const [enabled, setEnabled] = useState(track.enabled)
@@ -56,7 +56,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
   useEffect(() => {
     libraryGateway.metadataValues().then(setSuggestions).catch(() => reportError('Couldn’t load metadata suggestions. Existing values are unchanged. Try again.'))
   }, [])
-  const genres = useMemo(() => [...new Map([...suggestions.genres, ...(suggestions.sourceGenres?.[track.source] ?? [])].filter((genre) => genre && genre !== 'Uncategorized').map((genre) => [genre.toLowerCase(), genre] as const)).values()]
+  const genres = useMemo(() => [...new Map([...suggestions.genres, ...(suggestions.sourceGenres?.[track.source] ?? [])].filter((genre) => genre && genre !== UNCATEGORIZED).map((genre) => [genre.toLowerCase(), genre] as const)).values()]
     .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase())), [suggestions, track.source])
   const rate = (stars: number) => setRating((current) => current?.explicit && current.stars === stars
     ? track.inheritedRating === null ? null : { stars: track.inheritedRating, explicit: false }
@@ -86,7 +86,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
     try { await libraryGateway.undoMerge(track.id); onSaved() }
     catch { setDecisionError('Couldn’t undo this merge. Your library is unchanged. Try again.'); setBusy(false) }
   }
-  const dirty = draft.name !== track.name || draft.artist !== track.artist || draft.album !== track.album || draft.genre !== (track.genre === 'Uncategorized' ? '' : track.genre) || rating?.stars !== track.rating?.stars || rating?.explicit !== track.rating?.explicit
+  const dirty = draft.name !== track.name || draft.artist !== track.artist || draft.album !== track.album || draft.genre !== (track.genre === UNCATEGORIZED ? '' : track.genre) || rating?.stars !== track.rating?.stars || rating?.explicit !== track.rating?.explicit
   const field = (key: keyof typeof draft) => ({
     value: draft[key],
     disabled: busy,
@@ -98,7 +98,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
       <label>Name<input {...field('name')} /></label>
       <label>Artist<AutocompleteInput disabled={busy} suggestions={suggestions.artists} value={draft.artist} onValue={(artist) => setDraft({ ...draft, artist })} /></label>
       <label>Album<AutocompleteInput disabled={busy} suggestions={suggestions.albums} value={draft.album} onValue={(album) => setDraft({ ...draft, album })} /></label>
-      <label>Genre<AutocompleteInput disabled={busy} suggestions={genres} value={draft.genre} onValue={(genre) => setDraft({ ...draft, genre })} placeholder={track.genre === 'Uncategorized' ? 'Uncategorized' : undefined} /></label>
+      <label>Genre<AutocompleteInput disabled={busy} suggestions={genres} value={draft.genre} onValue={(genre) => setDraft({ ...draft, genre })} placeholder={track.genre === UNCATEGORIZED ? 'Uncategorized' : undefined} /></label>
       <div className="genre-hint">normalize freely, e.g. “Operatic Rock” → “Rock”</div>
       <div className="info-rating"><span>Track Rating</span><RatingStars rating={rating?.stars ?? null} explicit={rating?.explicit} onRate={busy ? undefined : rate} /><button type="button" disabled={busy || !rating?.explicit} onClick={() => setRating(clearedTrackRating(track.inheritedRating))}>Clear rating</button></div>
       {track.originalGenre && draft.genre !== track.originalGenre && <div className="override-banner">Spotify reports this as “{track.originalGenre}”. Your overlay wins in Retune.</div>}

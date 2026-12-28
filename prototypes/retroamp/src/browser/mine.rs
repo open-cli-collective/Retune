@@ -7,14 +7,15 @@ use crate::{
     art,
     field::{field, Field},
     info::About,
-    player::{minutes, Area},
+    player::{minutes, words, Area},
     playlist::hours,
     rows::Rows,
 };
 use chrono::{DateTime, Datelike, Local, TimeDelta};
 use gpui::{div, prelude::*, Context, Div, Entity, Task};
 use retune_app::api::{
-    PlaylistListView, Services, Sort, SortColumn, Track, TrackFilter, TrackRef, UNCATEGORIZED,
+    PlaylistListView, Services, Sort, SortColumn, Track, TrackFilter, TrackRef, UserMessage,
+    UNCATEGORIZED,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -125,7 +126,7 @@ impl Song {
     }
 }
 
-async fn songs(on: &Arc<Services>, view: View, sort: Sort) -> Result<Vec<Song>, String> {
+async fn songs(on: &Arc<Services>, view: View, sort: Sort) -> Result<Vec<Song>, UserMessage> {
     let View::Playlist(id) = view else {
         let page = on.tracks(view.filter(), sort).await?;
         return Ok(page.tracks.into_iter().map(Song::track).collect());
@@ -547,7 +548,7 @@ impl Browser {
                 this.mine.playlists = playlists;
                 this.select_view();
             }
-            Err(error) => this.say(error, cx),
+            Err(error) => this.say(words(error), cx),
         };
         self.mine.reading_views = Some(self.ask(work, then, cx));
     }
@@ -579,7 +580,7 @@ impl Browser {
                         found.position(|&at| this.mine.songs[at].uri == uri)
                     });
                 }
-                Err(error) => this.say(error, cx),
+                Err(error) => this.say(words(error), cx),
             }
         };
         self.mine.reading = Some(self.ask(work, then, cx));

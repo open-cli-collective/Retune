@@ -8,7 +8,9 @@ use args::{Action, Cli, Line, LineAction};
 use clap::{error::ErrorKind, CommandFactory, Parser};
 use output::print;
 use retune_app::{
-    api::{self, credentials_from, serve, AppEvent, Background, Host, Output, Services},
+    api::{
+        self, credentials_from, serve, AppEvent, Background, Host, Output, Services, UserMessage,
+    },
     tasks,
 };
 use serde_json::json;
@@ -21,8 +23,6 @@ use std::{
         Arc,
     },
 };
-
-type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
     let code = match open_and_run(&data_dir, cli.action) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            output::report(json!({ "error": error.to_string() }));
+            output::report(output::failure(&error));
             ExitCode::FAILURE
         }
     };
@@ -49,14 +49,15 @@ fn main() -> ExitCode {
     code
 }
 
-fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
+fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), UserMessage> {
     let program = matches!(action, Some(Action::Serve)).then(|| Output::new(std::io::stdout()));
     // Loading from disk announces every part. That is only news to a window.
     let loaded = Arc::new(AtomicBool::new(false));
     let services = Services::open(
-        api::load(data_dir, Default::default())?,
+        api::load(data_dir, Default::default()).map_err(|error| error.to_string())?,
         host(program.clone(), Arc::clone(&loaded)),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     tasks::block_on(async {
         services.start(Background::OnDemand);
         services.ready().await;
@@ -66,7 +67,7 @@ fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
                 (_, Some(program)) => {
                     program.notify("ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
                     let input = BufReader::new(std::io::stdin());
-                    serve(&services, input, program).await
+                    serve(&services, input, program).await.map_err(Into::into)
                 }
                 (Some(Action::Command(command)), _) => run::run_to_end(&services, *command).await,
                 _ => read_lines(&services).await,
@@ -80,7 +81,7 @@ fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
         if let Some(program) = program {
             program.finish().await;
         }
-        result.map_err(Error::from)
+        result
     })
 }
 
@@ -125,7 +126,7 @@ fn host(program: Option<Output>, loaded: Arc<AtomicBool>) -> Host {
 }
 
 /// Answers every line with exactly one line.
-async fn read_lines(services: &Arc<Services>) -> Result<(), String> {
+async fn read_lines(services: &Arc<Services>) -> Result<(), UserMessage> {
     let (send, mut lines) = tokio::sync::mpsc::channel(1);
     // Reading blocks and cannot be cancelled. The thread ends with the process.
     std::thread::spawn(move || {
@@ -140,9 +141,9 @@ async fn read_lines(services: &Arc<Services>) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
-        let words = shlex::split(&line).ok_or("Unfinished quote.".to_string());
+        let words = shlex::split(&line).ok_or("Unfinished quote.");
         let answer = match words.map(Line::try_parse_from) {
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
             Ok(Err(error)) if !error.use_stderr() => {
                 if std::io::stdout().is_terminal() {
                     let _ = error.print();
@@ -150,13 +151,13 @@ async fn read_lines(services: &Arc<Services>) -> Result<(), String> {
                 }
                 Ok(json!({ "help": error.to_string().trim_end() }))
             }
-            Ok(Err(error)) => Err(error.to_string().trim_end().to_owned()),
+            Ok(Err(error)) => Err(error.to_string().trim_end().into()),
             Ok(Ok(line)) => match line.action {
                 LineAction::Quit => return Ok(()),
                 LineAction::Command(command) => run::run(services, *command).await,
             },
         };
-        print(&answer.unwrap_or_else(|error| json!({ "error": error })));
+        print(&answer.unwrap_or_else(|error| output::failure(&error)));
     }
     Ok(())
 }

@@ -2,6 +2,7 @@
 use super::{views::validate_browse_input, Services};
 use crate::{
     library_view::{BrowseTracks, Projection, RatingView, SelectionDto, TrackView},
+    message::UserMessage,
     playback::{PlayOutcome, PlayRequest, PlayingQueue, QueueRequest},
     playback_resources::{
         LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue, OUTSIDE_LIBRARY,
@@ -472,7 +473,7 @@ impl Services {
         self: &Arc<Self>,
         filter: TrackFilter,
         sort: Sort,
-    ) -> Result<TrackPage, String> {
+    ) -> Result<TrackPage, UserMessage> {
         let services = Arc::clone(self);
         crate::tasks::spawn_blocking(move || {
             let marks = filter.marks();
@@ -510,7 +511,7 @@ impl Services {
         filter: TrackFilter,
         sort: Sort,
         start: Option<usize>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let services = Arc::clone(self);
         let find = crate::tasks::spawn_blocking(move || {
             let marks = filter.marks();
@@ -537,7 +538,7 @@ impl Services {
         &self,
         queue: &PlaylistQueue,
         sort: Sort,
-    ) -> Result<Option<Vec<u32>>, String> {
+    ) -> Result<Option<Vec<u32>>, UserMessage> {
         if sort.column.is_none() {
             return Ok(None);
         }
@@ -549,7 +550,7 @@ impl Services {
         self: &Arc<Self>,
         id: String,
         sort: Sort,
-    ) -> Result<PlaylistTracks, String> {
+    ) -> Result<PlaylistTracks, UserMessage> {
         let list = self.track_list(ListSource::Playlist(id)).await?;
         let Rows::Playlist { queue, .. } = &list.rows else {
             return Err("The playlist could not be read.".into());
@@ -564,7 +565,7 @@ impl Services {
         id: &str,
         sort: Sort,
         start: Option<usize>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.play_found(async {
             let mut queue = self
                 .playlist_tracks(id.into(), None, None, |_| {}, |reply| Ok(reply.queue))
@@ -582,14 +583,17 @@ impl Services {
         self: &Arc<Self>,
         tracks: &[TrackRef],
         start: Option<usize>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.play_tracks_from(async { Ok(tracks.to_vec()) }, start)
             .await
     }
 
     /// Pauses or resumes the track if it is the current one, and says whether
     /// it is.
-    pub async fn toggle_if_current(self: &Arc<Self>, track: &TrackRef) -> Result<bool, String> {
+    pub async fn toggle_if_current(
+        self: &Arc<Self>,
+        track: &TrackRef,
+    ) -> Result<bool, UserMessage> {
         let player = self.player();
         let current = !player.external
             && match track {
@@ -606,9 +610,9 @@ impl Services {
     /// Spotify. Whatever is played or stopped while it looks wins.
     pub async fn play_tracks_from(
         self: &Arc<Self>,
-        find: impl Future<Output = Result<Vec<TrackRef>, String>>,
+        find: impl Future<Output = Result<Vec<TrackRef>, UserMessage>>,
         start: Option<usize>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.play_found(async {
             let queue = QueueRequest::Resources(self.resources(find.await?).await?);
             Ok(PlayRequest { queue, start })
@@ -625,9 +629,10 @@ impl Services {
 
     /// Adds tracks to the end of the queue. If there is none, they wait there
     /// until something plays them.
-    pub async fn add_to_queue(&self, tracks: &[TrackRef]) -> Result<(), String> {
+    pub async fn add_to_queue(&self, tracks: &[TrackRef]) -> Result<(), UserMessage> {
         self.add_resources(self.resources(tracks.to_vec()).await?)
             .await
+            .map_err(Into::into)
     }
 
     async fn resources(&self, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackResource>, String> {
@@ -637,7 +642,10 @@ impl Services {
             .map_err(|error| error.to_string())?
     }
 
-    pub async fn track_list(self: &Arc<Self>, source: ListSource) -> Result<TrackList, String> {
+    pub async fn track_list(
+        self: &Arc<Self>,
+        source: ListSource,
+    ) -> Result<TrackList, UserMessage> {
         match source {
             ListSource::Queue => {
                 let library = self.library.read_snapshot();
@@ -649,6 +657,7 @@ impl Services {
                 crate::tasks::spawn_blocking(move || services.all_music())
                     .await
                     .map_err(|error| error.to_string())?
+                    .map_err(Into::into)
             }
             ListSource::Playlist(id) => {
                 self.playlist_tracks(
@@ -721,7 +730,7 @@ impl Services {
         self: &Arc<Self>,
         list: &TrackList,
         start: Option<usize>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let queue = match &list.rows {
             Rows::Queue(queue) => {
                 let index = start.or(queue.index()).unwrap_or(0);

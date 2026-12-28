@@ -1,6 +1,6 @@
 use retune_app::api::{
     PlaylistListView, PlaylistQueue, ShadowCandidate, ShadowProgress, SpotifyDestination,
-    SpotifyNavigation, TrackSort,
+    SpotifyNavigation, TrackSort, UserMessage,
 };
 use tauri::Manager;
 
@@ -13,7 +13,7 @@ use crate::{
 pub(super) async fn playlists_list(
     state: tauri::State<'_, AppState>,
     uris: Option<Vec<String>>,
-) -> Result<Vec<PlaylistListView>, String> {
+) -> Result<Vec<PlaylistListView>, UserMessage> {
     state
         .services
         .list_playlists(uris.as_deref().unwrap_or_default())
@@ -34,7 +34,7 @@ pub(super) async fn resolve_spotify_track_destination(
     state: tauri::State<'_, AppState>,
     uri: String,
     destination: SpotifyDestination,
-) -> Result<SpotifyNavigation, String> {
+) -> Result<SpotifyNavigation, UserMessage> {
     state.services.track_destination(&uri, destination).await
 }
 
@@ -42,7 +42,7 @@ pub(super) async fn resolve_spotify_track_destination(
 pub(super) async fn reorder_playlists(
     app: tauri::AppHandle,
     ids: Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .reorder_playlists(&ids)
@@ -50,7 +50,10 @@ pub(super) async fn reorder_playlists(
 }
 
 #[tauri::command]
-pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Result<(), String> {
+pub(super) async fn playlist_unfollow(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .unfollow_playlist(&id)
@@ -65,7 +68,7 @@ pub(super) async fn playlist_tracks(
     catalog: Option<(u64, u64)>,
     webview: tauri::Webview,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, UserMessage> {
     // Bind before any fallible work so early returns also release the JS callback.
     let preview = preview.map(|channel| channel.channel_on(webview));
     app.state::<AppState>()
@@ -95,7 +98,7 @@ pub(super) async fn playlist_order(
     app: tauri::AppHandle,
     queue: PlaylistQueue,
     sort: TrackSort,
-) -> Result<Vec<u32>, String> {
+) -> Result<Vec<u32>, UserMessage> {
     app.state::<AppState>()
         .services
         .playlist_order(queue, sort)
@@ -106,7 +109,7 @@ pub(super) async fn playlist_order(
 pub(super) async fn playlist_create(
     app: tauri::AppHandle,
     name: String,
-) -> Result<PlaylistListView, String> {
+) -> Result<PlaylistListView, UserMessage> {
     app.state::<AppState>()
         .services
         .create_playlist(&name)
@@ -118,7 +121,7 @@ pub(super) async fn playlist_add(
     app: tauri::AppHandle,
     id: String,
     uris: Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .add_to_playlist(&id, uris)
@@ -131,7 +134,7 @@ pub(super) async fn playlist_add_album(
     id: String,
     album_uri: String,
     album_label: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .add_album_to_playlist(&id, album_uri, album_label.as_deref())
@@ -145,7 +148,7 @@ pub(super) async fn playlist_reorder(
     range_start: u32,
     insert_before: u32,
     range_length: u32,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .move_in_playlist(&id, range_start, insert_before, range_length)
@@ -157,7 +160,7 @@ pub(super) async fn playlist_remove(
     app: tauri::AppHandle,
     id: String,
     indices: Vec<u32>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .remove_from_playlist(&id, &indices)
@@ -167,7 +170,7 @@ pub(super) async fn playlist_remove(
 #[tauri::command]
 pub(super) async fn discover_shadow_playlists(
     app: tauri::AppHandle,
-) -> Result<Vec<ShadowCandidate>, String> {
+) -> Result<Vec<ShadowCandidate>, UserMessage> {
     app.state::<AppState>().services.shadow_candidates().await
 }
 
@@ -177,7 +180,7 @@ pub(super) async fn shadow_playlist(
     id: String,
     account: Option<String>,
     progress: tauri::ipc::Channel<ShadowProgress>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .shadow_playlist(id, account, move |update| {
@@ -190,7 +193,7 @@ pub(super) async fn shadow_playlist(
 pub(super) async fn stop_shadowing_playlist(
     app: tauri::AppHandle,
     id: String,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>().services.stop_shadowing(id).await
 }
 
@@ -200,7 +203,7 @@ pub(super) async fn refresh_shadow_playlists(
     id: Option<String>,
     force: bool,
     progress: tauri::ipc::Channel<ShadowProgress>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .refresh_shadows(id, force, move |update| {

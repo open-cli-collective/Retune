@@ -152,7 +152,7 @@ Each release publishes exactly `Retune-<version>-aarch64.zip`,
 
 To start a new release line, update the checked-in Tauri version, desktop Cargo
 version, and matching `Cargo.lock` package entry together (for example,
-`0.4.0`); do not add a `version.txt` file. The automatic workflow then uses
+`0.5.0`); do not add a `version.txt` file. The automatic workflow then uses
 that line for subsequent tags.
 
 Run the local release contract check with:

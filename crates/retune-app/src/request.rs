@@ -44,14 +44,14 @@ macro_rules! requests {
                 self: &Arc<Self>,
                 request: Request,
                 $progress: OnProgress<'_>,
-            ) -> Result<Value, String> {
+            ) -> Result<Value, UserMessage> {
                 let $services = self;
                 match request {
                     $(Request::$name { $($field),* } => {
                         // Boxed, so that waiting takes no more room than the
                         // one request that is running.
-                        let reply: Result<$reply, String> = Box::pin(async { $run }).await;
-                        serde_json::to_value(reply?).map_err(|error| error.to_string())
+                        let reply: Result<$reply, UserMessage> = Box::pin(async { $run }).await;
+                        serde_json::to_value(reply?).map_err(|error| error.to_string().into())
                     })+
                 }
             }
@@ -355,10 +355,11 @@ requests! { |services, progress|
     ListImportBatches { #[serde(default)] cursor: usize, #[serde(default = "page_limit")] limit: usize } -> ImportQueuePage
         = services.import_queue(cursor, limit).await;
     /// Search and sort the batches. The reply is a window over all of them;
-    /// ask for rows by its `revision`.
+    /// ask for rows by its `revision`. Fails with `import-queue-expired` when
+    /// the batches have changed since: open it again.
     SearchImportBatches { request: ImportQueueRequest } -> ImportQueueWindow = {
         let window = services.import_queue_window(request).await?;
-        window.ok_or_else(|| "Nothing to review, or this revision has expired.".into())
+        window.ok_or_else(|| MessageCode::NothingToReview.into())
     };
     /// A batch and its matches. `prepareOnly` finds matches for later, and
     /// replies without them.
@@ -600,11 +601,13 @@ pub fn schema() -> Value {
     }
     let progress: Value = schemas.subschema_for::<Progress>().into();
     let event: Value = schemas.subschema_for::<AppEvent>().into();
+    let failure: Value = schemas.subschema_for::<UserMessage>().into();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "methods": methods,
         "event": event,
         "progress": progress,
+        "failure": failure,
         "$defs": schemas.take_definitions(true),
     })
 }

@@ -8,6 +8,7 @@ use crate::lastfm::{
     },
     review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
 };
+use crate::message::{MessageCode, UserMessage};
 
 use crate::spotify_provider::SearchAlbum;
 
@@ -27,7 +28,7 @@ pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), String> {
     }
 }
 
-type Page = Result<Option<ImportPageView>, String>;
+type Page = Result<Option<ImportPageView>, UserMessage>;
 
 impl Services {
     /// A Spotify search can start or end a pause, which the sync status shows.
@@ -37,30 +38,42 @@ impl Services {
         }
     }
 
-    pub async fn import_state(&self) -> Result<ImportStateView, String> {
-        self.importer().state(crate::unix_now()).await
+    pub async fn import_state(&self) -> Result<ImportStateView, UserMessage> {
+        self.importer()
+            .state(crate::unix_now())
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn import_queue(
         &self,
         cursor: usize,
         limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
             return Err(format!(
                 "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
-            ));
+            )
+            .into());
         }
-        self.importer().queue(cursor, limit).await
+        self.importer()
+            .queue(cursor, limit)
+            .await
+            .map_err(Into::into)
     }
 
-    /// `None` when the window's snapshot has expired.
+    /// `None` when there is nothing to open. A revision that has expired fails
+    /// with `ImportQueueExpired`.
     pub async fn import_queue_window(
         &self,
         request: QueueRequest,
-    ) -> Result<Option<QueueWindow>, String> {
+    ) -> Result<Option<QueueWindow>, UserMessage> {
         validate_queue_view(&request)?;
-        self.importer().queue_view(request).await
+        let opening = matches!(request, QueueRequest::Open { .. });
+        match self.importer().queue_view(request).await? {
+            None if !opening => Err(MessageCode::ImportQueueExpired.into()),
+            window => Ok(window),
+        }
     }
 
     /// `prepare_only` finds matches ahead of time and returns no page.
@@ -84,7 +97,11 @@ impl Services {
         Ok(page)
     }
 
-    pub async fn rename_import_batch(&self, key: ReviewBatchKey, name: &str) -> Result<(), String> {
+    pub async fn rename_import_batch(
+        &self,
+        key: ReviewBatchKey,
+        name: &str,
+    ) -> Result<(), UserMessage> {
         self.importer().rename_batch(key, name).await?;
         self.import_changed();
         Ok(())
@@ -94,7 +111,7 @@ impl Services {
         &self,
         key: ReviewBatchKey,
         action: ReviewAction,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let view = self.importer().review(key, action).await?;
         self.import_changed();
         Ok(view)
@@ -104,7 +121,7 @@ impl Services {
         &self,
         key: ReviewBatchKey,
         options: ReviewControls,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.importer().options(key, options).await?;
         self.import_changed();
         Ok(())
@@ -114,13 +131,16 @@ impl Services {
         &self,
         target_uri: &str,
         mode: CountMode,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let view = self.importer().count_mode(target_uri, mode).await?;
         self.import_changed();
         Ok(view)
     }
 
-    pub async fn show_import_search_terms(&self, show: bool) -> Result<ImportStateView, String> {
+    pub async fn show_import_search_terms(
+        &self,
+        show: bool,
+    ) -> Result<ImportStateView, UserMessage> {
         let view = self.importer().search_terms(show).await?;
         self.import_changed();
         Ok(view)
@@ -141,7 +161,7 @@ impl Services {
         batch_id: u32,
         artist: &str,
         query: &str,
-    ) -> Result<Vec<CollectionAlbumCandidate>, String> {
+    ) -> Result<Vec<CollectionAlbumCandidate>, UserMessage> {
         let (albums, network_search) = self
             .importer()
             .search_collection_albums(batch_id, artist, query)
@@ -225,7 +245,7 @@ impl Services {
     }
 
     /// Counts what `accept_all_imports` would queue.
-    pub async fn prepare_accept_all(&self) -> Result<AcceptAllSummary, String> {
+    pub async fn prepare_accept_all(&self) -> Result<AcceptAllSummary, UserMessage> {
         let (summary, changed, network_search) = self.importer().prepare_accept_all().await?;
         if changed || network_search {
             self.import_changed();

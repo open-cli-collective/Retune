@@ -3,6 +3,7 @@ use super::{AppEvent, Services};
 use crate::{
     artwork::{self, authorized_local_artwork_path, Cover},
     library::BrowseSnapshot,
+    message::UserMessage,
     spotify_actions as actions,
     spotify_browse::{self as browse, AlbumPageView, ArtistPageView, SearchArtist},
     spotify_membership::SpotifyActionFailure,
@@ -60,7 +61,11 @@ impl Services {
         )
     }
 
-    pub async fn search_spotify(&self, query: &str, offset: u32) -> Result<SearchResults, String> {
+    pub async fn search_spotify(
+        &self,
+        query: &str,
+        offset: u32,
+    ) -> Result<SearchResults, UserMessage> {
         browse::search_page(
             &self.spotify_session,
             query,
@@ -82,21 +87,26 @@ impl Services {
             || self.saved_state(),
         )
         .await
+        .map_err(Into::into)
     }
 
-    pub async fn spotify_album(&self, uri: &str) -> Result<AlbumPageView, String> {
-        browse::album_page(&self.spotify_session, uri, || self.saved_state()).await
+    pub async fn spotify_album(&self, uri: &str) -> Result<AlbumPageView, UserMessage> {
+        browse::album_page(&self.spotify_session, uri, || self.saved_state())
+            .await
+            .map_err(Into::into)
     }
 
-    pub async fn spotify_artist(&self, artist_id: &str) -> Result<ArtistPageView, String> {
-        browse::artist_page(&self.spotify_session, artist_id).await
+    pub async fn spotify_artist(&self, artist_id: &str) -> Result<ArtistPageView, UserMessage> {
+        browse::artist_page(&self.spotify_session, artist_id)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn spotify_artist_albums(
         &self,
         artist_id: &str,
         offset: u32,
-    ) -> Result<ArtistAlbumsPage, String> {
+    ) -> Result<ArtistAlbumsPage, UserMessage> {
         let display_now = chrono::Local::now();
         let page = browse::artist_albums(
             &self.spotify_session,
@@ -109,23 +119,27 @@ impl Services {
         )
         .await;
         let _ = self.emit(AppEvent::SyncStatusChanged);
-        page
+        page.map_err(Into::into)
     }
 
-    pub async fn follows_artist(&self, artist_id: &str) -> Result<bool, String> {
-        browse::artist_following(&self.spotify_session, artist_id, unix_now()).await
+    pub async fn follows_artist(&self, artist_id: &str) -> Result<bool, UserMessage> {
+        browse::artist_following(&self.spotify_session, artist_id, unix_now())
+            .await
+            .map_err(Into::into)
     }
 
     /// Everyone the user follows, by name.
-    pub async fn followed_artists(&self) -> Result<Arc<[SearchArtist]>, String> {
+    pub async fn followed_artists(&self) -> Result<Arc<[SearchArtist]>, UserMessage> {
         let missing = self.connection().await?.missing_scopes;
         if missing.iter().any(|scope| scope == "user-follow-read") {
             return Err("Connect Spotify again to see the artists you follow.".into());
         }
-        browse::followed_artists(&self.spotify_session, unix_now()).await
+        browse::followed_artists(&self.spotify_session, unix_now())
+            .await
+            .map_err(Into::into)
     }
 
-    pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), String> {
+    pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), UserMessage> {
         let (provider, _grant) = actions::mutation_client(&self.spotify_session).await?;
         browse::follow_artist(
             &self.spotify_session,
@@ -135,6 +149,7 @@ impl Services {
             unix_now(),
         )
         .await
+        .map_err(Into::into)
     }
 
     pub async fn save_spotify_album(
@@ -142,7 +157,7 @@ impl Services {
         uri: &str,
         name: &str,
         artist: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let (provider, mut membership, _grant) =
             actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
         actions::save_album_locked(
@@ -157,10 +172,10 @@ impl Services {
         )
         .await
         .map_err(SpotifyActionFailure::into_message)?;
-        self.emit(AppEvent::LibraryChanged)
+        self.emit(AppEvent::LibraryChanged).map_err(Into::into)
     }
 
-    pub async fn unsave_spotify_album(&self, uri: String) -> Result<(), String> {
+    pub async fn unsave_spotify_album(&self, uri: String) -> Result<(), UserMessage> {
         let (provider, mut membership, grant) =
             actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
         actions::remove_album(
@@ -175,11 +190,11 @@ impl Services {
         .map_err(SpotifyActionFailure::into_message)?;
         drop(membership);
         drop(grant);
-        self.emit(AppEvent::LibraryChanged)
+        self.emit(AppEvent::LibraryChanged).map_err(Into::into)
     }
 
     /// Returns the library ID of each track, in order.
-    pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, String> {
+    pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, UserMessage> {
         actions::validate_spotify_track_uris(&uris)?;
         let cached = self.playlists.cached_library_tracks(&uris);
         let ids = actions::save_tracks(
@@ -197,7 +212,7 @@ impl Services {
         Ok(ids)
     }
 
-    pub async fn unsave_spotify_track(&self, uri: String) -> Result<(), String> {
+    pub async fn unsave_spotify_track(&self, uri: String) -> Result<(), UserMessage> {
         let (provider, mut membership, grant) =
             actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
         let excluded = actions::remove_track(
@@ -215,7 +230,7 @@ impl Services {
         if let Some(id) = excluded {
             self.playback.exclude_track(id).await;
         }
-        self.emit(AppEvent::LibraryChanged)
+        self.emit(AppEvent::LibraryChanged).map_err(Into::into)
     }
 
     /// The album or first artist of a Spotify track.
@@ -223,19 +238,19 @@ impl Services {
         &self,
         uri: &str,
         destination: SpotifyDestination,
-    ) -> Result<SpotifyNavigation, String> {
+    ) -> Result<SpotifyNavigation, UserMessage> {
         let id = spotify_id(uri, "track").map_err(|_| "This track is not from Spotify.")?;
         let track = self
             .provider()?
             .track(id)
             .await
             .map_err(|error| error.to_string())?;
-        track_destination(&track, destination)
+        track_destination(&track, destination).map_err(Into::into)
     }
 
     /// The cover for a library or Spotify track. A smaller width may return a
     /// reduced copy.
-    pub async fn artwork(&self, uri: &str, min_width: u32) -> Result<Option<Cover>, String> {
+    pub async fn artwork(&self, uri: &str, min_width: u32) -> Result<Option<Cover>, UserMessage> {
         let local = authorized_local_artwork_path(&self.library.read_snapshot(), uri)?;
         let client = self.provider().ok();
         artwork::cover(
@@ -246,6 +261,7 @@ impl Services {
             min_width,
         )
         .await
+        .map_err(Into::into)
     }
 }
 

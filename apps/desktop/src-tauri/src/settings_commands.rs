@@ -2,7 +2,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{emit_main, AppState};
-use retune_app::api::{AudioCacheUsage, SettingsPatch, SettingsView, Theme};
+use retune_app::api::{AudioCacheUsage, SettingsPatch, SettingsView, Theme, UserMessage};
 
 #[tauri::command]
 pub(super) fn get_settings(state: tauri::State<'_, AppState>) -> SettingsView {
@@ -61,7 +61,7 @@ pub(crate) fn emit_settings_changed(
 pub(super) async fn audio_cache_usage(
     state: tauri::State<'_, AppState>,
     bitrate: u16,
-) -> Result<AudioCacheUsage, String> {
+) -> Result<AudioCacheUsage, UserMessage> {
     state.services.audio_cache_usage(Some(bitrate)).await
 }
 
@@ -70,7 +70,7 @@ pub(super) async fn clear_audio_cache(
     state: tauri::State<'_, AppState>,
     bitrate: u16,
     only_other_qualities: bool,
-) -> Result<AudioCacheUsage, String> {
+) -> Result<AudioCacheUsage, UserMessage> {
     state
         .services
         .clear_audio_cache(Some(bitrate), only_other_qualities)
@@ -81,12 +81,12 @@ pub(super) async fn clear_audio_cache(
 pub(super) async fn update_settings(
     state: tauri::State<'_, AppState>,
     patch: SettingsPatch,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     state.services.update_settings(patch).await?;
     // A clicked check item has already toggled itself, even if nothing changed.
     match &state.menu_checks {
         Some(menu_checks) => menu_checks.sync(&state.settings()).map_err(|error| {
-            format!("Settings were saved, but menu state could not be updated: {error}")
+            format!("Settings were saved, but menu state could not be updated: {error}").into()
         }),
         None => Ok(()),
     }

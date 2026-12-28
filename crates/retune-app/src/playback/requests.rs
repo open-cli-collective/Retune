@@ -3,6 +3,7 @@ use super::{
     LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
     QueueRequest, QueueTracks, SnapshotTrack,
 };
+use crate::message::UserMessage;
 use crate::{
     library::BrowseSnapshot,
     playback_resources::{self, finish_resources, resolve_resources, PlaybackResource},
@@ -52,15 +53,15 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
     /// whatever the user plays or stops meanwhile wins.
     pub async fn start_found(
         &self,
-        find: impl Future<Output = Result<PlayRequest, String>>,
+        find: impl Future<Output = Result<PlayRequest, UserMessage>>,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let intent = self.player.begin_play_intent();
         let request = find.await;
         if !self.player.is_current_play_intent(intent) {
             return Ok(PlayOutcome::Started);
         }
-        self.execute(request?, intent, emit).await
+        Ok(self.execute(request?, intent, emit).await?)
     }
 
     pub async fn resume(

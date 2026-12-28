@@ -10,6 +10,8 @@ export type ActivePane = 'track' | keyof Selection
 
 export type Settings = {
   theme: Theme
+  /** The language chosen for the interface, or null for the system's. */
+  language: string | null
   zoom: number
   zebra: boolean
   plCollapsed: boolean

@@ -28,7 +28,7 @@ use gpui::{
 use retune_app::{
     api::{
         AppEvent, ConnectionState, ListSource, MediaKeys, PlayOutcome, PlayerStateEvent,
-        RepeatMode, Services, SettingsView, TrackRef, TransportPreference,
+        RepeatMode, Services, SettingsView, TrackRef, TransportPreference, UserMessage,
     },
     tasks,
 };
@@ -263,7 +263,9 @@ impl Player {
             AppEvent::ConnectionChanged(_) => self.look_for_music(cx),
             AppEvent::PlaylistsChanged => self.reload_playlist(false, cx),
             AppEvent::SettingsChanged(_) => self.settings = self.services.settings(),
-            AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
+            AppEvent::OperationError(message) | AppEvent::Notice(message) => {
+                self.say(words(message), cx)
+            }
             AppEvent::LastfmChanged => self.read_lastfm(cx),
             AppEvent::LastfmSettingsWanted => {
                 // From the importer, which is a program of its own.
@@ -280,7 +282,7 @@ impl Player {
                 self.show_library(Some(Tab::Spotify), cx);
             }
             // Only of a sync that someone waits for.
-            AppEvent::SyncProgress(text) if self.syncing && !text.is_empty() => self.say(text, cx),
+            AppEvent::SyncProgress(Some(message)) if self.syncing => self.say(words(message), cx),
             AppEvent::LocalImportStarted => self.say("Adding music...", cx),
             // Failures were already reported, and must stay readable.
             AppEvent::LocalImportComplete(summary)
@@ -672,7 +674,7 @@ impl Player {
     /// Runs off the window's thread and shows what went wrong.
     pub fn run<F>(&self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
     where
-        F: Future<Output = Result<(), String>> + Send + 'static,
+        F: Future<Output = Result<(), UserMessage>> + Send + 'static,
     {
         let done = |this: &mut Self, (), cx: &mut Context<Self>| {
             this.read_track(cx);
@@ -689,14 +691,16 @@ impl Player {
         cx: &mut Context<Self>,
     ) where
         T: Send + 'static,
-        F: Future<Output = Result<T, String>> + Send + 'static,
+        F: Future<Output = Result<T, UserMessage>> + Send + 'static,
     {
         let work = tasks::spawn(work(Arc::clone(&self.services)));
         cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let result = work
+                .await
+                .unwrap_or_else(|error| Err(error.to_string().into()));
             let _ = this.update(cx, |this, cx| match result {
                 Ok(answer) => then(this, answer, cx),
-                Err(error) => this.say(error, cx),
+                Err(error) => this.say(words(error), cx),
             });
         })
         .detach();
@@ -705,7 +709,7 @@ impl Player {
     /// Starts something, or shows what it needs first.
     pub fn start<F>(&self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
     where
-        F: Future<Output = Result<PlayOutcome, String>> + Send + 'static,
+        F: Future<Output = Result<PlayOutcome, UserMessage>> + Send + 'static,
     {
         let done = |this: &mut Self, outcome, cx: &mut Context<Self>| {
             // An event tells about a missing permission.
@@ -806,7 +810,7 @@ impl Player {
                     .await
             });
             if let Ok(Err(error)) = sent.await {
-                let _ = this.update(cx, |this, cx| this.say(error, cx));
+                let _ = this.update(cx, |this, cx| this.say(words(error), cx));
             }
         })
         .detach();
@@ -951,7 +955,7 @@ impl Player {
     }
 }
 
-async fn play_library(services: Arc<Services>) -> Result<PlayOutcome, String> {
+async fn play_library(services: Arc<Services>) -> Result<PlayOutcome, UserMessage> {
     let music = services.track_list(ListSource::Library).await?;
     if !music.is_empty() {
         return services.play_list(&music, None).await;
@@ -990,6 +994,11 @@ pub fn place((x, y, w, h): Area) -> Div {
         .top(px(y * SCALE))
         .w(px(w * SCALE))
         .h(px(h * SCALE))
+}
+
+/// The one place that turns a message of the services into what the user reads.
+pub fn words(message: UserMessage) -> SharedString {
+    message.message.into()
 }
 
 pub fn text(area: Area, size: f32, color: u32, text: impl Into<SharedString>) -> Div {

@@ -1,7 +1,11 @@
 //! What the menus ask of the player. Each says how it ended.
-use crate::{browser::Tab, menus::RETUNE, player::Player};
+use crate::{
+    browser::Tab,
+    menus::RETUNE,
+    player::{words, Player},
+};
 use gpui::{Context, PathPromptOptions, PromptLevel, Window};
-use retune_app::api::{BackupImport, Services};
+use retune_app::api::{BackupImport, Services, UserMessage};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -60,7 +64,7 @@ impl Player {
         let sync = |on: Arc<Services>| async move {
             let result = sync(&on).await;
             // What went wrong is the answer, too.
-            Ok(result.unwrap_or_else(|error| error))
+            Ok(result.map_or_else(words, Into::into))
         };
         let done = |this: &mut Self, result, cx: &mut Context<Self>| {
             this.syncing = false;
@@ -177,7 +181,7 @@ impl Player {
 }
 
 /// Says how it went.
-async fn sync(on: &Arc<Services>) -> Result<String, String> {
+async fn sync(on: &Arc<Services>) -> Result<String, UserMessage> {
     // A second one would answer at once.
     if on.sync_status().await?.running {
         return Ok("Spotify is syncing already".into());

@@ -98,7 +98,7 @@ impl MediaProvider for Source {
             genres_degraded: false,
             progress: None,
             section_progress: SectionProgress {
-                label: kind.label(),
+                section: kind,
                 done: 1,
                 total: Some(1),
             },

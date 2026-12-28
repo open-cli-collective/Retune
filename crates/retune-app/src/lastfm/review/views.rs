@@ -1,6 +1,7 @@
 //! One immutable projection per importer refresh. Navigation spans the whole
 //! queue, but only the requested window needs labels or failure details.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -298,7 +299,7 @@ impl ReviewSession {
         changes: &mut QueueChanges,
         retry_at: Option<u64>,
         request: QueueRequest,
-    ) -> Result<QueueWindow, String> {
+    ) -> Result<QueueWindow, UserMessage> {
         let QueueRequest::Open {
             base,
             sort,
@@ -551,10 +552,10 @@ impl ReviewSession {
         &mut self,
         session: &LastFmImportSessionV2,
         request: QueueRequest,
-    ) -> Result<QueueWindow, String> {
-        let stale = "Last.fm queue snapshot expired.";
+    ) -> Result<QueueWindow, UserMessage> {
+        let stale = || UserMessage::from(MessageCode::ImportQueueExpired);
         let revision = match &request {
-            QueueRequest::Open { .. } => return Err(stale.into()),
+            QueueRequest::Open { .. } => return Err(stale()),
             QueueRequest::Focus { revision, .. }
             | QueueRequest::Sort { revision, .. }
             | QueueRequest::Filter { revision, .. }
@@ -564,7 +565,7 @@ impl ReviewSession {
             || session.phase == ImportPhase::Suspended
             || !self.owns(session)
         {
-            return Err(stale.into());
+            return Err(stale());
         }
         match request {
             QueueRequest::Focus {
@@ -627,10 +628,10 @@ impl ReviewSession {
                 let mut window = self.filter("");
                 for page in pages {
                     if self.hidden.contains(&page) {
-                        return Err(stale.into());
+                        return Err(stale());
                     }
                     window.items.push(display(
-                        &self.items[*self.positions.get(&page).ok_or(stale)?],
+                        &self.items[*self.positions.get(&page).ok_or_else(stale)?],
                     ));
                 }
                 Ok(window)

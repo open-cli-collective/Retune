@@ -11,6 +11,7 @@ import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, ty
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
 import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { CommandError, hasCode, QUEUE_EXPIRED } from './messages.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
 import { loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
@@ -32,9 +33,9 @@ const emptyState: ImportStateView = { phase: null, username: null, spotifyAccoun
 const invalidApplyResultMessage = 'Retune received an invalid Last.fm import result.'
 type DisplayError = { message: string; code: ImportApplyErrorCode; retryAt: number | null }
 
-// Commands reject with the reason as text. The queue is untouched either way.
+// A refused command says why. The queue is untouched either way.
 function refusal(what: string, reason: unknown) {
-  return typeof reason === 'string' && reason ? `${what} ${reason}` : `${what} Your import queue is unchanged. Try again.`
+  return reason instanceof CommandError ? `${what} ${reason.message}` : `${what} Your import queue is unchanged. Try again.`
 }
 
 function lastfmOperationError() {
@@ -1196,7 +1197,7 @@ export default function LastFmImporter() {
     }
   }, [loadQueue, reportError])
   const handleQueueError = useCallback((error: unknown) => {
-    if (String(error).includes('queue snapshot expired')) void refreshQueueOnly()
+    if (hasCode(error, QUEUE_EXPIRED)) void refreshQueueOnly()
     else reportError(error)
   }, [refreshQueueOnly, reportError])
   const snapshot = queue[0]?.snapshot

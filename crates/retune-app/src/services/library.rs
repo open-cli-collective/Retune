@@ -2,6 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     library_view::TrackInfoView,
+    message::UserMessage,
     spotify_sync::PublishedMembership,
     track_edits::{
         notify_edit, validate_metadata, DecisionTrack, GetInfoEdit, GetInfoTargets, MergeEdit,
@@ -19,18 +20,21 @@ impl Services {
     async fn blocking<T: Send + 'static>(
         self: &Arc<Self>,
         work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
+    ) -> Result<T, UserMessage> {
         let services = Arc::clone(self);
         crate::tasks::spawn_blocking(move || work(&services))
             .await
             .map_err(|error| error.to_string())?
+            .map_err(Into::into)
     }
 
-    async fn publish_edit<T>(
+    async fn publish_edit<T, E: From<String> + Into<UserMessage>>(
         &self,
-        edit: impl Future<Output = Result<T, String>>,
-    ) -> Result<T, String> {
-        notify_edit(&self.library, edit, || self.emit(AppEvent::LibraryChanged)).await
+        edit: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, UserMessage> {
+        notify_edit(&self.library, edit, || self.emit(AppEvent::LibraryChanged))
+            .await
+            .map_err(Into::into)
     }
 
     fn edits(
@@ -48,7 +52,7 @@ impl Services {
         }
     }
 
-    pub async fn track_info(self: &Arc<Self>, id: u64) -> Result<TrackInfoView, String> {
+    pub async fn track_info(self: &Arc<Self>, id: u64) -> Result<TrackInfoView, UserMessage> {
         self.blocking(move |services| {
             let membership = services.spotify_membership.published();
             let library = services.library.read_snapshot();
@@ -62,7 +66,7 @@ impl Services {
 
     /// Clicking the current rating clears it. Emits no event: the caller
     /// already knows which row changed.
-    pub async fn click_track_star(self: &Arc<Self>, id: u64, stars: u8) -> Result<(), String> {
+    pub async fn click_track_star(self: &Arc<Self>, id: u64, stars: u8) -> Result<(), UserMessage> {
         let rating = rating(stars)?;
         self.blocking(move |services| services.library.click_track_star(TrackId(id), rating))
             .await
@@ -75,7 +79,7 @@ impl Services {
         art: String,
         alb: String,
         stars: Option<u8>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         validate_metadata("Artist", &art)?;
         validate_metadata("Album", &alb)?;
         let rating = stars.map(rating).transpose()?;
@@ -89,7 +93,11 @@ impl Services {
 
     /// A track that is off is skipped, including in the current queue. Emits
     /// no event, as above.
-    pub async fn set_track_enabled(self: &Arc<Self>, id: u64, enabled: bool) -> Result<(), String> {
+    pub async fn set_track_enabled(
+        self: &Arc<Self>,
+        id: u64,
+        enabled: bool,
+    ) -> Result<(), UserMessage> {
         self.blocking(move |services| services.library.set_track_enabled(TrackId(id), enabled))
             .await?;
         if !enabled {
@@ -102,7 +110,7 @@ impl Services {
         self: &Arc<Self>,
         targets: GetInfoTargets,
         edit: GetInfoEdit,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.publish_edit(
             self.blocking(move |services| services.library.save_get_info(targets, edit)),
         )
@@ -133,10 +141,11 @@ impl Services {
         &self,
         ids: Vec<u64>,
         target_uri: Option<String>,
-    ) -> Result<TrackMergePreview, String> {
+    ) -> Result<TrackMergePreview, UserMessage> {
         self.edits()
             .preview(ids, target_uri, |id| self.lookup(id))
             .await
+            .map_err(Into::into)
     }
 
     pub async fn merge_tracks(
@@ -145,7 +154,7 @@ impl Services {
         target_uri: String,
         edit: MergeEdit,
         expected_revision: String,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, UserMessage> {
         let edits = self.edits();
         self.publish_edit(edits.merge(ids, target_uri, edit, expected_revision, |id| {
             self.lookup(id)
@@ -153,22 +162,22 @@ impl Services {
         .await
     }
 
-    pub async fn undo_merge(&self, id: u64) -> Result<(), String> {
+    pub async fn undo_merge(&self, id: u64) -> Result<(), UserMessage> {
         let edits = self.edits();
         self.publish_edit(edits.undo(id)).await
     }
 
     /// Removes tracks from Retune only. Nothing changes on Spotify or on disk.
-    pub async fn remove_tracks(&self, ids: Vec<u64>) -> Result<(), String> {
+    pub async fn remove_tracks(&self, ids: Vec<u64>) -> Result<(), UserMessage> {
         let edits = self.edits();
         self.publish_edit(edits.remove(ids)).await
     }
 
-    pub async fn removed_tracks(&self) -> Result<Vec<DecisionTrack>, String> {
-        self.edits().removed().await
+    pub async fn removed_tracks(&self) -> Result<Vec<DecisionTrack>, UserMessage> {
+        self.edits().removed().await.map_err(Into::into)
     }
 
-    pub async fn restore_track(&self, uri: String) -> Result<u64, String> {
+    pub async fn restore_track(&self, uri: String) -> Result<u64, UserMessage> {
         let edits = self.edits();
         self.publish_edit(edits.restore(uri)).await
     }

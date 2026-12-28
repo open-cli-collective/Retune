@@ -6,6 +6,7 @@
 use super::{AppEvent, Services};
 use crate::{
     handover::installed_frontend,
+    message::UserMessage,
     serve::{serve, Output},
     tasks,
 };
@@ -175,7 +176,7 @@ impl Services {
     /// Opens the importer in a window of another installed frontend, by the
     /// name of its program, or brings that window to the front. Everything
     /// goes on here meanwhile. For frontends without an importer.
-    pub async fn open_importer(self: &Arc<Self>, program: &str) -> Result<(), String> {
+    pub async fn open_importer(self: &Arc<Self>, program: &str) -> Result<(), UserMessage> {
         let _opening = self.importer_window.opening.lock().await;
         match self.importer_window.find() {
             Found::Nothing => {}
@@ -222,8 +223,9 @@ impl Services {
 
     /// For the importer's window, which cannot show the account's settings.
     /// The frontend gets an event to show them.
-    pub fn show_lastfm_settings(&self) -> Result<(), String> {
+    pub fn show_lastfm_settings(&self) -> Result<(), UserMessage> {
         self.emit(AppEvent::LastfmSettingsWanted)
+            .map_err(Into::into)
     }
 }
 
@@ -380,7 +382,7 @@ mod tests {
             }
         );
         assert!(first.is_err());
-        assert!(second.unwrap_err().contains("quitting"));
+        assert!(second.unwrap_err().message.contains("quitting"));
         assert!(services.importer_window.open().is_none());
     }
 
@@ -395,7 +397,7 @@ mod tests {
             services.importer_window.event(&AppEvent::LastfmChanged);
         }
         let error = services.open_importer(name(&window)).await.unwrap_err();
-        assert!(error.contains("does not respond"), "{error}");
+        assert!(error.message.contains("does not respond"), "{error}");
         assert_eq!(running(&services), first);
         services.shutdown().await;
         assert!(is_gone(first));
@@ -408,10 +410,10 @@ mod tests {
         for script in ["exit 1", "echo hello\nsleep 60"] {
             let window = program(script);
             let error = services.open_importer(name(&window)).await.unwrap_err();
-            assert!(error.contains("did not open"), "{error}");
+            assert!(error.message.contains("did not open"), "{error}");
         }
         let error = services.open_importer("no-such-frontend").await;
-        assert!(error.unwrap_err().contains("not installed"));
+        assert!(error.unwrap_err().message.contains("not installed"));
         assert!(services.importer_window.open().is_none());
     }
 }

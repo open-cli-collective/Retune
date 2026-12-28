@@ -9,7 +9,7 @@ use crate::{
 };
 use retune_app::api::PlayerStateEvent;
 use serde::Deserialize;
-use serde_json::{json, value::RawValue, Value};
+use serde_json::{json, value::RawValue, Map, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, Write},
@@ -29,7 +29,7 @@ const WINDOW: &str = "lastfm-importer";
 /// Without an answer. The window never needs nearly as many at once.
 const MAX_REQUESTS: usize = 128;
 
-type Reply = Result<Box<RawValue>, String>;
+type Reply = Result<Box<RawValue>, Problem>;
 
 struct Waiting {
     reply: oneshot::Sender<Reply>,
@@ -57,9 +57,32 @@ struct Line {
     params: Value,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Problem {
     message: String,
+    /// Its `code` and `args`, unless it is one of ours or a mistake in the request.
+    #[serde(default)]
+    data: Map<String, Value>,
+}
+
+impl<T: Into<String>> From<T> for Problem {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            data: Map::new(),
+        }
+    }
+}
+
+/// As the commands of Retune itself fail, so that the window sees no difference.
+impl From<Problem> for InvokeError {
+    fn from(Problem { message, mut data }: Problem) -> Self {
+        if data.is_empty() {
+            return Self::from(message);
+        }
+        data.insert("message".into(), message.into());
+        Self(data.into())
+    }
 }
 
 fn lock(waiting: &Requests) -> MutexGuard<'_, HashMap<u64, Waiting>> {
@@ -124,9 +147,9 @@ impl Frontend {
         &self,
         method: &str,
         params: Value,
-    ) -> Result<T, String> {
+    ) -> Result<T, Problem> {
         let reply = self.ask(method, params, None).await?;
-        serde_json::from_str(reply.get()).map_err(|error| error.to_string())
+        serde_json::from_str(reply.get()).map_err(|error| error.to_string().into())
     }
 
     /// The new state, if it differs.
@@ -145,7 +168,7 @@ impl Frontend {
     }
 
     /// Also pauses or resumes it, if it is what plays there.
-    async fn play(&self, track: &SpotifyPlayRequest) -> Result<(), String> {
+    async fn play(&self, track: &SpotifyPlayRequest) -> Result<(), Problem> {
         track.check()?;
         let play = json!({ "track": track.uri });
         let reply: Value = self.ask_for("toggleTrack", play).await?;
@@ -156,7 +179,7 @@ impl Frontend {
     }
 
     /// Asks what plays, and tells the window if that is news.
-    async fn look_at_player(&self) -> Result<Option<ImporterPlayback>, String> {
+    async fn look_at_player(&self) -> Result<Option<ImporterPlayback>, Problem> {
         let player = self.ask_for("getPlayer", json!({})).await?;
         Ok(self.plays(&player))
     }
@@ -169,7 +192,7 @@ impl Frontend {
             (Some(id), _) => {
                 if let Some(waiting) = self.waiting().remove(&id) {
                     let _ = waiting.reply.send(match line.error {
-                        Some(problem) => Err(problem.message),
+                        Some(problem) => Err(problem),
                         None => Ok(line.result.unwrap_or_else(null)),
                     });
                 }
@@ -346,7 +369,7 @@ async fn answer(
     command: &str,
     args: Value,
     progress: Option<Channel<Value>>,
-) -> Result<String, String> {
+) -> Result<String, Problem> {
     let json = |value: Value| Ok(value.to_string());
     match command {
         "get_appearance" => {
@@ -504,6 +527,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_refusal_reaches_the_window_with_its_code() {
+        let shown = |error: Value| {
+            let line = json!({ "id": 1, "error": error });
+            let line: Line = serde_json::from_value(line).unwrap();
+            InvokeError::from(line.error.unwrap()).0
+        };
+        let contracts: Value = serde_json::from_str(include_str!(
+            "../../../../crates/retune-app/tests/fixtures/ipc-contracts.json"
+        ))
+        .unwrap();
+        let expired = &contracts["importQueueExpired"];
+        let (code, message) = (&expired["code"], &expired["message"]);
+        let refusal = json!({ "code": -32000, "message": message, "data": { "code": code } });
+        assert_eq!(&shown(refusal), expired);
+        assert_eq!(shown(json!({ "code": -32602, "message": "no" })), "no");
+    }
+
     /// Takes nothing until it is told to, and then breaks.
     struct Stuck(std::sync::mpsc::Receiver<()>);
 
@@ -536,7 +577,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             let more = frontend.ask("getImport", json!({}), None).await;
-            assert!(more.unwrap_err().contains("does not respond"));
+            assert!(more.unwrap_err().message.contains("does not respond"));
             go.send(()).unwrap();
             for ask in asks {
                 assert!(ask.await.unwrap().is_err());

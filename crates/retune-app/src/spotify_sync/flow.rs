@@ -1,6 +1,7 @@
 //! A host supplies the provider, account migration, clock and progress sink.
 use super::*;
 use crate::{
+    message::MessageCode,
     persistence::{LibraryState, OverlayStore, WritePolicy},
     settings_session::{SettingsSession, SettingsStore},
     spotify_session::SpotifySession,
@@ -19,8 +20,8 @@ pub trait Membership: Sync {
     fn published(&self) -> Arc<PublishedMembership>;
     fn lock(&self) -> impl Future<Output = Self::Guard> + Send;
 }
-pub enum SyncEvent<'a> {
-    Phase(&'a str),
+pub enum SyncEvent {
+    Phase(MessageCode),
     Count(SyncProgressCount),
 }
 pub struct SpotifySyncApplication<'a, L, S, P, M, J> {
@@ -50,7 +51,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         provider: &'c SpotifyClient<HttpTransport>,
         source: impl FnOnce(&'c SpotifyClient<HttpTransport>, String) -> Result<R, String>,
         migrate: impl FnOnce(String, String) -> F,
-        notify: impl Fn(SyncEvent<'_>) -> Result<(), String> + Sync + Send,
+        notify: impl Fn(SyncEvent) -> Result<(), String> + Sync + Send,
         clock: impl Fn() -> u64,
     ) -> Result<SpotifySyncResult, String> {
         let session_revision = self.session.revision_for(provider)?;
@@ -70,7 +71,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         session_revision: u64,
         source: impl FnOnce(String) -> Result<R, String>,
         migrate: impl FnOnce(String, String) -> F,
-        notify: impl Fn(SyncEvent<'_>) -> Result<(), String> + Sync + Send,
+        notify: impl Fn(SyncEvent) -> Result<(), String> + Sync + Send,
         clock: impl Fn() -> u64,
     ) -> Result<SpotifySyncResult, String> {
         let baseline_membership = self.membership.published();
@@ -99,8 +100,8 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         let first_sync = !self.settings.shared().spotify_sync_completed;
         let outcome = snapshot(
             &sync_provider,
-            |phase| {
-                let _ = notify(SyncEvent::Phase(phase));
+            |section| {
+                let _ = notify(SyncEvent::Phase(MessageCode::SyncingSaved { section }));
             },
             &on_batch,
         )
@@ -168,7 +169,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             tracks: tracks_received,
             fraction: 1.0,
         }))?;
-        notify(SyncEvent::Phase("Saving library…"))?;
+        notify(SyncEvent::Phase(MessageCode::SavingLibrary))?;
         let committed = commit_sync_state(
             membership,
             self.library.clone(),

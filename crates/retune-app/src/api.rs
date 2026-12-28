@@ -33,6 +33,7 @@ pub use crate::{
     },
     library_view::{RatingView, SelectionDto, TrackInfoView},
     local_files::{FailedImport, ImportSummary},
+    message::{MessageCode, UserMessage},
     playback::{
         AudioCacheUsage, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt,
         PlaybackAuthorizationReason, PlaybackBackend, PlayerStateEvent, PreloadRequest,
@@ -61,7 +62,7 @@ pub use crate::{
         SearchArtist, SearchGroup, SearchTrack,
     },
     spotify_provider::{ArtistAlbumsPage, SearchResults},
-    spotify_sync::SyncProgressCount,
+    spotify_sync::{LibraryKind, SectionProgress, SyncProgressCount},
     startup::{load, FirstLibrary, StartupFiles},
     suggestions::MetadataValues,
     track_edits::{

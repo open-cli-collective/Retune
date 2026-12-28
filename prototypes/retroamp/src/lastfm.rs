@@ -1,7 +1,7 @@
 //! The Last.fm strip, and the light that shows the account while it is closed.
 use crate::{
     art,
-    player::{button, place, switch, text, Player, HEIGHT, WIDTH},
+    player::{button, place, switch, text, words, Player, HEIGHT, WIDTH},
 };
 use gpui::{div, prelude::*, Context, Div, Task, Window};
 use retune_app::{
@@ -64,13 +64,13 @@ impl Player {
         cx.spawn(async move |this, cx| {
             let result = finished
                 .await
-                .unwrap_or_else(|error| Err(error.to_string()));
+                .unwrap_or_else(|error| Err(error.to_string().into()));
             let _ = this.update(cx, |this, cx| {
                 this.lastfm.finishing = false;
                 match result {
                     Ok(_) => this.say("Last.fm connected", cx),
                     // Someone who closed the strip has moved on.
-                    Err(error) if this.lastfm.open => this.say(error, cx),
+                    Err(error) if this.lastfm.open => this.say(words(error), cx),
                     Err(_) => {}
                 }
                 this.read_lastfm(cx);

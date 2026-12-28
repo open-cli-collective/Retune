@@ -4,13 +4,13 @@ use crate::{
     art,
     frame::{frame, named, width_of},
     menus::{ConnectSpotify, DisconnectSpotify},
-    player::{place, text, Area, Player},
+    player::{place, text, words, Area, Player},
 };
 use gpui::{
     div, prelude::*, rgb, Context, Div, Entity, FocusHandle, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
-    api::{AudioCacheUsage, PlaybackBackend, Services, SettingsPatch, SettingsView},
+    api::{AudioCacheUsage, PlaybackBackend, Services, SettingsPatch, SettingsView, UserMessage},
     tasks,
 };
 use std::{future::Future, sync::Arc};
@@ -178,16 +178,18 @@ impl Preferences {
     fn ask<T, F>(
         &self,
         work: impl FnOnce(Arc<Services>) -> F,
-        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Result<T, UserMessage>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Task<()>
     where
         T: Send + 'static,
-        F: Future<Output = Result<T, String>> + Send + 'static,
+        F: Future<Output = Result<T, UserMessage>> + Send + 'static,
     {
         let work = tasks::spawn(work(Arc::clone(&self.services)));
         cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let result = work
+                .await
+                .unwrap_or_else(|error| Err(error.to_string().into()));
             let _ = this.update(cx, |this, cx| {
                 then(this, result, cx);
                 cx.notify();
@@ -197,8 +199,8 @@ impl Preferences {
 
     fn save(&mut self, patch: SettingsPatch, cx: &mut Context<Self>) {
         let work = |on: Arc<Services>| async move { on.update_settings(patch).await };
-        let then = |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
-            this.problem = result.err().map(Into::into);
+        let then = |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
+            this.problem = result.err().map(words);
             // Another quality or size changes what the numbers mean.
             this.measure(cx);
         };
@@ -224,7 +226,7 @@ impl Preferences {
         self.measuring = None;
         let work =
             move |on: Arc<Services>| async move { on.clear_audio_cache(None, only_others).await };
-        let then = |this: &mut Self, usage: Result<_, String>, cx: &mut Context<Self>| {
+        let then = |this: &mut Self, usage: Result<_, UserMessage>, cx: &mut Context<Self>| {
             this.clearing = false;
             match usage {
                 Ok(usage) => {
@@ -232,7 +234,7 @@ impl Preferences {
                     this.problem = None;
                 }
                 Err(error) => {
-                    this.problem = Some(error.into());
+                    this.problem = Some(words(error));
                     this.measure(cx);
                 }
             }

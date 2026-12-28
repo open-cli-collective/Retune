@@ -24,6 +24,7 @@ import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { useTrackWindow } from './useTrackWindow.ts'
 import { spotifyEvents, spotifyGateway, type PlaylistQueue } from './spotifyGateway.ts'
 import { dispatchMainEvent, subscribeMainEvents, type MainEvent, type SpotifyPlayRequest } from './ipc.ts'
+import { messageText, type UserMessage } from './messages.ts'
 import { appGateway } from './appGateway.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
 import { RemoveTrackDialog, TrackMergeDialog } from './trackDecisionDialogs.tsx'
@@ -257,7 +258,7 @@ function App() {
     spotifySyncError: reportSpotifySyncError,
     operationRecovered: () => dispatch({ type: 'clear-error' }),
     localImportComplete: (summary) => dispatch({ type: 'importComplete', summary }),
-    startupNotice: (notice) => dispatch({ type: 'notice', notice }),
+    startupNotice: (notice) => dispatch({ type: 'notice', notice: messageText(notice) }),
   }))
   const persistSettings = useCallback((patch: SettingsPatch) => {
     appGateway.updateSettings(patch).catch(() => dispatch({ type: 'error', error: 'Couldn’t save settings. Try again.' }))
@@ -469,7 +470,7 @@ function App() {
 
   useTauriEvent('get-info', () => openInfo(), reportInfrastructureError)
   useTauriEvent(libraryEvents.changed, () => refreshRows.current(), reportInfrastructureError)
-  useTauriEvent<string>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase || undefined }), reportInfrastructureError)
+  useTauriEvent<UserMessage | null>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase ? messageText(phase) : undefined }), reportInfrastructureError)
   useTauriEvent<{ tracks: number; fraction: number }>(spotifyEvents.syncProgressCount, (progress) => dispatch({ type: 'syncProgress', progress }), reportInfrastructureError)
   useTauriEvent(spotifyEvents.playlistsChanged, () => dispatch({ type: 'playlistsRefresh' }), reportInfrastructureError)
   useTauriEvent(libraryEvents.localImportStarted, () => dispatch({ type: 'importStarted' }), reportInfrastructureError)
@@ -624,7 +625,7 @@ function App() {
     typeahead.current.timer = window.setTimeout(() => { typeahead.current.buffer = '' }, 1000)
     const prefix = typeahead.current.buffer.toLocaleLowerCase()
     const candidate = typeahead.current.candidates.find(({ value }) => {
-      const label = pane === 'track' ? value : facetLabel(labels[state.source].facets[pane === 'cat' ? 0 : pane === 'art' ? 1 : 2], value)
+      const label = pane === 'track' ? value : facetLabel(labels[state.source], pane, value)
       return label.toLocaleLowerCase().startsWith(prefix)
     })
     if (!candidate) return true
@@ -1830,7 +1831,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           if (!selected.has(upstreamIndex)) select(upstreamIndex, event)
           setMenu({ x: event.clientX, y: event.clientY, upstreamIndex })
         }}
-      ><span className="track-number">{upstreamIndex + 1}</span>{visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} facetTitle={headings.genre} playing={isCurrentTrack(playing, track) ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selected.has(upstreamIndex)} onRate={track.id === null ? undefined : onRate.bind(null, track.id)} />)}</div>
+      ><span className="track-number">{upstreamIndex + 1}</span>{visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} label={labels.music} playing={isCurrentTrack(playing, track) ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selected.has(upstreamIndex)} onRate={track.id === null ? undefined : onRate.bind(null, track.id)} />)}</div>
       })}</div></div>
       {canReorder && <div className={`playlist-end-drop ${insertBefore === tracks.length ? 'insert-before' : ''}`} />}
     </div>

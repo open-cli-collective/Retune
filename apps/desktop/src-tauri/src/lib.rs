@@ -26,7 +26,7 @@ use retune_app::api::chosen_frontend;
 use retune_app::api::{
     credentials_from, data_folder, installed_frontend, load, AppEvent, Background, BackupImport,
     ConnectionState, FirstLibrary, Host, MediaKeys, Services, SettingsView, StartupFiles, Theme,
-    IMPORTER_WINDOW,
+    UserMessage, IMPORTER_WINDOW,
 };
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
@@ -224,7 +224,7 @@ fn export_library(app: &tauri::AppHandle) {
                 let services = Arc::clone(&handle.state::<AppState>().services);
                 let result = match path.into_path() {
                     Ok(path) => services.export_backup(path).await,
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(error.to_string().into()),
                 };
                 if let Err(error) = result {
                     services.notify_error(error);
@@ -244,7 +244,7 @@ fn import_library(app: &tauri::AppHandle, replace: bool) {
                 let services = Arc::clone(&handle.state::<AppState>().services);
                 let backup = match path.into_path() {
                     Ok(path) => services.read_backup(path, replace).await,
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(error.to_string().into()),
                 };
                 match backup {
                     Ok(backup) if backup.replaces_library() => {
@@ -555,7 +555,7 @@ fn show_player(app: &tauri::AppHandle) {
     }
 }
 
-fn notify_error(app: &tauri::AppHandle, error: String) {
+fn notify_error(app: &tauri::AppHandle, error: impl Into<UserMessage>) {
     app.state::<AppState>().notify_error(error);
 }
 

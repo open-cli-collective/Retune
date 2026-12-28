@@ -2,6 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     local_files::{self, ImportSummary, PreparedImport},
+    message::UserMessage,
     store::LibraryState,
 };
 use std::{
@@ -18,11 +19,11 @@ impl Services {
     pub async fn import_local_files(
         self: &Arc<Self>,
         paths: Vec<PathBuf>,
-    ) -> Result<ImportSummary, String> {
+    ) -> Result<ImportSummary, UserMessage> {
         let Some(claim) = LocalImportClaim::acquire(Arc::clone(&self.local_import_active)) else {
             let error = "A local import is already running.".to_string();
             self.notify_error(error.clone());
-            return Err(error);
+            return Err(error.into());
         };
         let _ = self.emit(AppEvent::LocalImportStarted);
         let services = Arc::clone(self);
@@ -35,6 +36,7 @@ impl Services {
         })
         .await
         .map_err(|error| error.to_string())?
+        .map_err(Into::into)
     }
 
     fn run_local_import(&self, paths: &[PathBuf]) -> Result<ImportSummary, String> {
@@ -49,7 +51,7 @@ impl Services {
         }
         self.emit(AppEvent::LibraryChanged)?;
         if let Some(error) = format_import_failures(&summary) {
-            self.emit(AppEvent::OperationError(error))?;
+            self.emit(AppEvent::OperationError(error.into()))?;
         }
         self.emit(AppEvent::LocalImportComplete(summary.clone()))?;
         Ok(summary)

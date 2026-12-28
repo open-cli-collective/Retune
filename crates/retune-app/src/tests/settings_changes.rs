@@ -16,6 +16,7 @@ fn settings_patch_matches_the_shared_frontend_fixture() {
     let patch: SettingsPatch = serde_json::from_value(fixture["settingsPatch"].clone()).unwrap();
 
     assert_eq!(patch.theme, Some(Theme::Dark));
+    assert_eq!(patch.language, Some(Some("pt-BR".into())));
     assert_eq!(patch.sort_column, Some(None));
     assert_eq!(patch.spotify_client_id.as_deref(), Some("fixture-client"));
     assert_eq!(

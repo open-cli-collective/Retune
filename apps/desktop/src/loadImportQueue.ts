@@ -1,4 +1,5 @@
 import { lastfmGateway } from './lastfmGateway.ts'
+import { queueExpired } from './messages.ts'
 import { reviewCursor } from './lastfmImportState.ts'
 import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow, ReviewCursor } from './lastfmImportState.ts'
 
@@ -41,7 +42,7 @@ function navigationEntry(entry: QueueEntry, rank: number, snapshot: QueueSnapsho
 
 function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   const patch = window.patch
-  if (!patch || patch.base !== base.revision) throw new Error('Last.fm queue snapshot expired.')
+  if (!patch || patch.base !== base.revision) throw queueExpired()
   if (!patch.removed.length && !patch.entries.length && window.revision === base.revision) {
     const live = previous[0]?.snapshot
     if (live && window.cursor && live.query === request.query && live.sort === request.sort) live.focus = focusFor(window, request)
@@ -80,7 +81,7 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
 
 export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>): Promise<QueueWindow> {
   const response = await lastfmGateway.queueView(request)
-  if (!('revision' in response) || request.revision !== response.revision) throw new Error('Last.fm queue snapshot expired.')
+  if (!('revision' in response) || request.revision !== response.revision) throw queueExpired()
   return response
 }
 

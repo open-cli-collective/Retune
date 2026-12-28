@@ -3,6 +3,7 @@
 use super::{AppEvent, Services};
 use crate::{
     lastfm::importer::model::ImportApplyFinished,
+    message::UserMessage,
     playback::{PlayOutcome, PlayTicket, PlayerStateEvent},
 };
 use std::{cmp::Ordering, future::Future, sync::Arc, time::Duration};
@@ -16,7 +17,7 @@ const REPLACED: &str = "Something else was played instead.";
 pub(crate) struct Player {
     state: PlayerStateEvent,
     /// The last problem since work began.
-    problem: Option<String>,
+    problem: Option<UserMessage>,
     /// The newest play request that has not started yet.
     starting: Option<Starting>,
     requests: u64,
@@ -27,7 +28,7 @@ struct Starting {
     request: u64,
     /// Tells reports about it from those about what played before.
     ticket: PlayTicket,
-    done: oneshot::Sender<Result<(), String>>,
+    done: oneshot::Sender<Result<(), UserMessage>>,
 }
 
 /// Nothing may wait for a request whose caller has gone.
@@ -55,15 +56,17 @@ impl Player {
 
     pub(super) fn observe(player: &watch::Sender<Self>, event: &AppEvent) {
         let problem = match event {
-            AppEvent::OperationError(error) => error,
-            AppEvent::ImportApplyFinished(ImportApplyFinished::Failed { message, .. }) => message,
+            AppEvent::OperationError(error) => error.clone(),
+            AppEvent::ImportApplyFinished(ImportApplyFinished::Failed { message, .. }) => {
+                message.clone().into()
+            }
             AppEvent::Player(state) => {
                 player.send_modify(|player| player.state = state.clone());
                 return;
             }
             _ => return,
         };
-        player.send_modify(|player| player.problem = Some(problem.clone()));
+        player.send_modify(|player| player.problem = Some(problem));
     }
 
     fn is_starting(&self, request: u64) -> bool {
@@ -71,7 +74,7 @@ impl Player {
         starting.is_some_and(|starting| starting.request == request)
     }
 
-    fn settle(&mut self, result: Result<(), String>) {
+    fn settle(&mut self, result: Result<(), UserMessage>) {
         if let Some(starting) = self.starting.take() {
             let _ = starting.done.send(result);
         }
@@ -79,7 +82,10 @@ impl Player {
 
     /// Settles the request that is starting, if `judge` has a result for its
     /// play intent. One that has not begun its intent yet will still play.
-    fn judge(player: &watch::Sender<Self>, judge: impl FnOnce(u64) -> Option<Result<(), String>>) {
+    fn judge(
+        player: &watch::Sender<Self>,
+        judge: impl FnOnce(u64) -> Option<Result<(), UserMessage>>,
+    ) {
         player.send_if_modified(|player| {
             let intent = player.starting.as_ref().and_then(|s| s.ticket.intent());
             let result = intent.and_then(judge);
@@ -96,15 +102,13 @@ impl Player {
     }
 
     fn failed(player: &watch::Sender<Self>, play: u64, error: &str) {
-        player.send_modify(|player| player.problem = Some(error.to_owned()));
-        Self::judge(player, |intent| {
-            (intent == play).then(|| Err(error.to_owned()))
-        });
+        player.send_modify(|player| player.problem = Some(error.into()));
+        Self::judge(player, |intent| (intent == play).then(|| Err(error.into())));
     }
 
     fn abandon(player: &watch::Sender<Self>, before: u64, reason: &str) {
         Self::judge(player, |intent| {
-            (intent < before).then(|| Err(reason.to_owned()))
+            (intent < before).then(|| Err(reason.into()))
         });
     }
 
@@ -119,8 +123,8 @@ impl Player {
 
     async fn until_started(
         player: &watch::Sender<Self>,
-        play: impl Future<Output = Result<PlayOutcome, String>>,
-    ) -> Result<PlayOutcome, String> {
+        play: impl Future<Output = Result<PlayOutcome, UserMessage>>,
+    ) -> Result<PlayOutcome, UserMessage> {
         let (done, started) = oneshot::channel();
         let ticket = PlayTicket::default();
         let mut request = 0;
@@ -157,7 +161,7 @@ impl Services {
     /// Returns when playback has stopped and the importer has nothing left to
     /// do. Paused playback has not stopped. Fails with the last problem since
     /// the work began.
-    pub async fn wait_until_idle(&self) -> Result<PlayerStateEvent, String> {
+    pub async fn wait_until_idle(&self) -> Result<PlayerStateEvent, UserMessage> {
         self.import_finished().await;
         let mut player = self.player.subscribe();
         let last = player
@@ -194,8 +198,8 @@ impl Services {
     /// with the reason it did not.
     pub async fn until_started(
         &self,
-        play: impl Future<Output = Result<PlayOutcome, String>>,
-    ) -> Result<PlayOutcome, String> {
+        play: impl Future<Output = Result<PlayOutcome, UserMessage>>,
+    ) -> Result<PlayOutcome, UserMessage> {
         Player::until_started(&self.player, play).await
     }
 }
@@ -216,8 +220,8 @@ mod tests {
     async fn begin(
         player: &watch::Sender<Player>,
         intent: u64,
-        outcome: Result<PlayOutcome, String>,
-    ) -> std::pin::Pin<Box<impl Future<Output = Result<PlayOutcome, String>> + '_>> {
+        outcome: Result<PlayOutcome, UserMessage>,
+    ) -> std::pin::Pin<Box<impl Future<Output = Result<PlayOutcome, UserMessage>> + '_>> {
         let play = async move {
             crate::playback::test_play_intent(intent);
             outcome
@@ -260,7 +264,7 @@ mod tests {
 
         // The queue before can go on to its next track, or fail to, while the
         // new one is prepared.
-        let play = std::future::pending::<Result<PlayOutcome, String>>();
+        let play = std::future::pending::<Result<PlayOutcome, UserMessage>>();
         let mut early = Box::pin(Player::until_started(&player, play));
         let soon = std::time::Duration::ZERO;
         assert!(tokio::time::timeout(soon, &mut early).await.is_err());
@@ -277,15 +281,15 @@ mod tests {
         Player::abandon(&player, 2, "stopped");
         assert!(waiting());
         Player::failed(&player, 3, "unavailable");
-        assert_eq!(request.await.unwrap_err(), "unavailable");
+        assert_eq!(request.await.unwrap_err().message, "unavailable");
 
         let request = begin(&player, 4, started()).await;
         Player::abandon(&player, 5, "stopped");
-        assert_eq!(request.await.unwrap_err(), "stopped");
+        assert_eq!(request.await.unwrap_err().message, "stopped");
 
         let request = begin(&player, 6, started()).await;
         Player::started(&player, 7);
-        assert_eq!(request.await.unwrap_err(), REPLACED);
+        assert_eq!(request.await.unwrap_err().message, REPLACED);
     }
 
     #[tokio::test(start_paused = true)]
@@ -294,7 +298,7 @@ mod tests {
         let started = || Ok(PlayOutcome::Started);
         let first = begin(&player, 1, started()).await;
         let second = begin(&player, 2, Err("no such track".into())).await;
-        assert_eq!(first.await.unwrap_err(), REPLACED);
+        assert_eq!(first.await.unwrap_err().message, REPLACED);
         drop(second);
 
         // What becomes of the first one must not end the second one.
@@ -305,6 +309,6 @@ mod tests {
         Player::started(&player, 4);
         assert!(second.await.is_ok());
         let late = begin(&player, 5, started()).await.await;
-        assert!(late.unwrap_err().contains("has not started"));
+        assert!(late.unwrap_err().message.contains("has not started"));
     }
 }

@@ -80,6 +80,7 @@ export type Action =
 
 export const defaultSettings: Settings = {
   theme: 'system',
+  language: null,
   zoom: 1,
   zebra: true,
   plCollapsed: false,

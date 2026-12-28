@@ -37,6 +37,7 @@ use crate::{
     artwork::LocalArtworkCache,
     lastfm::{self, connection},
     local_files::ImportSummary,
+    message::UserMessage,
     playback::{
         AudioSettings, Playback, PlaybackAuthorizationPrompt, PlaybackEffects, PlayerStateEvent,
     },
@@ -82,8 +83,8 @@ pub enum AppEvent {
     SettingsChanged(Option<Theme>),
     ConnectionChanged(ConnectionState),
     SyncStatusChanged,
-    /// An empty message means the sync finished.
-    SyncProgress(String),
+    /// Nothing means the sync finished.
+    SyncProgress(Option<UserMessage>),
     SyncProgressCount(SyncProgressCount),
     /// Scheduled or automatic sync failed. The cached library is unchanged.
     SyncFailed,
@@ -97,8 +98,8 @@ pub enum AppEvent {
     LocalImportStarted,
     LocalImportFailed,
     LocalImportComplete(ImportSummary),
-    Notice(String),
-    OperationError(String),
+    Notice(UserMessage),
+    OperationError(UserMessage),
     OperationRecovered,
 }
 
@@ -320,7 +321,8 @@ impl Services {
         (self.events)(event)
     }
 
-    pub fn notify_error(&self, error: String) {
+    pub fn notify_error(&self, error: impl Into<UserMessage>) {
+        let error = error.into();
         log::error!("{error}");
         let _ = self.emit(AppEvent::OperationError(error));
     }

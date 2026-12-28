@@ -3,7 +3,7 @@ import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
 import type { DecisionTrack, LibrarySources, MergePlayCount, Track, TrackInfo, TrackMergeEdit, TrackMergePreview, SearchTrack } from './types.ts'
 import { ModalDialog } from './viewShared.tsx'
-import { beginRequestGeneration, formatTime } from './ui.ts'
+import { beginRequestGeneration, formatTime, UNCATEGORIZED } from './ui.ts'
 import './trackDecisions.css'
 
 const date = (value: number | null) => value === null ? 'Unknown' : new Date(value * 1000).toLocaleDateString()
@@ -40,12 +40,12 @@ function contributors(preview: TrackMergePreview): DecisionTrack[] {
 }
 function choices(preview: TrackMergePreview) {
   const tracks = contributors(preview)
-  return { genres: [...new Set(tracks.map((track) => track.genre).filter((genre) => genre && genre !== 'Uncategorized'))], ratings: [...new Set(tracks.map((track) => track.rating).filter((rating) => rating !== null))] }
+  return { genres: [...new Set(tracks.map((track) => track.genre).filter((genre) => genre && genre !== UNCATEGORIZED))], ratings: [...new Set(tracks.map((track) => track.rating).filter((rating) => rating !== null))] }
 }
 function initialDraft(preview: TrackMergePreview): Draft {
   const target = preview.target ?? preview.tracks[0]
   const { genres, ratings } = choices(preview)
-  return { name: target.name, artist: target.artist, album: target.album, genre: genres.length > 1 ? '' : genres[0] ?? 'Uncategorized', rating: ratings.length > 1 ? '' : ratings[0]?.toString() ?? 'none' }
+  return { name: target.name, artist: target.artist, album: target.album, genre: genres.length > 1 ? '' : genres[0] ?? UNCATEGORIZED, rating: ratings.length > 1 ? '' : ratings[0]?.toString() ?? 'none' }
 }
 
 export function TrackMergeDialog({ ids, onClose, onChanged }: { ids: number[]; onClose: () => void; onChanged: (id?: number) => void }) {

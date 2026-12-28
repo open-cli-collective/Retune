@@ -1,6 +1,7 @@
 //! Saving settings and applying them to the running services.
 use super::{AppEvent, Services};
 use crate::{
+    message::UserMessage,
     playback::{AudioCacheUsage, AudioSettings, PlaybackBackend},
     settings::{reconcile_lastfm_scrobbling_profile, Settings, SettingsPatch, SettingsView},
     settings_session::SettingsCommit,
@@ -20,16 +21,22 @@ impl Services {
 
     /// Spotify audio on disk, and how much of it is of other qualities than
     /// `bitrate`. The default is the current streaming quality.
-    pub async fn audio_cache_usage(&self, bitrate: Option<u16>) -> Result<AudioCacheUsage, String> {
+    pub async fn audio_cache_usage(
+        &self,
+        bitrate: Option<u16>,
+    ) -> Result<AudioCacheUsage, UserMessage> {
         let bitrate = bitrate.unwrap_or_else(|| self.settings.shared().streaming_bitrate);
-        self.playback.audio_cache_usage(bitrate).await
+        self.playback
+            .audio_cache_usage(bitrate)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn clear_audio_cache(
         &self,
         bitrate: Option<u16>,
         only_other_qualities: bool,
-    ) -> Result<AudioCacheUsage, String> {
+    ) -> Result<AudioCacheUsage, UserMessage> {
         let current = || self.settings.shared().streaming_bitrate;
         self.playback
             .clear_audio_cache(
@@ -38,6 +45,7 @@ impl Services {
                 current,
             )
             .await
+            .map_err(Into::into)
     }
 
     pub(super) fn settings_changed(
@@ -51,7 +59,7 @@ impl Services {
     }
 
     /// Saves the patch, then applies it to the running services.
-    pub async fn update_settings(&self, patch: SettingsPatch) -> Result<(), String> {
+    pub async fn update_settings(&self, patch: SettingsPatch) -> Result<(), UserMessage> {
         patch.validate()?;
         let lastfm_username = if patch.lastfm_scrobbling == Some(true) {
             self.lastfm.state().await.username
