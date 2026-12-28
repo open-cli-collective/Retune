@@ -1,7 +1,7 @@
 import { commandError, hasCode, messageText, QUEUE_EXPIRED, queueExpired, type UserMessage } from '../src/messages.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import { test } from 'vitest'
 import { createAppGateway } from '../src/appGateway.ts'
 import { createLibraryData, projectTracks } from '../src/libraryData.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'

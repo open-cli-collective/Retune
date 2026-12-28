@@ -3,6 +3,7 @@ mod api_coverage;
 mod diagnostics;
 mod external_links;
 mod importer_program;
+mod language;
 mod lastfm;
 mod lastfm_import;
 mod library_commands;
@@ -14,7 +15,7 @@ mod settings_commands;
 mod spotify_commands;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc,
@@ -30,7 +31,7 @@ use retune_app::api::{
 };
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
-    Emitter, Manager,
+    Emitter, Manager, WebviewWindowBuilder,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
@@ -89,7 +90,9 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
     match event {
         AppEvent::LibraryChanged => emit_main(app, "library-changed", ()).map_err(text),
         AppEvent::PlaylistsChanged => emit_main(app, "playlists-changed", ()).map_err(text),
-        AppEvent::SettingsChanged(theme) => settings_commands::emit_settings_changed(app, theme),
+        AppEvent::SettingsChanged(_) => {
+            settings_commands::emit_settings_changed(app, &state.settings())
+        }
         AppEvent::ConnectionChanged(connection) => {
             if let Some(menu_checks) = &state.menu_checks {
                 menu_checks.sync_connection(&connection).map_err(text)?;
@@ -596,6 +599,19 @@ async fn load_startup_files(app_data_dir: PathBuf) -> Result<StartupFiles, Strin
     .map_err(|error| error.to_string())?
 }
 
+/// Its look is in `tauri.conf.json`, which says not to create it, so that it can
+/// be told the language first.
+fn open_main_window(app: &tauri::AppHandle, data_folder: &Path) -> tauri::Result<()> {
+    let windows = &app.config().app.windows;
+    let main = windows
+        .iter()
+        .find(|window| window.label == "main")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    let window = WebviewWindowBuilder::from_config(app, main)?;
+    language::tell(window, language::saved(data_folder).as_deref()).build()?;
+    Ok(())
+}
+
 fn finish_startup(
     app: &tauri::AppHandle,
     files: StartupFiles,
@@ -841,6 +857,8 @@ pub fn run() {
             true
         })
         .setup(move |app| {
+            let app_data_dir = data.ok_or("This system has no folder for app data.")?;
+            open_main_window(app.handle(), &app_data_dir)?;
             app.handle().plugin(
                 tauri_plugin_log::Builder::default()
                     .level(log::LevelFilter::Info)
@@ -853,7 +871,6 @@ pub fn run() {
                 "{}",
                 diagnostics::SESSION_START_MARKER
             );
-            let app_data_dir = data.ok_or("This system has no folder for app data.")?;
             let handle = app.handle().clone();
             let completion = startup_completion.clone();
             tauri::async_runtime::spawn(async move {

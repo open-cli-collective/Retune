@@ -93,6 +93,18 @@ break a Mac test together.
 Windows and Linux build only for releases. A failure specific to them stops the
 release after merging, before anything is tagged.
 
+### Texts and translations
+
+Write texts in English in the code, inside Lingui's macros: `t` and `<Trans>`, and
+`plural` or `<Plural>` for amounts. Write whole sentences with placeholders, and do
+not put them together from parts. Then run `npm run texts` in `apps/desktop`, which
+updates the catalogs in `src/locales`, and commit them. `npm run lint` fails when they
+are out of date. A text without a translation appears in English. To see what is not in a
+macro yet, choose `Pseudo (en-XA)` in the preferences of a development build.
+
+A new language needs its tag in `lingui.config.ts` and an entry in both lists of
+`src/language.ts`.
+
 ## Release automation
 
 `auto-release.yml` runs on every merge to `main` in three stages:

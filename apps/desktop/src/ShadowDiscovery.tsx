@@ -1,3 +1,4 @@
+import { Trans, useLingui } from '@lingui/react/macro'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { useEffect, useRef, useState } from 'react'
@@ -6,6 +7,7 @@ import type { PlaylistListView, ShadowCandidate } from './types'
 import { ModalDialog } from './viewShared'
 
 export function ShadowDiscovery({ playlists, onClose }: { playlists: PlaylistListView[]; onClose: () => void }) {
+  const { t } = useLingui()
   const [candidates, setCandidates] = useState<ShadowCandidate[]>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<string>()
@@ -31,17 +33,21 @@ export function ShadowDiscovery({ playlists, onClose }: { playlists: PlaylistLis
     finally { pending.current = false; setBusy(undefined) }
   }
   return <ModalDialog className="get-info shadow-discovery" labelledBy="shadow-discovery-title" onCancel={busy ? undefined : onClose} closeOnBackdrop>
-    <h2 id="shadow-discovery-title">Shadow playlists</h2>
-    <p>Keep a read-only copy of a saved Spotify playlist in Retune. Shadows refresh automatically and keep their last successful tracks if refresh fails.</p>
-    <p>Discover Weekly and Release Radar appear here when saved in your Spotify library.</p>
+    <h2 id="shadow-discovery-title"><Trans>Shadow playlists</Trans></h2>
+    <p><Trans>Keep a read-only copy of a saved Spotify playlist in Retune. Shadows refresh automatically and keep their last successful tracks if refresh fails.</Trans></p>
+    <p><Trans>Discover Weekly and Release Radar appear here when saved in your Spotify library.</Trans></p>
     {busy && <ShadowProgress progress={progress} />}
     {error && <p role="alert">{error}</p>}
-    {!candidates && !error && <p role="status">Discovering your saved playlists…</p>}
+    {!candidates && !error && <p role="status"><Trans>Discovering your saved playlists…</Trans></p>}
     <div className="shadow-candidates">{candidates?.map(candidate => {
-      const shadowed = playlists.some(p => p.id === candidate.id && p.shadow)
-      return <div className="shadow-candidate" key={candidate.id}><div><strong>{candidate.name}</strong><small>by {candidate.owner}</small></div><button type="button" disabled={!!busy || shadowed} aria-label={`Shadow ${candidate.name}`} onClick={() => void shadow(candidate)}>{busy === candidate.id ? 'Shadowing…' : shadowed ? 'Shadowed' : 'Shadow'}</button></div>
+      const { id, name, owner } = candidate
+      const shadowed = playlists.some(p => p.id === id && p.shadow)
+      return <div className="shadow-candidate" key={id}>
+        <div><strong>{name}</strong><small><Trans>by {owner}</Trans></small></div>
+        <button type="button" disabled={!!busy || shadowed} aria-label={t`Shadow ${name}`} onClick={() => void shadow(candidate)}>{busy === id ? t`Shadowing…` : shadowed ? t`Shadowed` : t`Shadow`}</button>
+      </div>
     })}</div>
-    {candidates?.length === 0 && <p>No saved playlists from other creators were found.</p>}
-    <div className="modal-actions"><button type="button" disabled={!!busy} onClick={() => setRetry(r => r + 1)}>Discover again</button><button type="button" disabled={!!busy} onClick={onClose}>Done</button></div>
+    {candidates?.length === 0 && <p><Trans>No saved playlists from other creators were found.</Trans></p>}
+    <div className="modal-actions"><button type="button" disabled={!!busy} onClick={() => setRetry(r => r + 1)}><Trans>Discover again</Trans></button><button type="button" disabled={!!busy} onClick={onClose}><Trans>Done</Trans></button></div>
   </ModalDialog>
 }

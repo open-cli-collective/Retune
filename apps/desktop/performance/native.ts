@@ -32,8 +32,8 @@ export async function invoke(command: string, args: Record<string, any> = {}) {
   calls.push({ command, args })
   if (command === 'subscribe_main_events') { channel = args.channel; return 1 }
   if (command === 'unsubscribe_main_events') { channel = undefined; return }
-  if (command === 'get_settings') return { ...defaultSettings, theme: new URLSearchParams(location.search).get('theme') ?? defaultSettings.theme }
-  if (command === 'get_appearance') return { theme: new URLSearchParams(location.search).get('theme') ?? 'light' }
+  if (command === 'get_settings') return { ...defaultSettings, language: new URLSearchParams(location.search).get('language'), theme: new URLSearchParams(location.search).get('theme') ?? defaultSettings.theme }
+  if (command === 'get_appearance') return { theme: new URLSearchParams(location.search).get('theme') ?? 'light', language: new URLSearchParams(location.search).get('language') }
   if (command === 'genre_values') return []
   if (command === 'connection_state') return initialState.connection
   if (command === 'spotify_sync_status') return initialState.spotifySyncStatus
@@ -53,11 +53,14 @@ export async function invoke(command: string, args: Record<string, any> = {}) {
   if (command === 'browse') {
     const query = String(args.query ?? '').toLowerCase()
     const selected = tracks.filter(track => [track.name, track.art, track.alb, track.cat].some(value => value.toLowerCase().includes(query)))
-    return { facets: { cats: ['Soundtrack'], arts: [...new Set(tracks.map(track => track.art))], albs: [...new Set(tracks.map(track => track.alb))] }, tracks: selected,
+    return { revision: 1, facets: { genres: ['Soundtrack'], artists: [...new Set(tracks.map(track => track.art))], albums: [...new Set(tracks.map(track => track.alb))] },
+      tracks: selected.map(track => [track.id, track.uri, track.name, track.art, track.alb, track.cat, track.discNo, track.trackNo, track.durationSecs, track.enabled,
+        track.playCount, track.lastPlayedAt, track.addedAt, track.releaseDate, track.kind, track.bitrateKbps, false, track.isLocal, track.rating]),
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: selected.length, totalSecs: selected.length * 3600, perSource: { music: tracks.length, podcasts: 0, audiobooks: 0 } } }
   }
   if (command === 'playlists_list') return [{ id: 'fixture', name: 'Performance playlist', owned: true, itemsAvailable: true, trackCount: playlistTracks.length }]
+  if (command === 'discover_shadow_playlists') return ['Discover Weekly', 'Late Night Jazz'].map((name, index) => ({ id: `saved-${index}`, name, owner: 'Spotify', account: 'fixture' }))
   if (command === 'playlist_tracks') return playlistTracks
   if (command === 'play_tracks') { queueMicrotask(() => emit({ type: 'playerState', payload: player(0) })); return 'started' }
   if (command === 'player_toggle') { emit({ type: 'playerState', payload: player(0, { isPlaying: false }) }); return }

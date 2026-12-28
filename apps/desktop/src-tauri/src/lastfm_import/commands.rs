@@ -52,12 +52,16 @@ pub(crate) async fn sync_lastfm_plays(
     app.state::<crate::AppState>().services.sync_plays().await
 }
 
-pub(crate) fn build_importer_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    WebviewWindowBuilder::new(app, "lastfm-importer", WebviewUrl::App("index.html".into()))
-        .title("Last.fm importer")
-        .inner_size(1320.0, 840.0)
-        .resizable(true)
-        .build()
+pub(crate) fn build_importer_window(
+    app: &tauri::AppHandle,
+    language: Option<&str>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let window =
+        WebviewWindowBuilder::new(app, "lastfm-importer", WebviewUrl::App("index.html".into()))
+            .title("Last.fm importer")
+            .inner_size(1320.0, 840.0)
+            .resizable(true);
+    crate::language::tell(window, language).build()
 }
 
 #[tauri::command]
@@ -69,7 +73,7 @@ pub(crate) async fn open_lastfm_importer(app: tauri::AppHandle) -> Result<(), Us
         window.set_focus().map_err(|error| error.to_string())?;
         return Ok(());
     }
-    let result = build_importer_window(&app);
+    let result = build_importer_window(&app, services.settings().language.as_deref());
     if result.is_err() && app.get_webview_window("lastfm-importer").is_none() {
         services.set_importer_open(false);
     }

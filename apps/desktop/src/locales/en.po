@@ -1,0 +1,169 @@
+msgid ""
+msgstr ""
+"POT-Creation-Date: 2026-12-28 12:10+0000\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: en\n"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# album} other {# albums}}"
+msgstr "{done} of {total, plural, one {# album} other {# albums}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# audiobook} other {# audiobooks}}"
+msgstr "{done} of {total, plural, one {# audiobook} other {# audiobooks}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# episode} other {# episodes}}"
+msgstr "{done} of {total, plural, one {# episode} other {# episodes}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# item} other {# items}}"
+msgstr "{done} of {total, plural, one {# item} other {# items}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# podcast} other {# podcasts}}"
+msgstr "{done} of {total, plural, one {# podcast} other {# podcasts}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# track} other {# tracks}}"
+msgstr "{done} of {total, plural, one {# track} other {# tracks}}"
+
+#: src/messages.ts
+msgid "{section, select, tracks {Syncing saved tracks…} albums {Syncing saved albums…} shows {Syncing saved shows…} episodes {Syncing saved episodes…} audiobooks {Syncing saved audiobooks…} other {Syncing your Spotify library…}}"
+msgstr "{section, select, tracks {Syncing saved tracks…} albums {Syncing saved albums…} shows {Syncing saved shows…} episodes {Syncing saved episodes…} audiobooks {Syncing saved audiobooks…} other {Syncing your Spotify library…}}"
+
+#: src/messages.ts
+msgid "{section, select, tracks {tracks pending} albums {albums pending} shows {podcasts pending} episodes {episodes pending} audiobooks {audiobooks pending} other {more pending}}"
+msgstr "{section, select, tracks {tracks pending} albums {albums pending} shows {podcasts pending} episodes {episodes pending} audiobooks {audiobooks pending} other {more pending}}"
+
+#: src/ShadowDiscovery.tsx
+msgid "by {owner}"
+msgstr "by {owner}"
+
+#: src/ShadowProgress.tsx
+msgid "Connecting to Spotify and reading playlist…"
+msgstr "Connecting to Spotify and reading playlist…"
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t change the language. Try again."
+msgstr "Couldn’t change the language. Try again."
+
+#: src/ShadowDiscovery.tsx
+msgid "Discover again"
+msgstr "Discover again"
+
+#: src/ShadowDiscovery.tsx
+msgid "Discover Weekly and Release Radar appear here when saved in your Spotify library."
+msgstr "Discover Weekly and Release Radar appear here when saved in your Spotify library."
+
+#: src/ShadowDiscovery.tsx
+msgid "Discovering your saved playlists…"
+msgstr "Discovering your saved playlists…"
+
+#: src/ShadowDiscovery.tsx
+msgid "Done"
+msgstr "Done"
+
+#: src/messages.ts
+msgid "Imported without genres (Spotify rate limit) — genres will fill in on a later sync."
+msgstr "Imported without genres (Spotify rate limit) — genres will fill in on a later sync."
+
+#: src/ShadowDiscovery.tsx
+msgid "Keep a read-only copy of a saved Spotify playlist in Retune. Shadows refresh automatically and keep their last successful tracks if refresh fails."
+msgstr "Keep a read-only copy of a saved Spotify playlist in Retune. Shadows refresh automatically and keep their last successful tracks if refresh fails."
+
+#: src/dialogViews.tsx
+msgid "Language"
+msgstr "Language"
+
+#: src/ShadowProgress.tsx
+msgid "Large playlists may take a little longer."
+msgstr "Large playlists may take a little longer."
+
+#. placeholder {0}: progress.total
+#: src/ShadowProgress.tsx
+msgid "Loaded details for {completed} of {0, plural, one {# song} other {# songs}}"
+msgstr "Loaded details for {completed} of {0, plural, one {# song} other {# songs}}"
+
+#: src/ShadowDiscovery.tsx
+msgid "No saved playlists from other creators were found."
+msgstr "No saved playlists from other creators were found."
+
+#: src/messages.ts
+msgid "Partial import — {detail} — will finish automatically after {time}."
+msgstr "Partial import — {detail} — will finish automatically after {time}."
+
+#: src/messages.ts
+msgid "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
+msgstr "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
+
+#: src/messages.ts
+msgid "Partial import — will finish automatically after {time}."
+msgstr "Partial import — will finish automatically after {time}."
+
+#: src/messages.ts
+msgid "Partial import ({detail}) — run File → Sync later to finish."
+msgstr "Partial import ({detail}) — run File → Sync later to finish."
+
+#: src/messages.ts
+msgid "Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
+msgstr "Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
+
+#: src/messages.ts
+msgid "Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}."
+msgstr "Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}."
+
+#: src/messages.ts
+msgid "Partial import (Spotify Development Mode quota) — will finish automatically after {time}."
+msgstr "Partial import (Spotify Development Mode quota) — will finish automatically after {time}."
+
+#: src/messages.ts
+msgid "Partial import (Spotify rate limit) — run File → Sync later to finish."
+msgstr "Partial import (Spotify rate limit) — run File → Sync later to finish."
+
+#: src/messages.ts
+msgid "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again."
+msgstr "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again."
+
+#: src/dialogViews.tsx
+msgid "Same as the system"
+msgstr "Same as the system"
+
+#: src/messages.ts
+msgid "Saving library…"
+msgstr "Saving library…"
+
+#: src/ShadowProgress.tsx
+msgid "Saving shadow…"
+msgstr "Saving shadow…"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadow"
+msgstr "Shadow"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadow {name}"
+msgstr "Shadow {name}"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadow playlists"
+msgstr "Shadow playlists"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadowed"
+msgstr "Shadowed"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadowing…"
+msgstr "Shadowing…"
+
+#: src/messages.ts
+msgid "There is nothing to review."
+msgstr "There is nothing to review."
+
+#: src/messages.ts
+msgid "This revision of the review list has expired."
+msgstr "This revision of the review list has expired."

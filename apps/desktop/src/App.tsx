@@ -1,3 +1,4 @@
+import { useLingui } from '@lingui/react'
 import { projectTracks, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, infoSelection, positionOf } from './trackSelection.ts'
 import { ShadowProgress } from './ShadowProgress'
@@ -24,6 +25,7 @@ import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { useTrackWindow } from './useTrackWindow.ts'
 import { spotifyEvents, spotifyGateway, type PlaylistQueue } from './spotifyGateway.ts'
 import { dispatchMainEvent, subscribeMainEvents, type MainEvent, type SpotifyPlayRequest } from './ipc.ts'
+import { showLanguage } from './language.ts'
 import { messageText, type UserMessage } from './messages.ts'
 import { appGateway } from './appGateway.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
@@ -206,6 +208,8 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
 }
 
 function App() {
+  // Redraws the texts that messageText makes when the language changes.
+  useLingui()
   const [state, dispatch] = useReducer(reducer, initialState, initial => ({ ...initial, trackSelection: createTrackSelection() }))
   const { trackSelection } = state
   const reportInfrastructureError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
@@ -258,7 +262,7 @@ function App() {
     spotifySyncError: reportSpotifySyncError,
     operationRecovered: () => dispatch({ type: 'clear-error' }),
     localImportComplete: (summary) => dispatch({ type: 'importComplete', summary }),
-    startupNotice: (notice) => dispatch({ type: 'notice', notice: messageText(notice) }),
+    startupNotice: (notice) => dispatch({ type: 'notice', notice }),
   }))
   const persistSettings = useCallback((patch: SettingsPatch) => {
     appGateway.updateSettings(patch).catch(() => dispatch({ type: 'error', error: 'Couldn’t save settings. Try again.' }))
@@ -449,7 +453,10 @@ function App() {
   }, [playlists, state.selectedPlaylist])
 
   useTauriInvalidationSnapshot('settings-changed', appGateway.settings,
-    (settings) => dispatch({ type: 'hydrateSettings', settings }), reportInfrastructureError)
+    (settings) => {
+      dispatch({ type: 'hydrateSettings', settings })
+      showLanguage(settings.language).catch(reportInfrastructureError)
+    }, reportInfrastructureError)
   useTauriInvalidationSnapshot(spotifyEvents.connectionChanged, spotifyGateway.connectionState,
     (connection) => dispatch({ type: 'connection', connection }), reportInfrastructureError)
   useTauriInvalidationSnapshot(spotifyEvents.syncStatusChanged, spotifyGateway.syncStatus,
@@ -470,7 +477,7 @@ function App() {
 
   useTauriEvent('get-info', () => openInfo(), reportInfrastructureError)
   useTauriEvent(libraryEvents.changed, () => refreshRows.current(), reportInfrastructureError)
-  useTauriEvent<UserMessage | null>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase ? messageText(phase) : undefined }), reportInfrastructureError)
+  useTauriEvent<UserMessage | null>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase ?? undefined }), reportInfrastructureError)
   useTauriEvent<{ tracks: number; fraction: number }>(spotifyEvents.syncProgressCount, (progress) => dispatch({ type: 'syncProgress', progress }), reportInfrastructureError)
   useTauriEvent(spotifyEvents.playlistsChanged, () => dispatch({ type: 'playlistsRefresh' }), reportInfrastructureError)
   useTauriEvent(libraryEvents.localImportStarted, () => dispatch({ type: 'importStarted' }), reportInfrastructureError)
@@ -919,7 +926,7 @@ function App() {
                   onRate={(stars) => rate(`album:${state.source}:${view.albumRatingArtist}:${selectedAlbum}`, () => libraryGateway.setAlbumRating(state.source, view.albumRatingArtist!, selectedAlbum, stars))}
                 />
               )}
-              {state.notice && <div className="startup-notice"><span>{state.notice}</span><button aria-label="Dismiss notice" onClick={() => dispatch({ type: 'notice' })}>×</button></div>}
+              {state.notice && <div className="startup-notice"><span>{messageText(state.notice)}</span><button aria-label="Dismiss notice" onClick={() => dispatch({ type: 'notice' })}>×</button></div>}
               <LibraryTrackList
                 projection={projection}
                 label={labels[state.source]}
@@ -953,7 +960,7 @@ function App() {
             </>
           )}
           {state.error && <ErrorNotice className="error-banner" onDismiss={() => dispatch({ type: 'clear-error' })}><span>{state.error}</span></ErrorNotice>}
-          <StatusBar view={view} counts={selectedPlaylist ? playlistTotals?.playlistId === selectedPlaylist.id ? playlistTotals.counts : null : undefined} unit={selectedPlaylist ? 'track' : labels[state.source].item} browsePending={!selectedPlaylist && state.browsePending} syncPhase={state.syncPhase} syncProgress={state.syncProgress} importStatus={state.importStatus} spotifySyncStatus={state.spotifySyncStatus} lastfmImport={state.lastfmImport} onSpotifySync={syncSpotify} onLastfmImport={openLastfmImporter} empty={!selectedPlaylist && libraryEmpty} />
+          <StatusBar view={view} counts={selectedPlaylist ? playlistTotals?.playlistId === selectedPlaylist.id ? playlistTotals.counts : null : undefined} unit={selectedPlaylist ? 'track' : labels[state.source].item} browsePending={!selectedPlaylist && state.browsePending} syncPhase={state.syncPhase && messageText(state.syncPhase)} syncProgress={state.syncProgress} importStatus={state.importStatus} spotifySyncStatus={state.spotifySyncStatus} lastfmImport={state.lastfmImport} onSpotifySync={syncSpotify} onLastfmImport={openLastfmImporter} empty={!selectedPlaylist && libraryEmpty} />
         </section>
       </div>
       {state.info?.kind === 'single' && <GetInfo key={state.info.track.id} track={state.info.track} onCancel={closeInfo} onSaved={closeInfo} onError={(error) => dispatch({ type: 'error', error })} />}
