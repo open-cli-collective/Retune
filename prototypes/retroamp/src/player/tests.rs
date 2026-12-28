@@ -79,7 +79,21 @@ impl Rig {
     }
 
     pub fn open_in(data: tempfile::TempDir) -> Self {
-        let (services, messages) = crate::open(data.path()).unwrap();
+        // After a restart, work in the background can hold the last services,
+        // and with them the folder, a little longer. A program that quits
+        // cannot leave any behind.
+        let start = Instant::now();
+        let (services, messages) = loop {
+            match crate::open(data.path()) {
+                Err(error)
+                    if error.to_string().starts_with("Another Retune")
+                        && start.elapsed() < Duration::from_secs(8) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                opened => break opened.unwrap(),
+            }
+        };
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
             Arc::new(()),

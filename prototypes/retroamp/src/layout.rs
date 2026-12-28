@@ -135,21 +135,21 @@ mod tests {
         assert_eq!(Layout::read(folder.path()), sizes(4, 800., 524.));
     }
 
-    #[cfg(unix)]
+    /// So a save that breaks off leaves the last sizes.
     #[test]
-    fn a_save_that_fails_leaves_the_last_sizes() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_save_replaces_the_file_instead_of_writing_into_it() {
         let folder = tempfile::tempdir().unwrap();
-        let allow = |mode| fs::set_permissions(folder.path(), fs::Permissions::from_mode(mode));
-        let large = sizes(60, 1902., 1604.);
-        large.save(folder.path()).unwrap();
-        // The new file cannot take the place of the old one.
-        allow(0o500).unwrap();
-        let saved = sizes(20, 900., 542.).save(folder.path());
-        allow(0o700).unwrap();
-        assert!(saved.is_err());
-        assert_eq!(Layout::read(folder.path()), large);
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        let file = folder.path().join(FILE);
+        sizes(60, 1902., 1604.).save(folder.path()).unwrap();
+        let before = fs::read(&file).unwrap();
+        // Shares its content with the file until that is replaced.
+        let last = folder.path().join("last");
+        fs::hard_link(&file, &last).unwrap();
+        let small = sizes(20, 900., 542.);
+        small.save(folder.path()).unwrap();
+        assert_eq!(Layout::read(folder.path()), small);
+        assert_eq!(fs::read(last).unwrap(), before);
+        assert!(small.save(&file).is_err(), "that is no folder");
     }
 
     #[test]
