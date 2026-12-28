@@ -25,6 +25,7 @@ pub enum Language {
     German,
     French,
     Spanish,
+    Italian,
     /// Made from English, with accents and more letters. It shows what has no
     /// translation, and what is cut off. Not in releases.
     Pseudo,
@@ -38,6 +39,7 @@ impl Language {
             Language::English,
             Language::Spanish,
             Language::French,
+            Language::Italian,
             Language::Pseudo,
         ];
         match cfg!(debug_assertions) {
@@ -56,6 +58,7 @@ impl Language {
             Self::German => ("de", "DEUTSCH", &[]),
             Self::French => ("fr", "FRANÇAIS", &[]),
             Self::Spanish => ("es", "ESPAÑOL", &[]),
+            Self::Italian => ("it", "ITALIANO", &[]),
             Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)", &[]),
         }
     }
