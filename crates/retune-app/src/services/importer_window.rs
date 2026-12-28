@@ -27,6 +27,9 @@ use tokio::sync::watch;
 /// The argument that asks a program for only the window of the importer.
 /// `docs/FRONTENDS.md` says what that program has to do.
 pub const IMPORTER_WINDOW: &str = "--lastfm-importer";
+/// Has the `language` setting for that program, which cannot read it before its
+/// window opens. It is not set for the language of the system.
+const LANGUAGE: &str = "RETUNE_LANGUAGE";
 const OPENING: Duration = Duration::from_secs(30);
 
 /// How long the program may take to quit by itself.
@@ -136,11 +139,16 @@ impl ImporterWindow {
 type Started = (Child, ChildStdin, BufReader<ChildStdout>);
 
 /// Returns once the window is there.
-fn start(program: PathBuf, shut: &AtomicBool) -> std::io::Result<Started> {
+fn start(program: PathBuf, language: Option<&str>, shut: &AtomicBool) -> std::io::Result<Started> {
     if shut.load(Ordering::Acquire) {
         return Err(std::io::Error::other("the player is quitting"));
     }
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    match language {
+        Some(language) => command.env(LANGUAGE, language),
+        None => command.env_remove(LANGUAGE),
+    };
+    let mut child = command
         .arg(IMPORTER_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -187,11 +195,13 @@ impl Services {
             Found::Leaving(mut gone) => while gone.changed().await.is_ok() {},
         }
         let name = program.to_owned();
+        let settings = self.settings.shared();
         let shut = Arc::clone(&self.importer_window.shut);
         let started = tasks::spawn_blocking(move || {
             let path = installed_frontend(&name)
                 .ok_or_else(|| format!("{name} is not installed next to this program."))?;
-            start(path, &shut).map_err(|error| format!("Could not open the importer: {error}"))
+            start(path, settings.language.as_deref(), &shut)
+                .map_err(|error| format!("Could not open the importer: {error}"))
         });
         let (child, input, lines) = started.await.map_err(|error| error.to_string())??;
         let output = Output::new(input);
@@ -327,6 +337,25 @@ mod tests {
         services.shutdown().await;
         assert!(is_gone(id));
         assert!(services.importer_window.open().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_window_opens_in_the_saved_language() {
+        let data = tempfile::tempdir().unwrap();
+        let services = services(data.path());
+        for (language, expected) in [(Some("pt-BR"), "pt-BR"), (None, "none")] {
+            let save = |settings: &mut crate::settings::Settings| {
+                settings.language = language.map(Into::into);
+                Ok(())
+            };
+            services.settings.mutate(save, |_, _| Ok(())).await.unwrap();
+            let window = program(&format!(
+                "[ \"${{{LANGUAGE}-none}}\" = {expected} ] || exit 1\n\
+                 echo '{{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}}'"
+            ));
+            services.open_importer(name(&window)).await.unwrap();
+            until("closed", || services.importer_window.open().is_none()).await;
+        }
     }
 
     #[tokio::test]

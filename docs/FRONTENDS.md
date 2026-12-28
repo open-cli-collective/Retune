@@ -224,6 +224,8 @@ CLI print a failure as `{"error":"<message>","code":"…","args":{…}}`.
 The `language` setting is what the user chose for the interface, or `null` for the
 language of the system. All frontends share it, but each reads it for itself: Retune
 keeps the text without looking at it. `settingsChanged` tells when it has changed.
+`api::saved_language` reads it before the services are open, and the window of the
+importer gets it as `RETUNE_LANGUAGE`, which is not set for `null`.
 
 Some text is data and must not be translated before it is sent back, such as
 `Uncategorized`, the genre of tracks without one (`api::UNCATEGORIZED`). Translate it
