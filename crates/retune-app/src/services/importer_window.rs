@@ -231,7 +231,6 @@ impl Services {
 mod tests {
     use super::*;
     use crate::lastfm::{connection, importer};
-    use std::os::unix::fs::PermissionsExt;
 
     fn services(data: &std::path::Path) -> Arc<Services> {
         Arc::new(Services::for_test(
@@ -247,9 +246,14 @@ mod tests {
     fn program(script: &str) -> tempfile::TempPath {
         let own = std::env::current_exe().unwrap().canonicalize().unwrap();
         let file = tempfile::NamedTempFile::new_in(own.parent().unwrap()).unwrap();
-        std::fs::write(file.path(), format!("#!/bin/sh\n{script}")).unwrap();
         let path = file.into_temp_path();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Linux does not start a file that is open for writing. If this process
+        // wrote it, a program that another test starts could still have it open.
+        let write =
+            r#"printf '#!/bin/sh\n%s' "$1" > "$0.new" && chmod 700 "$0.new" && mv "$0.new" "$0""#;
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", write]).arg(&path).arg(script);
+        assert!(shell.status().unwrap().success());
         path
     }
 
@@ -379,8 +383,9 @@ mod tests {
                 assert!(is_gone(id().unwrap()));
             }
         );
-        assert!(first.is_err());
-        assert!(second.unwrap_err().contains("quitting"));
+        let (first, second) = (first.unwrap_err(), second.unwrap_err());
+        assert!(first.contains("did not open"), "{first}");
+        assert!(second.contains("quitting"), "{second}");
         assert!(services.importer_window.open().is_none());
     }
 
