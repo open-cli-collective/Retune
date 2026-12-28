@@ -244,8 +244,11 @@ fn read_file(path: &Path, limit: u64) -> (KnownFiles, Option<u64>) {
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .and_then(|h| h.strip_prefix('#')?.strip_suffix('\n'))
                 .and_then(|hex| u64::from_str_radix(hex, 16).ok());
-            // Damaged lines are skipped.
-            for (file, qualities) in String::from_utf8_lossy(&bytes).lines().filter_map(parse) {
+            // Bound the initial reservation in case the file contains junk.
+            known.0.reserve((bytes.len() / ROW_BYTES).min(65_536));
+            // Parse each row independently. A damaged byte must not require
+            // a second, lossy UTF-8 copy of the entire file.
+            for (file, qualities) in bytes.split_inclusive(|&b| b == b'\n').filter_map(parse) {
                 known.add(file, qualities);
             }
         }
@@ -270,12 +273,23 @@ fn save(dir: &Path, name: &str, generation: u64, known: &KnownFiles) -> io::Resu
     atomic_write(&dir.join(name), &lines, None)
 }
 
-fn parse(line: &str) -> Option<(FileId, Qualities)> {
-    let (id, qualities) = line.split_once(' ')?;
-    let qualities = qualities.parse().ok()?;
-    (1..=ALL)
-        .contains(&qualities)
-        .then_some((parse_id(id.as_bytes())?, qualities))
+fn parse(line: &[u8]) -> Option<(FileId, Qualities)> {
+    let (id, rest) = line.split_at_checked(40)?;
+    let mask = rest.strip_prefix(b" ")?;
+    // Match str::lines, including a final row without a terminator.
+    let mask = match mask.strip_suffix(b"\n") {
+        Some(row) => row.strip_suffix(b"\r").unwrap_or(row),
+        None => mask,
+    };
+    let qualities = match mask {
+        [digit @ b'1'..=b'9'] => digit - b'0',
+        // Legacy rows can have leading zeroes.
+        _ => std::str::from_utf8(mask).ok()?.parse().ok()?,
+    };
+    if !(1..=ALL).contains(&qualities) {
+        return None;
+    }
+    Some((parse_id(id)?, qualities))
 }
 
 /// The quality file and cache paths both use 40 ASCII hex digits.
@@ -357,6 +371,21 @@ pub(super) mod tests {
             assert_eq!(parse_id(&damaged), None);
             damaged[index] = b'0';
         }
+    }
+
+    #[test]
+    fn damaged_bytes_do_not_hide_adjacent_legacy_quality_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = format!("{} 01\r\n", "0a".repeat(20)).into_bytes();
+        assert!(parse(format!("{} 1\r", "00".repeat(20)).as_bytes()).is_none());
+        data.extend_from_slice(b"\xff\n");
+        data.extend_from_slice(format!("{} 2", "FF".repeat(20)).as_bytes());
+        fs::write(dir.path().join(FILE), data).unwrap();
+        let state = read(dir.path());
+        assert_eq!(state.generation, None);
+        assert_eq!(state.known.0.len(), 2);
+        assert_eq!(state.known.0[&FileId([10; 20])], 1);
+        assert_eq!(state.known.0[&FileId([255; 20])], 2);
     }
 
     #[test]
