@@ -479,6 +479,17 @@ Two release runs per arm in reverse orders on Apple Silicon. The harness compile
 
 Including startup, each streaming trial made 79 → 3 range requests. From load dispatch to 20,000 interleaved samples consumed at 48 kHz, the median was 7,463.5 → 300.5 ms. Main exceeded the initial five-second startup limit twice. Both arms then used a 30-second limit. The timing includes about 208 ms of playback and 20 ms polling granularity. The server magnifies the cost of the old midpoint probes. Live Spotify, physical speaker latency and the UI are outside the measurement.
 
+Each pair below identifies the Retune and librespot sources in that order. The harness combined them independently of the manifest pin. For experiments built from working copies, the hashes identify the commits containing the measured code.
+
+| Experiment | Earlier | Later |
+| --- | --- | --- |
+| 50 ms polling vs device signaling and steady gain | `aadc7cce` / `40b6054` | `f7d81d3d` / `d87b4c3` |
+| Render loop | `e7eef3e9` / `d87b4c3` | `f7d81d3d` / `d87b4c3` |
+| First callback allocation | `aadc7cce` / `40b6054` | `5811be8d` / `d87b4c3` |
+| Pause, resume and seek | `f7d81d3d` / `d87b4c3` | `879ae5f3` / `a27848d` |
+| Gapless handoff | `aadc7cce` / `40b6054` (polling), `879ae5f3` / `a27848d` (uniform reserve) | `d99a4298` / `c54c0b6` |
+| Slow opening batches | `879ae5f3` / `a27848d` | `d99a4298` / `def6853` |
+
 These separate experiments stay outside the fixed interaction totals.
 
 - Against the 50 ms polling version, median cached interrupt wakeups fell from 5,334.5 to 5 in five minutes. Four-minute HTTP context switches rose from 15,824 to 16,883.5 despite fewer interrupt wakeups. CPU results varied by run.
