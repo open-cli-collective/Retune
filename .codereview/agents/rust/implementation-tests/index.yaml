@@ -8,6 +8,7 @@ file_globs:
   - "Cargo.lock"
   - "**/Cargo.toml"
   - "**/build.rs"
+  - "prototypes/retroamp/i18n/**"
   - "rust-toolchain"
   - "rust-toolchain.toml"
 applies_when:

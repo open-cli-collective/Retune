@@ -386,3 +386,52 @@ progress-pending = { $section ->
     [audiobooks] Hörbücher
    *[tracks] Titel
 } ausstehend
+
+## What Retune itself reports, about Spotify and playing
+
+client-id-missing = Die Client ID für Spotify fehlt
+connection-changed = Spotify-Konto geändert. Erneut versuchen
+sign-in-running = Wartet schon auf Spotify im Browser
+sign-in-port-taken = Ein anderes Programm nutzt Port { $port }
+sign-in-timed-out = Keine Antwort im Browser
+sign-in-denied = Zugriff auf Spotify abgelehnt
+sign-in-failed = Verbindung mit Spotify fehlgeschlagen
+sign-in-expired = Von Spotify abgemeldet. Erneut verbinden
+account-mismatch = Anderes Spotify-Konto. Erneut versuchen
+permissions-missing = Berechtigungen fehlen: Spotify neu verbinden
+browser-not-opened = Der Browser hat sich nicht geöffnet
+sign-in-inaccessible = Anmeldedaten für Spotify nicht zugänglich
+spotify-unreachable = Spotify ist nicht erreichbar
+spotify-unavailable = Störung bei Spotify. Später erneut versuchen
+spotify-limited = Spotify bittet zu warten
+spotify-limited-until = Spotify bittet, bis { $time } zu warten
+quota-used-up = Spotify-Kontingent ist aufgebraucht
+quota-used-up-until = Spotify-Kontingent bis { $time } aufgebraucht
+spotify-refused = Spotify hat abgelehnt (HTTP { $status })
+change-uncertain = In Spotify prüfen, ob es geklappt hat
+playback-rejected = Zum Abspielen ist Spotify Premium nötig
+playback-reauthorized = Wiedergabe wieder erlaubt. Erneut versuchen
+built-in-unavailable = Retroamp kann Spotify gerade nicht abspielen
+built-in-restarting = Player wird neu gestartet …
+built-in-stopped = Der Player wurde unerwartet beendet
+file-playback-unavailable = Dateien lassen sich gerade nicht abspielen
+no-spotify-device = Zuerst die Spotify-App öffnen
+no-audio-device = Angehalten: kein Audiogerät funktioniert
+audiobooks-unsupported = Hörbücher lassen sich noch nicht abspielen
+track-unavailable = Nicht verfügbar: { $name }
+nothing-playing = Es läuft nichts
+no-track-chosen = Titel zum Abspielen auswählen
+nothing-to-play = Es gibt nichts abzuspielen
+no-enabled-track = Alle diese Titel werden übersprungen
+file-not-in-library = Diese Datei ist nicht in der Mediathek
+queue-changed = „{ now-playing }“ geändert. Erneut versuchen
+playlist-changed = Playlist geändert. Erneut versuchen
+library-changed = Mediathek geändert. Erneut versuchen
+playlist-not-found = Diese Playlist gibt es nicht mehr
+playback-replaced = Inzwischen läuft etwas anderes
+playback-stopped = Die Wiedergabe wurde gestoppt
+spotify-was-disconnected = Verbindung zu Spotify wurde getrennt
+playback-not-started = Die Wiedergabe startete nicht
+volume-not-applied = Lautstärke gespeichert, nicht übernommen: { $cause }
+repeat-not-applied = Schleife gespeichert, nicht übernommen: { $cause }
+playback-not-resumed = Weiterspielen nicht möglich: { $cause }

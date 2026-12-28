@@ -24,15 +24,88 @@ pub fn words(message: UserMessage) -> SharedString {
             resume_at,
         } => partial(&progress, quota_exhausted, resume_at),
         MessageCode::SyncedWithoutGenres => t!("synced-without-genres"),
+        MessageCode::SpotifyClientIdMissing => t!("client-id-missing"),
+        MessageCode::SpotifyNotConnected => t!("says-connect-spotify-first"),
+        MessageCode::SpotifyConnectionChanged => t!("connection-changed"),
+        MessageCode::SpotifySignInRunning => t!("sign-in-running"),
+        // Not a number to read, so without a sign for the thousands.
+        MessageCode::SpotifySignInPortTaken { port } => {
+            t!("sign-in-port-taken", port = port.to_string())
+        }
+        MessageCode::SpotifySignInTimedOut => t!("sign-in-timed-out"),
+        MessageCode::SpotifySignInDenied => t!("sign-in-denied"),
+        MessageCode::SpotifySignInFailed => t!("sign-in-failed"),
+        MessageCode::SpotifySignInExpired => t!("sign-in-expired"),
+        MessageCode::SpotifyAccountMismatch => t!("account-mismatch"),
+        MessageCode::SpotifyPermissionsMissing => t!("permissions-missing"),
+        MessageCode::BrowserNotOpened => t!("browser-not-opened"),
+        MessageCode::SpotifyTokensInaccessible => t!("sign-in-inaccessible"),
+        MessageCode::SpotifyUnreachable => t!("spotify-unreachable"),
+        MessageCode::SpotifyUnavailable => t!("spotify-unavailable"),
+        MessageCode::SpotifyLimited {
+            quota_exhausted,
+            resume_at,
+        } => limited(quota_exhausted, resume_at),
+        MessageCode::SpotifyRefused { status } => {
+            t!("spotify-refused", status = status.to_string())
+        }
+        MessageCode::SpotifyChangeUncertain => t!("change-uncertain"),
+        MessageCode::PlaybackNotAuthorized => t!("says-allow-playing"),
+        MessageCode::PlaybackRejected => t!("playback-rejected"),
+        MessageCode::PlaybackReauthorized => t!("playback-reauthorized"),
+        MessageCode::BuiltInPlaybackUnavailable => t!("built-in-unavailable"),
+        MessageCode::BuiltInPlaybackRestarting => t!("built-in-restarting"),
+        MessageCode::BuiltInPlaybackStopped => t!("built-in-stopped"),
+        MessageCode::FilePlaybackUnavailable => t!("file-playback-unavailable"),
+        MessageCode::NoSpotifyDevice => t!("no-spotify-device"),
+        MessageCode::NoAudioDevice => t!("no-audio-device"),
+        MessageCode::AudiobooksUnsupported => t!("audiobooks-unsupported"),
+        MessageCode::TrackUnavailable { name } => t!("track-unavailable", name = name),
+        MessageCode::NothingPlaying => t!("nothing-playing"),
+        MessageCode::NoTrackChosen => t!("no-track-chosen"),
+        MessageCode::NothingToPlay => t!("nothing-to-play"),
+        MessageCode::NoEnabledTrack => t!("no-enabled-track"),
+        MessageCode::FileNotInLibrary => t!("file-not-in-library"),
+        MessageCode::QueueChanged => t!("queue-changed"),
+        MessageCode::PlaylistChanged => t!("playlist-changed"),
+        MessageCode::LibraryChanged => t!("library-changed"),
+        MessageCode::PlaylistNotFound => t!("playlist-not-found"),
+        MessageCode::PlaybackReplaced => t!("playback-replaced"),
+        MessageCode::PlaybackStopped => t!("playback-stopped"),
+        MessageCode::SpotifyDisconnected => t!("spotify-was-disconnected"),
+        MessageCode::PlaybackNotStarted => t!("playback-not-started"),
+        MessageCode::VolumeNotApplied { cause } => {
+            t!("volume-not-applied", cause = words(*cause).to_string())
+        }
+        MessageCode::RepeatNotApplied { cause } => {
+            t!("repeat-not-applied", cause = words(*cause).to_string())
+        }
+        MessageCode::PlaybackNotResumed { cause } => {
+            t!("playback-not-resumed", cause = words(*cause).to_string())
+        }
         _ => message.message,
     }
     .into()
 }
 
+/// When Retune goes on, in words.
+fn resuming(at: Option<u64>) -> Option<String> {
+    let at = DateTime::from_timestamp(at? as i64, 0)?;
+    Some(time(at.into(), Local::now()))
+}
+
+fn limited(quota_exhausted: bool, resume_at: Option<u64>) -> String {
+    match (quota_exhausted, resuming(resume_at)) {
+        (false, None) => t!("spotify-limited"),
+        (false, Some(time)) => t!("spotify-limited-until", time = time),
+        (true, None) => t!("quota-used-up"),
+        (true, Some(time)) => t!("quota-used-up-until", time = time),
+    }
+}
+
 fn partial(progress: &[SectionProgress], quota_exhausted: bool, resume_at: Option<u64>) -> String {
-    let resume_at = resume_at.and_then(|at| DateTime::from_timestamp(at as i64, 0));
-    let next = match resume_at {
-        Some(at) => t!("partial-goes-on", time = time(at.into(), Local::now())),
+    let next = match resuming(resume_at) {
+        Some(time) => t!("partial-goes-on", time = time),
         None if quota_exhausted => t!("partial-quota"),
         None => t!("partial-later"),
     };
@@ -102,6 +175,20 @@ mod tests {
             "Partial import (2 of 5 albums, podcasts pending). \
              Choose File > Sync from Spotify later to finish."
         );
+    }
+
+    #[test]
+    fn a_cause_is_worded_as_well() {
+        language::choose(Some("de"));
+        let cause = Box::new(MessageCode::NoSpotifyDevice.into());
+        let message = words(MessageCode::VolumeNotApplied { cause }.into());
+        assert_eq!(
+            message,
+            t!("volume-not-applied", cause = t!("no-spotify-device"))
+        );
+        assert!(message.contains(&t!("no-spotify-device")));
+        let taken = MessageCode::SpotifySignInPortTaken { port: 8898 };
+        assert!(words(taken.into()).contains("8898"));
     }
 
     #[test]

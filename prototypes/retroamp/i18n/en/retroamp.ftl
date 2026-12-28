@@ -665,3 +665,65 @@ progress-pending = { $section ->
     [audiobooks] audiobooks
    *[tracks] tracks
 } pending
+
+## What Retune itself reports, about Spotify and playing. The display of the player scrolls, but the library window cuts off what is longer than about 45 letters, so shorter is better
+
+client-id-missing = The Spotify Client ID is missing
+connection-changed = The Spotify account changed. Try again
+sign-in-running = Already waiting for Spotify in your browser
+# { $port } is a number that programs talk through.
+sign-in-port-taken = Another program uses port { $port }
+sign-in-timed-out = Nobody answered in the browser
+# The user or Spotify said no in the browser.
+sign-in-denied = Spotify was not allowed
+sign-in-failed = Connecting to Spotify failed
+sign-in-expired = Spotify signed out. Connect again
+# Playing was allowed for another account than the connected one.
+account-mismatch = That was another Spotify account. Try again
+permissions-missing = Connect Spotify again for new permissions
+browser-not-opened = The browser did not open
+# The sign-in is kept in the safe place of the system for passwords.
+sign-in-inaccessible = The Spotify sign-in cannot be read or saved
+spotify-unreachable = Spotify cannot be reached
+spotify-unavailable = Spotify has a problem. Try again later
+# Spotify allows only so many questions in a time.
+spotify-limited = Spotify asks to wait
+spotify-limited-until = Spotify asks to wait until { $time }
+quota-used-up = Spotify's quota is used up
+quota-used-up-until = Spotify's quota is used up until { $time }
+# { $status } is a number such as 403.
+spotify-refused = Spotify refused (HTTP { $status })
+# A change, such as saving an album, may have reached Spotify or not.
+change-uncertain = Check in Spotify whether that worked
+playback-rejected = Playing needs Spotify Premium
+playback-reauthorized = Spotify may play again. Try again
+# Retroamp cannot play music from Spotify by itself.
+built-in-unavailable = Retroamp cannot play Spotify now
+built-in-restarting = Starting the player again...
+built-in-stopped = The player stopped unexpectedly
+file-playback-unavailable = Files cannot be played now
+# When Spotify's own app is to play.
+no-spotify-device = Open the Spotify app first
+no-audio-device = Paused: no audio device works
+audiobooks-unsupported = Audiobooks cannot be played yet
+# { $name } is a track. The next one plays.
+track-unavailable = Not available: { $name }
+nothing-playing = Nothing is playing
+no-track-chosen = Choose a track to play
+nothing-to-play = There is nothing to play
+# "Enabled" is what tracks are that are not skipped.
+no-enabled-track = All of these tracks are skipped
+file-not-in-library = This file is not in the library
+queue-changed = The queue changed. Try again
+playlist-changed = The playlist changed. Try again
+library-changed = The library changed. Try again
+playlist-not-found = This playlist is gone
+playback-replaced = Something else plays now
+playback-stopped = Playing was stopped
+spotify-was-disconnected = Spotify was disconnected
+playback-not-started = Playing did not start
+# { $cause } is another of these texts. The volume is saved, but the player does not follow it yet.
+volume-not-applied = Volume saved, but not set: { $cause }
+repeat-not-applied = Repeat saved, but not set: { $cause }
+# What played before does not go on.
+playback-not-resumed = Cannot go on playing: { $cause }
