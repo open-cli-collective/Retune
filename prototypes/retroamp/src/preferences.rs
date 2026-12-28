@@ -68,7 +68,7 @@ fn audio(now: &SettingsView) -> Vec<Line> {
     let played = [50, 75, 90, 100].map(|percent| {
         let name = match percent {
             100 => t!("at-the-end"),
-            _ => format!("{percent}%"),
+            _ => t!("percent-played", percent = percent),
         };
         let on = now.play_threshold_percent == percent;
         choice!(name, on, play_threshold_percent: percent)

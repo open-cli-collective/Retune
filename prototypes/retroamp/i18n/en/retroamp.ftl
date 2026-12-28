@@ -191,6 +191,9 @@ same-volume = SAME FOR ALL TRACKS
 # Switch: the next track starts without a pause.
 # Max 53
 no-gaps = NO GAPS BETWEEN TRACKS
+# Switches: a track counts as played after that much of it.
+# Max 4
+percent-played = { $percent }%
 # Switch: a track counts as played only when it has ended.
 # Max 25
 at-the-end = AT THE END
