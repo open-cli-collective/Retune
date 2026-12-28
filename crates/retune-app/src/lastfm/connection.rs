@@ -37,9 +37,7 @@ const AUTH_URL: &str = "https://www.last.fm/api/auth";
 pub const CREDENTIAL_SERVICE: &str = "com.rianjs.retune";
 pub const SESSION_ACCOUNT: &str = "lastfm-session";
 fn storage_failed() -> UserMessage {
-    MessageCode::RecoveryRequired.saying(
-        "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.",
-    )
+    MessageCode::LastfmStorageFailed.into()
 }
 /// Only this problem ends when the user connects again.
 fn can_reconnect(problem: &UserMessage) -> bool {
@@ -380,7 +378,7 @@ impl Service {
             self.runtime.lock().await.storage_problem = true;
         }
         // Last.fm stays unavailable until a restart, whether it was read or written.
-        result.map_err(|error| MessageCode::RecoveryRequired.saying(error.message))
+        result.map_err(|error| MessageCode::LastfmStorageFailed.saying(error.message))
     }
 
     async fn persist_ledger(
@@ -937,7 +935,9 @@ impl Service {
             log::error!("Last.fm local persistence failed while disconnecting");
             self.emit_state().await;
             let errors = errors.iter().map(|error| error.message.as_str());
-            return Err(MessageCode::RecoveryRequired.saying(errors.collect::<Vec<_>>().join(" ")));
+            return Err(
+                MessageCode::LastfmStorageFailed.saying(errors.collect::<Vec<_>>().join(" "))
+            );
         }
         log::info!("Last.fm disconnected");
         self.emit_state().await;

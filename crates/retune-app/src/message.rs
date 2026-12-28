@@ -205,6 +205,9 @@ pub enum MessageCode {
     LastfmUnavailable,
     /// The account that owns the API key needs Last.fm Pro.
     LastfmProRequired,
+    /// The sign-in or the waiting plays could not be read or written. Last.fm stays
+    /// off until Retune has been restarted.
+    LastfmStorageFailed,
     LastfmRefused,
     LastfmSignInNotStarted,
     /// The user has not said yes in the browser.
@@ -372,6 +375,7 @@ impl MessageCode {
             Self::LastfmSessionExpired => "Your Last.fm session expired. Reconnect Last.fm to resume scrobbling.",
             Self::LastfmUnavailable => "Last.fm is temporarily unavailable. Try again later.",
             Self::LastfmProRequired => "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).",
+            Self::LastfmStorageFailed => "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.",
             Self::LastfmRefused => "Last.fm could not complete that request.",
             Self::LastfmSignInNotStarted => "Start Last.fm authorization first.",
             Self::LastfmSignInNotAllowed => "Allow Retune on Last.fm first.",
