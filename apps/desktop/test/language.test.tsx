@@ -116,8 +116,8 @@ describe('messages of the backend', () => {
   it('say how far a partial sync came', () => {
     const progress = [{ section: 'albums', done: 1200, total: 5000 }, { section: 'tracks', done: 0, total: 1 }, { section: 'shows', done: 0, total: null }]
     const partial = (args: object) => text('sync-partial', { progress: [], quotaExhausted: false, resumeAt: null, ...args })
-    expect(partial({})).toBe('Partial import (Spotify rate limit) — run File → Sync later to finish.')
-    expect(partial({ progress })).toBe('Partial import (1,200 of 5,000 albums, 0 of 1 track, podcasts pending) — run File → Sync later to finish.')
+    expect(partial({})).toBe('Partial import (Spotify rate limit) — choose “Sync from Spotify” in the menu later to finish.')
+    expect(partial({ progress })).toBe('Partial import (1,200 of 5,000 albums, 0 of 1 track, podcasts pending) — choose “Sync from Spotify” in the menu later to finish.')
     expect(partial({ quotaExhausted: true })).toContain('quota is exhausted')
     const time = formatUpcoming(90)
     expect(partial({ resumeAt: 90 })).toBe(`Partial import — will finish automatically after ${time}.`)

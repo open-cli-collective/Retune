@@ -105,8 +105,8 @@ msgid "Partial import — will finish automatically after {time}."
 msgstr "Partial import — will finish automatically after {time}."
 
 #: src/messages.ts
-msgid "Partial import ({detail}) — run File → Sync later to finish."
-msgstr "Partial import ({detail}) — run File → Sync later to finish."
+msgid "Partial import ({detail}) — choose “{command}” in the menu later to finish."
+msgstr "Partial import ({detail}) — choose “{command}” in the menu later to finish."
 
 #: src/messages.ts
 msgid "Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
@@ -121,8 +121,20 @@ msgid "Partial import (Spotify Development Mode quota) — will finish automatic
 msgstr "Partial import (Spotify Development Mode quota) — will finish automatically after {time}."
 
 #: src/messages.ts
-msgid "Partial import (Spotify rate limit) — run File → Sync later to finish."
-msgstr "Partial import (Spotify rate limit) — run File → Sync later to finish."
+msgid "Partial import (Spotify rate limit) — choose “{command}” in the menu later to finish."
+msgstr "Partial import (Spotify rate limit) — choose “{command}” in the menu later to finish."
+
+#: src/App.tsx
+msgid "Retune — Audiobooks"
+msgstr "Retune — Audiobooks"
+
+#: src/App.tsx
+msgid "Retune — Library"
+msgstr "Retune — Library"
+
+#: src/App.tsx
+msgid "Retune — Podcasts"
+msgstr "Retune — Podcasts"
 
 #: src/messages.ts
 msgid "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again."
@@ -159,6 +171,10 @@ msgstr "Shadowed"
 #: src/ShadowDiscovery.tsx
 msgid "Shadowing…"
 msgstr "Shadowing…"
+
+#: src/messages.ts
+msgid "Sync from Spotify"
+msgstr "Sync from Spotify"
 
 #: src/messages.ts
 msgid "There is nothing to review."

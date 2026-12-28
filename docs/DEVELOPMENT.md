@@ -102,8 +102,11 @@ updates the catalogs in `src/locales`, and commit them. `npm run lint` fails whe
 are out of date. A text without a translation appears in English. To see what is not in a
 macro yet, choose `Pseudo (en-XA)` in the preferences of a development build.
 
-A new language needs its tag in `lingui.config.ts` and an entry in both lists of
-`src/language.ts`.
+Texts of the menus, native dialogs and window titles are in
+`src-tauri/i18n/<language>/retune_desktop.ftl`. A test fails if a language lacks one.
+
+A new language needs its tag in `lingui.config.ts`, an entry in both lists of
+`src/language.ts`, and one in `LANGUAGES` in `src-tauri/src/language.rs`.
 
 ## Release automation
 

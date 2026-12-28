@@ -58,7 +58,7 @@ pub(crate) fn build_importer_window(
 ) -> tauri::Result<tauri::WebviewWindow> {
     let window =
         WebviewWindowBuilder::new(app, "lastfm-importer", WebviewUrl::App("index.html".into()))
-            .title("Last.fm importer")
+            .title(text!("title-importer"))
             .inner_size(1320.0, 840.0)
             .resizable(true);
     crate::language::tell(window, language).build()

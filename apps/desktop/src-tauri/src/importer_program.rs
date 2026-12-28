@@ -130,7 +130,7 @@ impl Frontend {
         {
             let mut waiting = self.waiting();
             if waiting.len() >= MAX_REQUESTS {
-                return Err("The player does not respond.".into());
+                return Err(text!("player-busy").into());
             }
             waiting.insert(id, Waiting { reply, progress });
         }
@@ -140,7 +140,7 @@ impl Frontend {
         }
         answer
             .await
-            .unwrap_or_else(|_| Err("The player has quit.".into()))
+            .unwrap_or_else(|_| Err(text!("player-gone").into()))
     }
 
     async fn ask_for<T: serde::de::DeserializeOwned>(
@@ -174,7 +174,7 @@ impl Frontend {
         let reply: Value = self.ask_for("toggleTrack", play).await?;
         match reply["started"].as_bool() {
             Some(true) => Ok(()),
-            _ => Err("Allow Spotify playback in the player’s window first.".into()),
+            _ => Err(text!("player-permission").into()),
         }
     }
 
@@ -194,6 +194,10 @@ impl Frontend {
         let (this, window) = (Arc::clone(self), window.clone());
         tauri::async_runtime::spawn(async move {
             if let Ok(appearance) = this.appearance().await {
+                language::show(appearance["language"].as_str());
+                if let Some(window) = window.get_webview_window(WINDOW) {
+                    let _ = window.set_title(&text!("title-importer"));
+                }
                 tell(&window, "appearance-changed", appearance);
             }
         });
@@ -453,7 +457,9 @@ pub(crate) fn run(mut context: tauri::Context) {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(move |invoke| handle(&commands, invoke))
         .setup(move |app| {
-            build_importer_window(app.handle(), language::passed_on().as_deref())?;
+            let chosen = language::passed_on();
+            language::show(chosen.as_deref());
+            build_importer_window(app.handle(), chosen.as_deref())?;
             show(app.handle());
             let app = app.handle().clone();
             std::thread::spawn(move || {
