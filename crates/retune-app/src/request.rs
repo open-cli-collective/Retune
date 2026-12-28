@@ -66,6 +66,8 @@ macro_rules! requests {
             }
         }
 
+        const NAMES: &[&str] = &[$(stringify!($name)),+];
+
         fn replies(schemas: &mut SchemaGenerator) -> Vec<(&'static str, Value)> {
             vec![$((stringify!($name), schemas.subschema_for::<$reply>().into())),+]
         }
@@ -562,13 +564,12 @@ impl Request {
     }
 }
 
-/// The names of all requests, as `read` expects them.
+/// The names of all requests, as `read` expects them. Every frontend needs them,
+/// but only `retune schema` needs the schema, which would be large in the others.
 pub fn method_names() -> &'static [String] {
-    static NAMES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        let names = replies(&mut SchemaGenerator::default()).into_iter();
-        names.map(|(name, _)| camel_case(name)).collect()
-    });
-    &NAMES
+    static METHODS: std::sync::LazyLock<Vec<String>> =
+        std::sync::LazyLock::new(|| NAMES.iter().map(|name| camel_case(name)).collect());
+    &METHODS
 }
 
 fn camel_case(name: &str) -> String {
