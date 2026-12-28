@@ -11,6 +11,7 @@ import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, ty
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
 import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { showLanguage } from './language.ts'
 import { CommandError, hasCode, QUEUE_EXPIRED } from './messages.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
@@ -1375,7 +1376,10 @@ export default function LastFmImporter() {
     const subscription = subscribeThenSnapshot(
       (install) => listen<Appearance>('appearance-changed', ({ payload }) => { if (active) install(payload) }),
       appGateway.appearance,
-      (appearance) => apply(appearance.theme),
+      (appearance) => {
+        apply(appearance.theme)
+        showLanguage(appearance.language).catch(reportError)
+      },
       () => active,
     ).catch((reason) => { if (active) reportError(reason) })
     return () => {

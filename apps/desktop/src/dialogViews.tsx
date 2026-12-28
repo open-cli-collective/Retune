@@ -1,3 +1,4 @@
+import { useLingui } from '@lingui/react/macro'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
@@ -7,6 +8,7 @@ import { clearedTrackRating, completePrefix, overlayEditTargets, prepareCompleti
 import { ModalDialog, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
+import { languageFor, languageNames } from './language.ts'
 import { openExternalDestination } from './ipc.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
 import { RemovedTracksManager, SourcesList } from './trackDecisionDialogs.tsx'
@@ -396,12 +398,25 @@ function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate,
   </PreferenceLine>
 }
 
-export function Preferences({ settings, saving = false, lastfm, lastfmImport, onZoom, onCancel, onLastfm, onImport, onSave, onLibraryChanged = () => {} }: {
+/** Applies at once, in every window, so that a wrong choice can be read and undone. */
+function LanguagePreference({ language, onChange }: { language: string | null; onChange: (language: string | null) => void }) {
+  const { t } = useLingui()
+  const label = t`Language`
+  return <PreferenceLine label={label} labelled>
+    <select className="preference-select" aria-label={label} value={(language && languageFor(language)) ?? ''} onChange={(event) => onChange(event.target.value || null)}>
+      <option value="">{t`Same as the system`}</option>
+      {languageNames.map(([tag, name]) => <option key={tag} value={tag} lang={tag}>{name}</option>)}
+    </select>
+  </PreferenceLine>
+}
+
+export function Preferences({ settings, saving = false, lastfm, lastfmImport, onZoom, onLanguage, onCancel, onLastfm, onImport, onSave, onLibraryChanged = () => {} }: {
   settings: Settings
   saving?: boolean
   lastfm: LastFmState
   lastfmImport: LastFmImportState
   onZoom: (zoom: number) => void
+  onLanguage: (language: string | null) => void
   onCancel: () => void
   onLastfm: (state: LastFmState) => void
   onImport: () => void
@@ -475,6 +490,9 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
       </div>
       <div className={`preference-content${tab === 'bug' ? ' preference-bug' : ''}`} id={`preferences-${tab}`} role="tabpanel" aria-labelledby={`preferences-${tab}-tab`}>
         {tab === 'appearance' && <>
+          <PreferenceSection>
+            <LanguagePreference language={settings.language} onChange={onLanguage} />
+          </PreferenceSection>
           <PreferenceSection>
             <PreferenceLine label="Theme"><div className="preference-row">
               {themeOptions.map(([value, label]) => <label className="preference-choice" key={value}><input type="radio" name="theme" value={value} checked={theme === value} onChange={() => setTheme(value)} /><span>{label}</span></label>)}

@@ -1,8 +1,81 @@
+import { plural, select, t } from '@lingui/core/macro'
+import { formatList, formatNumber, formatUpcoming } from './formats.ts'
+
 /** What the backend has to say. `code` names it, for translations; `message` is the English text. */
 export type UserMessage = { code: string; args?: unknown; message: string }
 
+type Section = 'tracks' | 'albums' | 'shows' | 'episodes' | 'audiobooks'
+type SectionProgress = { section: Section; done: number; total: number | null }
+type PartialSync = { progress: SectionProgress[]; quotaExhausted: boolean; resumeAt: number | null }
+
+/** The codes that have a translation, from `crates/retune-app/src/message.rs`. */
+type KnownMessage =
+  | { code: 'nothing-to-review' | 'import-queue-expired' | 'spotify-sync-failed' | 'saving-library' | 'synced-without-genres' }
+  | { code: 'syncing-saved'; args: { section: Section } }
+  | { code: 'sync-partial'; args: PartialSync }
+
 /** The one place that turns a message of the backend into words. */
-export const messageText = (message: UserMessage) => message.message
+export function messageText(message: UserMessage): string {
+  const known = message as KnownMessage
+  switch (known.code) {
+    case 'nothing-to-review': return t`There is nothing to review.`
+    case 'import-queue-expired': return t`This revision of the review list has expired.`
+    case 'spotify-sync-failed': return t`Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.`
+    case 'saving-library': return t`Saving library…`
+    case 'synced-without-genres': return t`Imported without genres (Spotify rate limit) — genres will fill in on a later sync.`
+    case 'syncing-saved': return syncingSaved(known.args.section)
+    case 'sync-partial': return partialSync(known.args)
+    default: return message.message
+  }
+}
+
+const syncingSaved = (section: Section) => select(section, {
+  tracks: 'Syncing saved tracks…',
+  albums: 'Syncing saved albums…',
+  shows: 'Syncing saved shows…',
+  episodes: 'Syncing saved episodes…',
+  audiobooks: 'Syncing saved audiobooks…',
+  other: 'Syncing your Spotify library…',
+})
+
+function sectionProgress({ section, done: read, total }: SectionProgress) {
+  if (total === null) return select(section, {
+    tracks: 'tracks pending',
+    albums: 'albums pending',
+    shows: 'podcasts pending',
+    episodes: 'episodes pending',
+    audiobooks: 'audiobooks pending',
+    other: 'more pending',
+  })
+  const done = formatNumber(read)
+  switch (section) {
+    case 'tracks': return t`${done} of ${plural(total, { one: '# track', other: '# tracks' })}`
+    case 'albums': return t`${done} of ${plural(total, { one: '# album', other: '# albums' })}`
+    case 'shows': return t`${done} of ${plural(total, { one: '# podcast', other: '# podcasts' })}`
+    case 'episodes': return t`${done} of ${plural(total, { one: '# episode', other: '# episodes' })}`
+    case 'audiobooks': return t`${done} of ${plural(total, { one: '# audiobook', other: '# audiobooks' })}`
+    default: return t`${done} of ${plural(total, { one: '# item', other: '# items' })}`
+  }
+}
+
+function partialSync({ progress, quotaExhausted, resumeAt }: PartialSync) {
+  const detail = formatList(progress.map(sectionProgress))
+  if (resumeAt === null) {
+    if (quotaExhausted) return detail
+      ? t`Partial import (${detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.`
+      : t`Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.`
+    return detail
+      ? t`Partial import (${detail}) — run File → Sync later to finish.`
+      : t`Partial import (Spotify rate limit) — run File → Sync later to finish.`
+  }
+  const time = formatUpcoming(resumeAt)
+  if (quotaExhausted) return detail
+    ? t`Partial import (Spotify Development Mode quota) — ${detail} — will finish automatically after ${time}.`
+    : t`Partial import (Spotify Development Mode quota) — will finish automatically after ${time}.`
+  return detail
+    ? t`Partial import — ${detail} — will finish automatically after ${time}.`
+    : t`Partial import — will finish automatically after ${time}.`
+}
 
 /** A refused command. Its text is ready to show, and its code tells what happened. */
 export class CommandError extends Error {
