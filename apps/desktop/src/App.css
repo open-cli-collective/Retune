@@ -400,10 +400,12 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--focus-ring); ou
 .preference-section:first-child { padding-top: 0; }
 .preference-section + .preference-section { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
 .preference-line { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 10px; line-height: 16px; }
+/* The longest label has ten letters, each as wide as it is high. */
+:root:lang(ja) .preference-line { grid-template-columns: 114px minmax(0, 1fr); }
 .preference-label { font-weight: 600; text-align: right; }
 .preference-line:has(> .preference-controls > :is(.preference-split, .preference-text, .preference-select):first-child) > .preference-label { padding-top: 3px; }
 .preference-controls { min-width: 0; display: grid; align-content: start; gap: 5px; }
-.preference-controls small { color: var(--dim); font-size: 10.5px; line-height: 1.3; }
+.preference-controls small { color: var(--dim); font-size: 10.5px; line-height: 1.3; text-wrap: pretty; }
 .preference-controls .error-text { color: var(--danger); }
 .preference-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .preference-split { min-height: 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
