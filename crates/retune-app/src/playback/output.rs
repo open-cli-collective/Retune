@@ -7,8 +7,9 @@ use std::{
     cell::Cell,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
+    task::Waker,
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,10 @@ struct Shared {
     interrupted: AtomicBool,
     unreported: AtomicBool,
     gain: AtomicU32,
+    // One stable player waker per Spotify output. Local playback leaves it
+    // empty. Only the producer installs it, never the audio callback.
+    refill: OnceLock<Waker>,
+    refill_at: AtomicU64,
     written: AtomicU64,
     read: AtomicU64,
     discard_to: AtomicU64,
@@ -44,6 +49,26 @@ struct Shared {
 }
 
 impl Shared {
+    fn notify_refill(&self, read: u64) {
+        let target = self.refill_at.load(Ordering::SeqCst);
+        if target != 0
+            && read >= target
+            && self
+                .refill_at
+                .compare_exchange(target, 0, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            if let Some(waker) = self.refill.get() {
+                waker.wake_by_ref();
+            }
+        }
+    }
+
+    fn device_lost(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.notify_refill(u64::MAX);
+    }
+
     /// Everything up to here has been played or dropped.
     fn done(&self) -> u64 {
         let read = self.read.load(Ordering::Acquire);
@@ -79,8 +104,9 @@ impl Control {
     /// Drops what is queued.
     pub(super) fn discard(&self) {
         let written = self.0.written.load(Ordering::Acquire);
-        self.0.discard_to.fetch_max(written, Ordering::AcqRel);
+        self.0.discard_to.fetch_max(written, Ordering::SeqCst);
         self.0.discards.fetch_add(1, Ordering::AcqRel);
+        self.0.notify_refill(u64::MAX);
     }
 
     /// Whether playback stopped because no device could be used.
@@ -106,7 +132,7 @@ impl Control {
 
     #[cfg(test)]
     pub(super) fn lose_device_for_test(&self) {
-        self.0.lost.store(true, Ordering::Release);
+        self.0.device_lost();
     }
 
     #[cfg(test)]
@@ -131,11 +157,15 @@ impl Queue {
     fn new(channels: u16, rate: u32, limit: Duration) -> Self {
         let frames = (limit.as_secs_f64() * f64::from(rate) * 2.0) as usize;
         let (producer, consumer) = RingBuffer::new(frames * usize::from(channels));
+        let consumer = Arc::new(Mutex::new(consumer));
+        // Some platforms allocate the native mutex lazily on first use.
+        // Do that here, before giving the device callback access.
+        drop(consumer.try_lock());
         Self {
             channels,
             rate,
             producer,
-            consumer: Arc::new(Mutex::new(consumer)),
+            consumer,
         }
     }
 }
@@ -287,6 +317,55 @@ impl Output {
     /// full, so that the caller comes back to [`Self::recover`].
     pub(super) fn is_full(&self) -> bool {
         self.is_healthy() && self.queued() >= self.limit
+    }
+
+    /// Wake the producer once a batch has drained. Leave most of the
+    /// queue available for decoding, resampling and scheduling jitter.
+    pub(super) fn arm_refill(
+        &mut self,
+        waker: &Waker,
+        remaining: Option<Duration>,
+    ) -> Option<Duration> {
+        // The ring may still contain discarded audio. Move any staged
+        // replacement into the space freed since the last write.
+        if !self.pending.is_empty() {
+            self.sync_discards();
+            self.pump();
+        }
+        let queue = self.queue.as_ref()?;
+        let shared = self.shared();
+        if !shared.refill.get_or_init(|| waker.clone()).will_wake(waker) {
+            return None;
+        }
+        // Decode the tail in smaller batches. EndOfTrack is only reported
+        // after decoding, and the controller needs time to queue the next track.
+        let reserve = if remaining.is_some_and(|time| time <= self.limit) {
+            self.limit.mul_f64(0.95)
+        } else {
+            self.limit.mul_f64(0.7)
+        };
+        let samples =
+            (reserve.as_secs_f64() * f64::from(queue.rate)) as u64 * u64::from(queue.channels);
+        let target = shared
+            .written
+            .load(Ordering::Acquire)
+            .saturating_sub(samples)
+            .max(1);
+        shared.refill_at.store(target, Ordering::SeqCst);
+        let read = shared.read.load(Ordering::SeqCst);
+        // Until staged samples fit, only a physical read can free space.
+        let done = if self.pending.is_empty() {
+            read.max(shared.discard_to.load(Ordering::SeqCst))
+        } else {
+            read
+        };
+        if shared.lost.load(Ordering::SeqCst) {
+            shared.notify_refill(u64::MAX);
+        } else {
+            shared.notify_refill(done);
+        }
+        // A stalled or disconnected device may never call back.
+        Some(self.limit / 2)
     }
 
     /// Whether a working device needs more audio. Nothing is worth queueing
@@ -617,7 +696,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
         move |error| match error.kind() {
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
                 log::info!("Audio output was lost: {error}");
-                errors.lost.store(true, Ordering::Release);
+                errors.device_lost();
             }
             ErrorKind::DeviceChanged => log::info!("Audio output moved to another device"),
             ErrorKind::Xrun => log::debug!("Audio output missed a deadline"),
@@ -648,22 +727,36 @@ fn render<T: SizedSample + FromSample<f32>>(
         }
         let frames = queue.slots().min(out.len()) / channels;
         if let Ok(chunk) = queue.read_chunk(frames * channels) {
-            // Reach a new volume over this buffer, which avoids a click.
-            let mut level = gain.unwrap_or(target);
-            let step = (target - level) / frames.max(1) as f32;
-            let (first, second) = chunk.as_slices();
-            let samples = first.iter().chain(second);
-            for (index, (out, sample)) in out.iter_mut().zip(samples).enumerate() {
-                if index % channels == 0 {
-                    level += step;
-                }
-                *out = T::from_sample(sample * level);
-            }
             filled = frames * channels;
+            let (first, second) = chunk.as_slices();
+            let mut level = gain.unwrap_or(target);
+            if level == target {
+                // Keep both contiguous halves vectorizable on a ring wrap.
+                let (head, tail) = out[..filled].split_at_mut(first.len());
+                for (dst, src) in [(head, first), (tail, second)] {
+                    for (out, &sample) in dst.iter_mut().zip(src) {
+                        *out = T::from_sample(sample * target);
+                    }
+                }
+            } else {
+                // Reach a new volume over this buffer, which avoids a click.
+                let step = (target - level) / frames.max(1) as f32;
+                for (index, (out, sample)) in
+                    out.iter_mut().zip(first.iter().chain(second)).enumerate()
+                {
+                    if index % channels == 0 {
+                        level += step;
+                    }
+                    *out = T::from_sample(sample * level);
+                }
+            }
             read += filled as u64;
             chunk.commit_all();
         }
-        shared.read.store(read, Ordering::Release);
+        // Pair with the producer's register-then-recheck sequence. Either
+        // it observes this read or this callback observes the new target.
+        shared.read.store(read, Ordering::SeqCst);
+        shared.notify_refill(read);
     }
     out[filled..].fill(T::EQUILIBRIUM);
     *gain = Some(target);
@@ -711,6 +804,94 @@ mod tests {
         samples.map(|sample| f32::from(sample) / 1024.0).collect()
     }
 
+    #[derive(Default)]
+    struct WakeCount(AtomicU64);
+
+    impl std::task::Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn refill_signals_once_per_batch_and_catches_progress_before_registration() {
+        let mut output = output();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        output.write(&ramp(0..200), FORMAT).unwrap();
+        assert_eq!(
+            output.arm_refill(&waker, None),
+            Some(Duration::from_millis(50))
+        );
+        assert_eq!(output.take_for_test(58), ramp(0..58));
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        assert_eq!(output.take_for_test(2), ramp(58..60));
+        assert_eq!(output.take_for_test(2), ramp(60..62));
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        output.write(&ramp(200..262), FORMAT).unwrap();
+        assert!(output.is_full());
+        output.take_for_test(60);
+        output.arm_refill(&waker, None);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn final_batch_keeps_more_audio_for_the_gapless_handoff() {
+        let mut output = output();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        output.write(&ramp(0..200), FORMAT).unwrap();
+        output.arm_refill(&waker, Some(Duration::from_millis(100)));
+        output.take_for_test(8);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        output.take_for_test(2);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert_eq!(output.queued(), Duration::from_millis(95));
+    }
+
+    #[test]
+    fn staged_replacement_waits_for_space_without_spinning() {
+        let mut output = output();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        output.write(&[0.25; 400], FORMAT).unwrap();
+        output.discard();
+        output.write(&[0.5; 600], FORMAT).unwrap();
+        for _ in 0..2 {
+            assert!(output.is_full());
+            output.arm_refill(&waker, None);
+        }
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        assert_eq!(output.take_for_test(20), [0.0; 20]);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert!(output.is_full());
+        output.arm_refill(&waker, None);
+        assert_eq!(output.take_for_test(300), [0.5; 300]);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+        output.arm_refill(&waker, None);
+        assert_eq!(output.take_for_test(300), [0.5; 300]);
+        assert!(!output.is_full());
+    }
+
+    #[test]
+    fn discard_and_device_loss_wake_a_full_queue_without_another_callback() {
+        let mut output = output();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        output.write(&[0.25; 200], FORMAT).unwrap();
+        output.arm_refill(&waker, None);
+        output.control.discard();
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        output.write(&[0.5; 200], FORMAT).unwrap();
+        output.arm_refill(&waker, None);
+        output.control.lose_device_for_test();
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+        assert!(!output.is_full());
+        output.arm_refill(&waker, None);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 3);
+        assert!(output.arm_refill(Waker::noop(), None).is_none());
+    }
+
     #[test]
     fn queued_audio_plays_unchanged_and_running_out_is_silence() {
         let mut output = output();
@@ -723,6 +904,17 @@ mod tests {
         assert_eq!(rest, [ramp(4..6), vec![0.0; 2]].concat());
         // Silence is not a position in the track.
         assert_eq!(output.played_since(mark), Duration::from_millis(3));
+    }
+
+    #[test]
+    fn constant_gain_preserves_both_sides_of_a_ring_wrap_and_silences_the_tail() {
+        let mut output = output();
+        output.write(&[0.0; 396], FORMAT).unwrap();
+        output.take_for_test(396);
+        output.control.set_gain(0.5);
+        output.write(&ramp(0..12), FORMAT).unwrap();
+        let expected: Vec<_> = ramp(0..12).iter().map(|s| s * 0.5).collect();
+        assert_eq!(output.take_for_test(14), [expected, vec![0.0; 2]].concat());
     }
 
     #[test]
