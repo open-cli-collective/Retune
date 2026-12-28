@@ -445,6 +445,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn retries_delta_and_prune_at_each_atomic_write_failure_stage() {
+        use crate::durable_file::{fail_next_atomic_write, FailureStage::*};
+
+        for stage in [Create, Write, Sync, Rename, ParentSync] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || QualityIndex::new(Some(dir.path().to_owned()));
+            let index = open();
+            let track = |id| files(&[(AudioFileFormat::OGG_VORBIS_160, id)]);
+            index.record(&track(1));
+            fail_next_atomic_write(&dir.path().join(DELTA), stage);
+            index.record(&track(2));
+            let n = open().known().0.len();
+            assert_eq!(n, if matches!(stage, ParentSync) { 2 } else { 1 });
+            index.record(&track(2));
+            assert_eq!(open().known().0.len(), 2);
+            index.record(&track(3));
+            fail_next_atomic_write(&dir.path().join(FILE), stage);
+            let keep = HashSet::from([FileId([1; 20])]);
+            index.prune(&keep);
+            let n = open().known().0.len();
+            assert_eq!(n, if matches!(stage, ParentSync) { 1 } else { 3 });
+            index.prune(&keep);
+            assert_eq!(open().known().0.len(), 1);
+        }
+    }
+
+    #[test]
     fn replaces_an_oversized_file() {
         let dir = tempfile::tempdir().unwrap();
         let open = || QualityIndex::new(Some(dir.path().to_owned()));
