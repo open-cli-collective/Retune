@@ -146,6 +146,20 @@ Same term in both players unless the Retroamp column says otherwise.
 | skipped tracks message | | *Alle diese Titel werden übersprungen* | Matches Get Info *Übersprungen*. |
 | permissions needed | neue Berechtigungen nötig | *Berechtigungen fehlen* (max 24) | |
 | Spotify developer terms | Client ID, Redirect URI, Web API | same | English on Spotify's site; quote them „…“. |
+| overlay (the user's own details, kept in Retune) | eigene Angaben; *Save Overlay* → *Angaben speichern*; "Your overlay wins" → *In Retune gilt deine Angabe* | | Never say *Overlay* to users. "local overlay" → *lokale Mediathek*. |
+| merge tracks / recording | Titel zusammenführen; Zusammenführung; Aufnahme | | Undo → *rückgängig machen* (works on every platform). |
+| sequential playback (the row checkbox) | fortlaufende Wiedergabe; include → *bei fortlaufender Wiedergabe abspielen*; exclude → *überspringen* | | Same concept as Get Info *Übersprungen*. |
+| Uncategorized (podcasts, audiobooks, dialogs) | Ohne Kategorie | | Music keeps *Ohne Genre*. |
+| Show / Podcaster / Author / Book / Chapter / Category | Podcast / Podcaster / Autor / Buch / Kapitel / Kategorie | | Plural: Podcasts, Podcaster, Autoren, Bücher, Kapitel, Kategorien. |
+| unfollow (playlist) / follow (artist) | Nicht mehr folgen / + Folgen, ✓ Folge ich | | |
+| unsave (in Spotify) | das Speichern aufheben | | |
+| membership (where a track comes from) | Herkunft; "Membership unknown" → *Spotify-Status unbekannt* | | |
+| artwork | Cover; *Albumcover* | | |
+| Library sources (Get Info heading) | Herkunft | Herkunft | |
+| diagnostics / log / Copy Logs | Diagnosedaten / Protokoll / Protokoll kopieren | | Bug tab is *Fehler*. |
+| Built-in (librespot) / Spotify app (Connect) | Integriert (librespot) / Spotify-App (Connect) | | Label *Abspielen über*. |
+| Powered by Last.fm | Mit Daten von Last.fm | | |
+| Stored on this Mac only | Wird nur auf diesem Computer gespeichert | | Also on Windows and Linux. |
 | ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
 
 ## Menus and standard items (Desktop batch 2)
@@ -180,6 +194,27 @@ trennen*, *Verbunden* / *Nicht verbunden*, *Über Retune*.
 Window titles use a spaced en dash: *Retune – Mediathek*.
 Notices name a menu item by its quoted text only (*im Menü „{command}“*), never
 by a platform-specific path.
+
+## Error messages (Desktop)
+
+Calm, three parts: what failed, what stayed as it was, what to do. Fixed
+endings, so every message ends the same way:
+
+| English | German |
+| --- | --- |
+| Couldn't X. | *X konnte nicht … werden.* (subject first: *Die Playlist konnte nicht geladen werden.*) |
+| Couldn't confirm X. | *Ob X, ließ sich nicht bestätigen.* |
+| Your library is unchanged. | *Die Mediathek bleibt unverändert.* |
+| Playback is unchanged. | *Die Wiedergabe bleibt unverändert.* |
+| Existing X are unchanged. | *Die bisherigen X bleiben unverändert.* |
+| Try again. | *Versuche es noch einmal.* (button *Erneut versuchen*) |
+| Refresh your library and try again. | *Aktualisiere die Mediathek und versuche es noch einmal.* |
+| Refresh Spotify and try again. | *Aktualisiere Spotify und versuche es noch einmal.* |
+| Try another network or VPN, then retry. | *Versuche es in einem anderen Netzwerk oder mit VPN noch einmal.* |
+
+Status line (Desktop): *Synchronisiert vor {sinceSync}*, *Nächste
+Synchronisierung in {untilSync}*, *Noch nie synchronisiert*. Durations inside
+should be German (*2 Std. 5 Min.*), not *2h 5m*.
 
 ## Avoid
 
