@@ -13,7 +13,7 @@ use crate::{
     field::FieldEvent,
     info::About,
     label::{fit, in_a_row, labelled, lit, width_of, width_of_lit, GAP},
-    language::t,
+    language::{letters, t},
     player::{button, lettering, place, text, Area, Player, SCALE},
     resize::{self, Pull, Stretch},
     rows::{along, Rows},
@@ -873,6 +873,7 @@ impl Render for Browser {
         let stripes = 161. + self.extra.width - half;
         div()
             .id("browser")
+            .font(letters())
             .size_full()
             .relative()
             .track_focus(&self.focus)

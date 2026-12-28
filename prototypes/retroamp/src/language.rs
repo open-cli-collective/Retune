@@ -3,10 +3,10 @@
 //!
 //! Only the thread of the windows words anything. Work on other threads answers
 //! with what happened.
-use crate::region::Region;
+use crate::{player::FONT, region::Region};
 use chrono::{DateTime, Datelike, Local};
 use fluent_bundle::FluentValue;
-use gpui::SharedString;
+use gpui::{font, Font, FontFallbacks, SharedString};
 use i18n_embed::{fluent::FluentLanguageLoader, LanguageLoader};
 use rust_embed::RustEmbed;
 use std::{borrow::Cow, cell::RefCell, rc::Rc};
@@ -38,12 +38,15 @@ impl Language {
         }
     }
 
-    /// Its tag, as the setting has it, and what it calls itself.
-    fn about(self) -> (&'static str, &'static str) {
+    /// Its tag, as the setting has it, what it calls itself, and the fonts for
+    /// letters that `FONT` does not have, on a Mac and on Linux. Without one the
+    /// system takes any that has them, which can be wrong: Chinese and Japanese
+    /// share letters that look different.
+    fn about(self) -> (&'static str, &'static str, &'static [&'static str]) {
         match self {
-            Self::English => ("en", "ENGLISH"),
-            Self::German => ("de", "DEUTSCH"),
-            Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)"),
+            Self::English => ("en", "ENGLISH", &[]),
+            Self::German => ("de", "DEUTSCH", &[]),
+            Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)", &[]),
         }
     }
 
@@ -53,6 +56,16 @@ impl Language {
 
     pub fn name(self) -> &'static str {
         self.about().1
+    }
+
+    fn font(self) -> Font {
+        let fonts = self.about().2;
+        let fonts: Vec<_> = fonts.iter().map(|font| font.to_string()).collect();
+        Font {
+            // Without any it is the same font as ever, and found as fast.
+            fallbacks: (!fonts.is_empty()).then(|| FontFallbacks::from_fonts(fonts)),
+            ..font(FONT)
+        }
     }
 
     /// The one for this tag, such as German for `de-AT`.
@@ -158,6 +171,7 @@ impl Often {
 
 struct Spoken {
     language: Language,
+    font: Font,
     region: Rc<Region>,
     loader: FluentLanguageLoader,
     often: Option<Rc<Often>>,
@@ -188,6 +202,7 @@ fn load(language: Language, place: &str) -> Spoken {
     });
     Spoken {
         language,
+        font: language.font(),
         region: Rc::new(Region::new(place)),
         loader,
         often: None,
@@ -245,6 +260,12 @@ pub fn region() -> Rc<Region> {
     known.unwrap_or_else(|| Rc::new(Region::new(Language::English.tag())))
 }
 
+/// What everything is written in. Each window sets it once, for all of its text.
+pub fn letters() -> Font {
+    let known = SPOKEN.with_borrow(|spoken| spoken.as_ref().map(|to| to.font.clone()));
+    known.unwrap_or_else(|| font(FONT))
+}
+
 pub fn often() -> Rc<Often> {
     let known = SPOKEN.with_borrow(|spoken| spoken.as_ref()?.often.clone());
     known.unwrap_or_else(|| {
@@ -280,6 +301,7 @@ fn pseudo(text: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::label::letters_in;
     use chrono::{TimeDelta, TimeZone};
     use fluent_syntax::{ast, parser};
     use std::collections::{BTreeMap, BTreeSet};
@@ -397,7 +419,11 @@ mod tests {
         assert!(limits.count() > 100, "the notes are read");
         for (tag, there) in files() {
             for (id, text) in there {
-                let longest = text.said.iter().map(|said| said.chars().count()).max();
+                let longest = text
+                    .said
+                    .iter()
+                    .map(|said| letters_in(said).ceil() as usize);
+                let longest = longest.max();
                 let room = english[&id].most.unwrap_or(usize::MAX);
                 assert!(
                     longest <= Some(room),

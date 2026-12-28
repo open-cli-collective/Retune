@@ -361,7 +361,6 @@ impl Render for Field {
                     .inset_0()
                     .px(px(4. * SCALE))
                     .overflow_hidden()
-                    .font_family(crate::player::FONT)
                     .child(text),
             )
     }

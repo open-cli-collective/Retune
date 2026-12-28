@@ -4,6 +4,7 @@ use crate::{
     art,
     dock::into_view,
     label::width,
+    language::letters,
     places,
     player::{button, place, text, Player, SCALE},
 };
@@ -90,6 +91,7 @@ pub fn frame(
     let left = ((wide - name) / 2.).floor();
     gpui::div()
         .id("window")
+        .font(letters())
         .size_full()
         .relative()
         .track_focus(focus)

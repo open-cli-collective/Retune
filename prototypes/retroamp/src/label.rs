@@ -2,10 +2,11 @@
 //! the same with more letters, so nothing here counts them.
 use crate::{
     art,
-    player::{button, place, text, Area, FONT, SCALE},
+    language::letters,
+    player::{button, place, text, Area, SCALE},
 };
 use gpui::{
-    div, font, prelude::*, px, rgb, App, Div, ElementId, MouseButton, MouseDownEvent, SharedString,
+    div, prelude::*, px, rgb, App, Div, ElementId, MouseButton, MouseDownEvent, SharedString,
     Stateful, TextRun, Window,
 };
 
@@ -23,21 +24,40 @@ const AFTER_NAME: f32 = 4.;
 
 /// How wide a text is, in skin pixels. GPUI remembers it for as long as the text
 /// is on the screen, so this only looks it up.
-pub fn width(name: &str, letters: f32, window: &Window) -> f32 {
+pub fn width(name: &str, height: f32, window: &Window) -> f32 {
     let run = TextRun {
         len: name.len(),
-        font: font(FONT),
+        font: letters(),
         color: gpui::black(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let letters = px(letters * SCALE);
-    let line = window
-        .text_system()
-        .layout_line(name, letters, &[run], None);
+    let height = px(height * SCALE);
+    let line = window.text_system().layout_line(name, height, &[run], None);
     // GPUI gives a text whole pixels of the screen.
     f32::from(line.width.ceil()) / SCALE
+}
+
+/// How much room a letter takes, where most take 1. Those of Chinese, Japanese and
+/// Korean are about as wide as they are high, and the others 0.6 of that.
+pub fn room_of(letter: char) -> f32 {
+    match letter {
+        '\u{1100}'..='\u{115f}'
+        | '\u{2e80}'..='\u{a4cf}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe4f}'
+        | '\u{ff01}'..='\u{ff60}'
+        | '\u{20000}'..='\u{3fffd}' => 5. / 3.,
+        _ => 1.,
+    }
+}
+
+/// How many letters of the usual width take as much room as this text. Only for
+/// what cannot be measured, because it is not drawn as it is.
+pub fn letters_in(text: &str) -> f32 {
+    text.chars().map(room_of).sum()
 }
 
 /// What a button with this name needs.
@@ -196,5 +216,23 @@ mod tests {
         let wanted = [(10., 50.), (63., 20.), (86., 50.)];
         let wanted = wanted.map(|(left, width)| (left, 5., width, 14.));
         assert_eq!(areas, wanted);
+    }
+
+    #[test]
+    fn wide_letters_count_as_more() {
+        assert_eq!(letters_in("Ärger…"), 6.);
+        assert_eq!(letters_in("再生").round(), 3.);
+        assert_eq!(letters_in("재생").round(), 3.);
+        assert_eq!(letters_in("ア").round(), 2.);
+        // Measured, they are never wider than that.
+        let mut rig = crate::player::tests::Rig::open();
+        rig.with(|_, window, _| {
+            let one = width("AAAAAAAAAA", 6., window) / 10.;
+            for text in ["日本語の設定です。", "한국어설정입니다", "プレイリスト"]
+            {
+                let wide = width(text, 6., window);
+                assert!(wide <= letters_in(text) * one + 0.5, "{text}: {wide}");
+            }
+        });
     }
 }

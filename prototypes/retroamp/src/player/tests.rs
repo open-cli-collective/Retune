@@ -698,7 +698,14 @@ fn long_titles_scroll_around() {
     assert!(long.starts_with(&scroll(long, 0)));
     let around = long.chars().count() + 7;
     assert_eq!(scroll(long, around), scroll(long, 0));
-    assert_eq!(scroll(long, 3).chars().count(), TITLE_CHARS);
+    assert_eq!(scroll(long, 3).chars().count(), TITLE_ROOM as usize);
+    // Wide letters need more room, so fewer of them are there at a time.
+    let wide = "東京の夜はとても長くて窓に入りきらない題名です";
+    assert_eq!(scroll(wide, 0), "東京の夜はとても長くて窓に入りきらない");
+    assert_eq!(
+        scroll("東京の夜はとても長くて", 5),
+        "東京の夜はとても長くて"
+    );
 }
 
 #[test]

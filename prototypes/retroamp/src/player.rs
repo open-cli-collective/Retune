@@ -9,7 +9,7 @@ use crate::{
     },
     frame::Side,
     info::Info,
-    label::{lit, switch},
+    label::{letters_in, lit, room_of, switch},
     language::{self, t},
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
@@ -58,8 +58,8 @@ pub const FONT: &str = if cfg!(target_os = "macos") {
 } else {
     "DejaVu Sans Mono"
 };
-/// How much of the title fits.
-const TITLE_CHARS: usize = 33;
+/// How much of the title fits, in letters of the usual width.
+const TITLE_ROOM: f32 = 33.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Slider {
@@ -677,7 +677,7 @@ impl Player {
 
     /// The timer only exists while something moves.
     fn update_scrolling(&mut self, cx: &mut Context<Self>) {
-        let moves = self.title().chars().count() > TITLE_CHARS
+        let moves = letters_in(&self.title()) > TITLE_ROOM
             && (self.state.is_playing || self.message.is_some());
         if !moves {
             self.scrolling = None;
@@ -1013,13 +1013,18 @@ pub fn minutes(seconds: u64) -> String {
 
 /// The part of a long text to show after scrolling that many characters.
 fn scroll(text: &str, scrolled: usize) -> String {
-    let count = text.chars().count();
-    if count <= TITLE_CHARS {
+    if letters_in(text) <= TITLE_ROOM {
         return text.into();
     }
+    let count = text.chars().count();
     let looped = text.chars().chain("  ***  ".chars());
     let start = scrolled % (count + 7);
-    looped.cycle().skip(start).take(TITLE_CHARS).collect()
+    let mut room = TITLE_ROOM;
+    let fits = |letter: &char| {
+        room -= room_of(*letter);
+        room >= 0.
+    };
+    looped.cycle().skip(start).take_while(fits).collect()
 }
 
 pub fn place((x, y, w, h): Area) -> Div {
@@ -1045,7 +1050,6 @@ pub fn lettering(area: Area, size: f32, color: u32) -> Div {
     place(area)
         .overflow_hidden()
         .whitespace_nowrap()
-        .font_family(FONT)
         .text_size(px(size * SCALE))
         .line_height(px(area.3 * SCALE))
         .text_color(rgb(color))
@@ -1101,6 +1105,7 @@ impl Render for Player {
 
         div()
             .id("player")
+            .font(language::letters())
             .size_full()
             .relative()
             .track_focus(&self.focus)
