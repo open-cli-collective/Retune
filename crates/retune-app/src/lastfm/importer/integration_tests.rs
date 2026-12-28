@@ -1,6 +1,7 @@
 use super::service::ImportOwnerPhase;
 use super::*;
 use crate::lastfm::page_window::FetchFailure;
+use crate::message::{MessageCode, UserMessage};
 use crate::{
     spotify_membership::SpotifyMembership,
     store::{FsSpotifyLibraryStore, SavedAlbumRecord, SpotifyLibraryState},
@@ -713,6 +714,7 @@ fn converted_collection_activation_drops_release_candidates_and_album_targets() 
         options.clone(),
     )
     .unwrap_err()
+    .message
     .contains("Every selected source track needs a supported Spotify match"));
 
     session.page_options.insert(batch_options_key(1), options);
@@ -758,7 +760,7 @@ async fn converted_collection_rejects_release_match_write_atomically() {
         .set_matches("user", "spotify", 1, vec![result], None)
         .await
         .unwrap_err();
-    assert!(error.contains("Release matching is unavailable"));
+    assert!(error.message.contains("Release matching is unavailable"));
     assert_eq!(service.snapshot().await.unwrap(), before);
 }
 
@@ -1078,6 +1080,7 @@ fn converted_johnny_mathis_union_reranks_and_restores_ambiguities() {
         options.clone(),
     )
     .unwrap_err()
+    .message
     .contains("Every selected source track needs a supported Spotify match"));
 
     select_match_in_session(&mut session, 1, &ambiguous_id, "spotify:track:love-drummer").unwrap();
@@ -1147,6 +1150,7 @@ fn converted_collection_apply_rejects_whole_album_and_does_not_write_album_mappi
         &session, "spotify", 1, "Artist", "Release", &selected, false, options,
     )
     .unwrap_err()
+    .message
     .contains("Whole-album import is unavailable"));
     assert_eq!(
         session.collection_album_matches[&1].selected_album_uris,
@@ -1928,7 +1932,10 @@ async fn account_binding_resolves_provider_after_membership_gate_acquisition() {
         .set_for_test(SpotifyLibraryState::default());
     drop(gate);
 
-    assert_eq!(pending.await.unwrap_err(), "provider resolved after gate");
+    assert_eq!(
+        pending.await.unwrap_err().message,
+        "provider resolved after gate"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -2110,7 +2117,7 @@ async fn aborted_import_session_save_finishes_disk_and_memory_publication() {
         let snapshot = service.snapshot().await.unwrap();
         let page = service.page_for_work(1, "Artist", "Album").await?;
         let queue = service.queue_page(0, 1).await?;
-        Ok::<_, String>((snapshot, page, queue))
+        Ok::<_, UserMessage>((snapshot, page, queue))
     })
     .await;
     hook_release.release();
@@ -2253,7 +2260,7 @@ async fn stale_incremental_runner_cannot_replace_the_connected_account() {
     )
     .await
     .unwrap_err();
-    assert!(error.contains("account changed"));
+    assert!(error.message.contains("account changed"));
     assert_eq!(service.incremental_store.load().unwrap(), before);
     assert!(executor.requests().is_empty());
 }
@@ -2297,7 +2304,9 @@ async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails(
     .await
     .unwrap_err();
 
-    assert!(error.contains("Could not remove the previous Last.fm account cache"));
+    assert!(error
+        .message
+        .contains("Could not remove the previous Last.fm account cache"));
     assert_eq!(service.sync_snapshot().await, before);
     assert_eq!(Service::new(directory.path()).sync_snapshot().await, before);
 }
@@ -2688,7 +2697,7 @@ async fn incremental_pro_requirement_keeps_the_checkpoint_and_scrobbling_session
     )
     .await
     .unwrap_err();
-    assert!(error.contains("Pro subscription") && error.contains("API key"));
+    assert!(error.message.contains("Pro subscription") && error.message.contains("API key"));
     let sync = service.sync_snapshot().await;
     assert_eq!(sync.synced_through, Some(100));
     assert_eq!(sync.active.unwrap().from, 100);
@@ -3193,7 +3202,7 @@ async fn source_page_window_keeps_only_the_contiguous_prefix_and_resumes_at_fail
     .await
     .unwrap_err();
 
-    assert_eq!(error, "failed page 3");
+    assert_eq!(error.message, "failed page 3");
     assert_eq!(
         requested
             .lock()
@@ -3317,7 +3326,7 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
         .expect("disconnect must wake the incremental outer retry")
         .unwrap()
         .unwrap_err();
-    assert!(error.contains("disconnected"));
+    assert!(error.message.contains("disconnected"));
 }
 
 #[tokio::test]
@@ -5490,7 +5499,7 @@ async fn lazy_coordinator_suspends_before_persisting_after_account_mismatch() {
     .await
     .unwrap_err();
 
-    assert!(error.contains("changed while matching"));
+    assert!(error.message.contains("changed while matching"));
     assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 1);
     let session = service.snapshot().await.unwrap();
     assert_eq!(session.phase, ImportPhase::Suspended);
@@ -6525,8 +6534,11 @@ fn picker_rejects_a_later_selection_from_another_batch() {
         .each_ref()
         .map(|row| (row.stable_id.clone(), uri.to_owned()));
     assert_eq!(
-        select_matches_in_session(session, 1, &picks).err().unwrap(),
-        "The source row does not belong to this review batch."
+        select_matches_in_session(session, 1, &picks)
+            .err()
+            .unwrap()
+            .reason,
+        MessageCode::ImportReviewChanged
     );
 }
 
@@ -7489,7 +7501,7 @@ fn collection_apply_plan_requires_one_selected_cached_album_and_uses_its_members
         options.clone(),
     )
     .unwrap_err();
-    assert!(error.contains("one coherent Spotify album"));
+    assert!(error.message.contains("one coherent Spotify album"));
 
     session
         .collection_album_matches
@@ -8529,7 +8541,7 @@ async fn failed_review_save_latches_until_restart_and_recovery_cancellation_is_s
         .set_search_terms("user", "spotify", true)
         .await
         .unwrap_err();
-    assert!(blocked.contains("recovery"));
+    assert!(blocked.message.contains("recovery"));
 
     let reloaded = Service::new(dir.path());
     assert_eq!(
@@ -10567,7 +10579,7 @@ async fn failed_blocking_persistence_does_not_commit_live_mutation() {
     hook.release();
 
     let error = mutation.await.unwrap().unwrap_err();
-    assert!(error.contains("injected save failure"));
+    assert!(error.message.contains("injected save failure"));
     assert!(service.snapshot().await.unwrap().search_terms);
     assert!(
         ImportSessionStore::new(dir.path())
@@ -11356,7 +11368,6 @@ fn apply_test_plan(session: &LastFmImportSessionV2) -> ApplyPlan {
 
 #[test]
 fn apply_failure_policy_is_independent_of_display_text() {
-    use crate::message::MessageCode;
     let localized: ApplyFailure = crate::spotify_membership::SpotifyActionFailure {
         message: MessageCode::SpotifyLimited {
             quota_exhausted: false,
@@ -13152,6 +13163,7 @@ async fn incremental_sync_recovers_missing_identity_without_full_library_sync() 
         .sync(|| {}, || {})
         .await
         .unwrap_err()
+        .message
         .contains("different Spotify account"));
     assert!(!service.state().await.syncing);
     assert_eq!(service.sync_snapshot().await.synced_through, Some(u64::MAX));
@@ -13229,7 +13241,7 @@ async fn sync_preflight_failure_cannot_overwrite_another_runner() {
         .unwrap_err();
     let status = service.sync_status().await;
     assert!(!status.syncing);
-    assert_eq!(status.sync_problem.as_deref(), Some(error.as_str()));
+    assert_eq!(status.sync_problem.as_deref(), Some(error.message.as_str()));
     assert_eq!(changes, 2);
     assert!(service.claim_sync_runner().is_some());
 }
@@ -13546,7 +13558,11 @@ async fn combine_waits_for_an_inflight_accept_and_rechecks_the_published_job() {
         .await
         .unwrap();
     drop(transition);
-    assert!(combine.await.unwrap_err().contains("pending or failed"));
+    assert!(combine
+        .await
+        .unwrap_err()
+        .message
+        .contains("pending or failed"));
     assert_eq!(service.snapshot().await.unwrap().batches, session.batches);
 }
 
@@ -16168,7 +16184,7 @@ async fn collection_preview_cannot_commit_after_accept_all_freezes_review() {
         )
         .await
         .unwrap_err();
-    assert!(error.contains("Accept All"));
+    assert!(error.message.contains("Accept All"));
     assert!(service
         .snapshot()
         .await
@@ -16218,7 +16234,7 @@ async fn delayed_add_respects_failed_retry_even_when_page_number_changes() {
         )
         .await
         .unwrap_err();
-    assert!(err.contains("pending or failed"));
+    assert!(err.message.contains("pending or failed"));
     assert!(service
         .snapshot()
         .await
@@ -17084,7 +17100,7 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
             ) -> crate::lastfm::page_window::SourcePageFetchResult {
                 Err(self.0.clone())
             }
-            async fn wait(&self, _: &str) -> Result<(), String> {
+            async fn wait(&self, _: &str) -> Result<(), UserMessage> {
                 Err("retry interrupted".into())
             }
         }
@@ -17109,7 +17125,7 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
                 .await
                 .unwrap_err();
         assert_eq!(
-            error,
+            error.message,
             if retry {
                 "retry interrupted"
             } else {
@@ -17326,7 +17342,7 @@ async fn a_bad_final_history_page_cannot_publish_partial_counts_or_remove_a_new_
             snapshot,
         )
         .await;
-        assert!(result.unwrap_err().contains("corrupt"));
+        assert!(result.unwrap_err().message.contains("corrupt"));
         let saved = service.snapshot().await;
         assert_eq!(
             saved.as_ref().map(|s| s.phase),
@@ -17578,6 +17594,7 @@ async fn match_overlay_rejects_corrupt_changes_and_failed_writes_preserve_the_pr
         .set_search_terms("user", "spotify", true)
         .await
         .unwrap_err()
+        .message
         .contains("recovery"));
     let store = ImportSessionStore::new(dir.path());
     assert_eq!(store.load().unwrap().unwrap(), session);
@@ -18012,7 +18029,7 @@ async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
             .set_match("user", "spotify", batch.page, later.clone())
             .await
             .unwrap_err();
-        assert!(blocked.contains("recovery"));
+        assert!(blocked.message.contains("recovery"));
         let restarted = Service::new(dir.path());
         let loaded = restarted.snapshot().await.unwrap();
         assert_eq!(&loaded.matches[&next.source_id], next);
@@ -18472,7 +18489,7 @@ async fn manual_corrections_replay_on_restart_and_sync_failure_blocks_new_edits(
     service.store.fail_next_overlay_parent_sync();
     choose(2).await.unwrap();
     service.wait_for_queued_writes().await;
-    assert!(choose(3).await.unwrap_err().contains("recovery"));
+    assert!(choose(3).await.unwrap_err().message.contains("recovery"));
 }
 
 #[tokio::test]
@@ -18495,7 +18512,7 @@ async fn manual_correction_rejects_an_already_accepted_batch() {
         )
         .await
         .unwrap_err();
-    assert!(reason.contains("pending or failed"), "{reason}");
+    assert!(reason.message.contains("pending or failed"), "{reason}");
 }
 
 #[tokio::test]
@@ -18614,6 +18631,7 @@ async fn accept_all_selects_a_pending_release_under_the_existing_transition() {
         .select_match("user", "spotify", 1, &rows[0].stable_id, &uri)
         .await
         .unwrap_err()
+        .message
         .contains("Accept All"));
     assert!(tokio::time::timeout(
         Duration::from_secs(5),

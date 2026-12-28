@@ -39,10 +39,7 @@ impl Services {
     }
 
     pub async fn import_state(&self) -> Result<ImportStateView, UserMessage> {
-        self.importer()
-            .state(crate::unix_now())
-            .await
-            .map_err(Into::into)
+        self.importer().state(crate::unix_now()).await
     }
 
     pub async fn import_queue(
@@ -56,10 +53,7 @@ impl Services {
             )
             .into());
         }
-        self.importer()
-            .queue(cursor, limit)
-            .await
-            .map_err(Into::into)
+        self.importer().queue(cursor, limit).await
     }
 
     /// `None` when there is nothing to open. A revision that has expired fails

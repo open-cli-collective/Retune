@@ -1,5 +1,6 @@
 //! Frontend-independent history and background sync status.
 use super::review::{model::*, PendingApplies, ReviewProgress};
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -141,10 +142,10 @@ impl LastFmImportSessionV2 {
 
     /// The host must persist a suspension even when the username check fails.
     /// Spotify ownership and source cache validity are checked by the host first.
-    pub fn resume_history(&mut self, username: &str) -> Result<(), String> {
+    pub fn resume_history(&mut self, username: &str) -> Result<(), UserMessage> {
         if self.lastfm_username != username {
             self.suspend_for_account_change();
-            return Err("The saved Last.fm import belongs to a different account; it is suspended for safety.".into());
+            return Err(MessageCode::ImportAccountMismatch.into());
         }
         if self.phase == ImportPhase::Suspended {
             self.phase = if self
@@ -168,7 +169,7 @@ impl LastFmImportSessionV2 {
         &mut self,
         total_pages: u32,
         total_scrobbles: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if self.phase != ImportPhase::Downloading {
             return Ok(());
         }

@@ -4,6 +4,7 @@ use super::{
     review::{collection_selected_albums, decision_batch, model::*},
     storage::DeferredSaves,
 };
+use crate::message::UserMessage;
 use crate::persistence::{LibraryState, OverlayStore, WritePolicy};
 use retune_core::model::{NewTrack, SourceId};
 use std::{
@@ -16,7 +17,7 @@ pub trait SaveHost: Sync {
     /// Keeps the connected Spotify account from changing while it is held.
     type Account: Send;
     /// The limit Spotify applies to library saves right now.
-    fn limit(&self) -> Result<Option<ApplyFailure>, String>;
+    fn limit(&self) -> Result<Option<ApplyFailure>, UserMessage>;
     /// Save the plan's albums and tracks to the Spotify library.
     fn save(
         &self,
@@ -34,7 +35,7 @@ pub trait UpstreamHost: SaveHost {
         account: &Self::Account,
         plan: &ApplyPlan,
     ) -> impl Future<Output = Result<(), ApplyFailure>> + Send;
-    fn review(&self) -> impl Future<Output = Result<Option<Self::Review>, String>> + Send;
+    fn review(&self) -> impl Future<Output = Result<Option<Self::Review>, UserMessage>> + Send;
     fn now(&self) -> u64;
 }
 
@@ -139,7 +140,7 @@ async fn materialize<H: UpstreamHost, S: OverlayStore, P: WritePolicy>(
 pub async fn send_waiting<H: ResendHost, P: WritePolicy>(
     host: &H,
     waiting: &DeferredSaves<P>,
-) -> Result<usize, String> {
+) -> Result<usize, UserMessage> {
     let mut sent = 0;
     while waiting.waiting() > 0 {
         let (mut account, account_id) = host.lock_account().await;

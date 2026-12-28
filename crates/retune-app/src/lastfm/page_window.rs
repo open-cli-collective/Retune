@@ -1,5 +1,6 @@
 //! Concurrent Last.fm fetches with strictly ordered durable checkpoints.
 use super::history::ParsedRecentTracksPage;
+use crate::message::UserMessage;
 use std::future::Future;
 use tokio::task::JoinHandle;
 
@@ -7,9 +8,9 @@ const LASTFM_PAGE_WINDOW_SIZE: u32 = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FetchFailure {
-    AccountMismatch(String),
-    Retryable(String),
-    Permanent(String),
+    AccountMismatch(UserMessage),
+    Retryable(UserMessage),
+    Permanent(UserMessage),
 }
 
 pub type SourcePageFetchResult = Result<ParsedRecentTracksPage, FetchFailure>;
@@ -17,7 +18,7 @@ pub type SourcePageFetchResult = Result<ParsedRecentTracksPage, FetchFailure>;
 #[derive(Debug, PartialEq, Eq)]
 pub enum WindowFailure {
     Fetch(FetchFailure),
-    Checkpoint(String),
+    Checkpoint(UserMessage),
 }
 
 // Dropping a JoinHandle alone detaches its task. Keep even the currently
@@ -39,7 +40,7 @@ where
     F: Fn(u32) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
     C: FnMut(u32, ParsedRecentTracksPage) -> CFut,
-    CFut: Future<Output = Result<(), String>>,
+    CFut: Future<Output = Result<(), UserMessage>>,
 {
     let pages = source_page_window(next_page, total_pages);
     if pages.is_empty() {
@@ -59,9 +60,9 @@ where
         let parsed = (&mut request.0)
             .await
             .map_err(|e| {
-                WindowFailure::Fetch(FetchFailure::Permanent(format!(
-                    "Last.fm page fetch task stopped: {e}"
-                )))
+                WindowFailure::Fetch(FetchFailure::Permanent(
+                    format!("Last.fm page fetch task stopped: {e}").into(),
+                ))
             })?
             .map_err(WindowFailure::Fetch)?;
         checkpoint(page, parsed)

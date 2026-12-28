@@ -1,6 +1,7 @@
 pub(crate) use crate::lastfm::review::normalize_for_match;
 #[cfg(test)]
 pub(crate) use crate::lastfm::review::{aggregate_scrobbles, source_id};
+use crate::message::{MessageCode, UserMessage};
 use std::{future::Future, sync::Arc};
 
 #[cfg(test)]
@@ -29,7 +30,7 @@ pub(super) async fn download_page_window<F, Fut>(
     next_page: u32,
     total_pages: u32,
     fetch: F,
-) -> Result<SourceWindowOutcome, String>
+) -> Result<SourceWindowOutcome, UserMessage>
 where
     F: Fn(u32) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
@@ -86,7 +87,7 @@ impl PageSource for LastFmPageSource {
     async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
         fetch_source_page(&self.lastfm, user, page, from, to).await
     }
-    async fn wait(&self, user: &str) -> Result<(), String> {
+    async fn wait(&self, user: &str) -> Result<(), UserMessage> {
         self.lastfm
             .wait_for_import_retry(user, self.delay)
             .await
@@ -105,15 +106,15 @@ impl LastFmPageSource {
 
 impl HistoryHost for Service {
     type Snapshot = super::service::SessionSnapshot;
-    async fn snapshot(&self) -> Result<Option<Self::Snapshot>, String> {
+    async fn snapshot(&self) -> Result<Option<Self::Snapshot>, UserMessage> {
         self.snapshot_for_work().await
     }
     async fn update(
         &self,
-        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
-    ) -> Result<(), String> {
+        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), UserMessage> + Send,
+    ) -> Result<(), UserMessage> {
         self.mutate_session(|current| {
-            let mut session = current.ok_or("No Last.fm import session is active.")?;
+            let mut session = current.ok_or(MessageCode::ImportNotActive)?;
             edit(&mut session)?;
             Ok((Some(session), ()))
         })
@@ -124,14 +125,15 @@ impl HistoryHost for Service {
         mut before: Self::Snapshot,
         total: u32,
         parsed: ParsedRecentTracksPage,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if before.total_pages.is_none() {
             Arc::make_mut(&mut before.session).total_pages = Some(total);
         }
         let store = self.store.clone();
         crate::tasks::spawn_blocking(move || store.write_page(&before, &parsed))
             .await
-            .map_err(|_| "Last.fm import cache task stopped.".to_string())?
+            .map_err(|_| "Last.fm import cache task stopped.")?
+            .map_err(Into::into)
     }
 }
 

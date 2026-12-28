@@ -10,6 +10,7 @@ use super::{
     storage::{incremental_cache_session, model::LastFmSyncState, ImportSessionStore},
     HistoryV1, JournalRecovery, LibraryTransition,
 };
+use crate::message::{MessageCode, UserMessage};
 
 use crate::persistence::{LibraryState, OverlayStore, WritePolicy};
 use std::{future::Future, sync::Arc};
@@ -22,7 +23,7 @@ async fn prepare_history<S: OverlayStore, P: WritePolicy>(
     library: &LibraryState<S, P>,
     increments: BTreeMap<String, u64>,
     latest: BTreeMap<String, u64>,
-) -> Result<(HistoryV1, Library), String> {
+) -> Result<(HistoryV1, Library), UserMessage> {
     let current = library.read_snapshot();
     let fingerprints = library.fingerprints.clone();
     tokio::task::spawn_blocking(move || {
@@ -55,18 +56,18 @@ pub trait SyncHost: Sync {
     fn committed(&self) -> impl Future<Output = Arc<LastFmSyncState>> + Send;
     fn mutate(
         &self,
-        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), String> + Send,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), UserMessage> + Send,
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
     fn mappings(
         &self,
         username: &str,
         account: Option<&str>,
-    ) -> impl Future<Output = Result<LastFmMappings, String>> + Send;
+    ) -> impl Future<Output = Result<LastFmMappings, UserMessage>> + Send;
     fn refresh(
         &self,
         username: &str,
         account: Option<&str>,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
 }
 
 /// Connector operations for account ownership and local scrobble accounting.
@@ -81,7 +82,7 @@ pub trait ReceiptHost: Sync {
         &self,
         consumed: &[AcceptedScrobbleReceipt],
         through: Option<u64>,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
 }
 
 /// Validate and filter the same committed range used to stage the transaction.
@@ -90,7 +91,7 @@ pub async fn read_incremental_events(
     store: &ImportSessionStore,
     state: &LastFmSyncState,
     username: &str,
-) -> Result<Vec<ExternalScrobble>, String> {
+) -> Result<Vec<ExternalScrobble>, UserMessage> {
     let Some(range) = &state.active else {
         return Ok(Vec::new());
     };
@@ -134,7 +135,7 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
     host: &impl SyncHost,
     connector: &impl ReceiptHost,
     username: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let _reconciliation_guard = host.gate().lock().await;
     let sync_before = host.committed().await;
     let Some(range) = sync_before.active.as_ref() else {
@@ -144,7 +145,8 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
         return Err("Recover the pending Last.fm journal before applying another range.".into());
     }
     if sync_before.lastfm_username.as_deref() != Some(username) {
-        return Err("The Last.fm range belongs to another account.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Last.fm range belongs to another account."));
     }
     if range.next_page != 0 {
         return Err("Last.fm incremental range is not complete.".into());
@@ -152,7 +154,8 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
     let downloaded = read_incremental_events(host.store(), &sync_before, username).await?;
     let (current_user, cached_spotify_account) = connector.accounts().await;
     if current_user.as_deref() != Some(username) {
-        return Err("The Last.fm account changed during incremental reconciliation.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Last.fm account changed during incremental reconciliation."));
     }
 
     if sync_before
@@ -160,7 +163,8 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
         .as_deref()
         .is_some_and(|expected| cached_spotify_account.as_deref() != Some(expected))
     {
-        return Err("The Spotify account changed during incremental reconciliation.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Spotify account changed during incremental reconciliation."));
     }
     if sync_before.spotify_account_id.is_none() && cached_spotify_account.is_some() {
         return Err(
@@ -170,10 +174,11 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
     }
     let _receipt_guard = connector.settle_and_lock().await;
     if connector.accounts().await != (current_user, cached_spotify_account) {
-        return Err("Accounts changed while settling Last.fm submissions.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("Accounts changed while settling Last.fm submissions."));
     }
     let receipts = connector.receipts().await;
-    let mut library_transaction = library.begin_transaction().map_err(|error| error.message)?;
+    let mut library_transaction = library.begin_transaction()?;
     let spotify_account_id = sync_before.spotify_account_id.as_deref();
     let mappings = host.mappings(username, spotify_account_id).await?;
     // A single pass preserves receipt consumption across the boundary.
@@ -213,8 +218,7 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
         .await?;
         library_transaction = library
             .persist_history_in_transaction(library_transaction, after_library, batch)
-            .await
-            .map_err(|error| error.message)?;
+            .await?;
     }
     host.mutate(|state| {
         let staged = match &state.journal {
@@ -265,7 +269,7 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     library: &LibraryState<S, P>,
     host: &impl SyncHost,
     connector: &impl ReceiptHost,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let _reconciliation_guard = host.gate().lock().await;
     let state = host.committed().await;
     let Some(journal) = state.journal.as_ref() else {
@@ -276,16 +280,19 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     }
     let (username, account) = connector.accounts().await;
     if state.lastfm_username != username {
-        return Err("The Last.fm account changed before journal recovery.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Last.fm account changed before journal recovery."));
     }
     if state.spotify_account_id.is_some() && state.spotify_account_id != account {
-        return Err("The Spotify account changed before journal recovery.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Spotify account changed before journal recovery."));
     }
     let _receipt_guard = connector.settle_and_lock().await;
     if connector.accounts().await != (username.clone(), account) {
-        return Err("Accounts changed while settling Last.fm recovery.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("Accounts changed while settling Last.fm recovery."));
     }
-    let library_transaction = library.begin_transaction().map_err(|error| error.message)?;
+    let library_transaction = library.begin_transaction()?;
     let mut recovered = library.snapshot();
     let saved = Arc::clone(&state);
     let (outcome, recovered) = tokio::task::spawn_blocking(move || {
@@ -294,22 +301,26 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
             saved.journal.as_ref().expect("checked journal"),
         )
         .map_err(|e| e.to_string())?;
-        Ok::<_, String>((outcome, recovered))
+        Ok::<_, UserMessage>((outcome, recovered))
     })
     .await
     .map_err(|e| e.to_string())??;
     let library_transaction = match (outcome, &journal.library) {
-        (JournalRecovery::AppliedBefore, LibraryTransition::Incremental { history }) => library
-            .persist_history_in_transaction(library_transaction, recovered, history.batch.clone())
-            .await
-            .map_err(|error| error.message)?,
+        (JournalRecovery::AppliedBefore, LibraryTransition::Incremental { history }) => {
+            library
+                .persist_history_in_transaction(
+                    library_transaction,
+                    recovered,
+                    history.batch.clone(),
+                )
+                .await?
+        }
         // The after image may be readable after a failed fsync. Establish
         // durability again before retiring the only recovery record.
         (JournalRecovery::AlreadyApplied, _) | (_, LibraryTransition::Full { .. }) => {
             library
                 .replace_in_transaction(library_transaction, recovered, ())
-                .await
-                .map_err(|error| error.message)?
+                .await?
                 .0
         }
     };
@@ -353,7 +364,7 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
     host: &impl SyncHost,
     username: &str,
     spotify_account_id: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let _reconciliation_guard = host.gate().lock().await;
     let before = host.committed().await;
     if before.backlog.is_empty() || before.active.is_some() {
@@ -362,7 +373,7 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
     if !before.owns_backlog(username, Some(spotify_account_id)) {
         return Ok(());
     }
-    let library_transaction = library.begin_transaction().map_err(|error| error.message)?;
+    let library_transaction = library.begin_transaction()?;
     let mappings = host.mappings(username, Some(spotify_account_id)).await?;
     let result = reconcile_visible(&before.backlog, &mappings, &library.browse_snapshot(None));
     if result.unresolved == before.backlog {
@@ -390,8 +401,7 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
         .await?;
     let library_transaction = library
         .persist_history_in_transaction(library_transaction, after_library, batch)
-        .await
-        .map_err(|error| error.message)?;
+        .await?;
     host.mutate(|state| state.finish_mapping_sweep(&before, result.unresolved))
         .await?;
     let result = host.refresh(username, Some(spotify_account_id)).await;

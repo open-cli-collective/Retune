@@ -1,5 +1,6 @@
 //! The connected Last.fm account: authorization, scrobbling and the durable
 //! scrobble queue. Hosts open the returned authorization URL themselves.
+use crate::message::{MessageCode, UserMessage};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -32,12 +33,18 @@ pub use listening::ScrobbleMetadata;
 use listening::*;
 use store::*;
 
-pub const PRO_REQUIRED: &str = "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).";
 const AUTH_URL: &str = "https://www.last.fm/api/auth";
-const STORAGE_PROBLEM: &str =
-    "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.";
 pub const CREDENTIAL_SERVICE: &str = "com.rianjs.retune";
 pub const SESSION_ACCOUNT: &str = "lastfm-session";
+fn storage_failed() -> UserMessage {
+    MessageCode::RecoveryRequired.saying(
+        "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.",
+    )
+}
+/// Only this problem ends when the user connects again.
+fn can_reconnect(problem: &UserMessage) -> bool {
+    problem.reason == MessageCode::LastfmSessionExpired
+}
 const RETRY_DELAYS: &[Duration] = &[
     Duration::from_secs(1),
     Duration::from_secs(5),
@@ -60,7 +67,7 @@ pub struct LastFmState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportFetchError {
-    pub message: String,
+    pub message: UserMessage,
     pub retryable: bool,
     pub account_mismatch: bool,
 }
@@ -269,7 +276,7 @@ impl Service {
         })
     }
 
-    pub async fn hydrate(&self) -> Result<(), String> {
+    pub async fn hydrate(&self) -> Result<(), UserMessage> {
         let credentials_available = self.credentials.is_some();
         let session_store = Arc::clone(&self.session_store);
         let pending_store = self.pending_store.clone();
@@ -359,17 +366,21 @@ impl Service {
         (service, executor)
     }
 
-    async fn persist_queue(&self, queue: VecDeque<Scrobble>) -> Result<(), String> {
+    async fn persist_queue(&self, queue: VecDeque<Scrobble>) -> Result<(), UserMessage> {
         let accepted = self.accepted_receipts.lock().await.clone();
         let owner = self.runtime.lock().await.queue_owner.clone();
         self.persist_ledger(queue, accepted, owner).await
     }
 
-    async fn record_storage_result<T>(&self, result: Result<T, String>) -> Result<T, String> {
+    async fn record_storage_result<T>(
+        &self,
+        result: Result<T, UserMessage>,
+    ) -> Result<T, UserMessage> {
         if result.is_err() {
             self.runtime.lock().await.storage_problem = true;
         }
-        result
+        // Last.fm stays unavailable until a restart, whether it was read or written.
+        result.map_err(|error| MessageCode::RecoveryRequired.saying(error.message))
     }
 
     async fn persist_ledger(
@@ -377,7 +388,7 @@ impl Service {
         pending: VecDeque<Scrobble>,
         accepted: Arc<Vec<AcceptedScrobbleReceipt>>,
         owner: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let store = self.queue_store.clone();
         let result = crate::tasks::spawn_blocking(move || {
             store.save_ledger(&ScrobbleLedgerV2 {
@@ -388,54 +399,69 @@ impl Service {
             })
         })
         .await
-        .map_err(|error| format!("Last.fm queue persistence task stopped: {error}"))
+        .map_err(|error| format!("Last.fm queue persistence task stopped: {error}").into())
         .and_then(|result| result);
         self.record_storage_result(result).await
     }
 
-    async fn load_pending(&self) -> Result<Option<String>, String> {
+    async fn load_pending(&self) -> Result<Option<String>, UserMessage> {
         let store = self.pending_store.clone();
         let result = crate::tasks::spawn_blocking(move || store.load())
             .await
-            .map_err(|error| format!("Last.fm pending-token task stopped: {error}"))
+            .map_err(|error| format!("Last.fm pending-token task stopped: {error}").into())
             .and_then(|result| result);
         self.record_storage_result(result).await
     }
 
-    async fn save_pending(&self, token: String) -> Result<(), String> {
+    async fn save_pending(&self, token: String) -> Result<(), UserMessage> {
         let store = self.pending_store.clone();
         let result = crate::tasks::spawn_blocking(move || store.save(&token))
             .await
-            .map_err(|error| format!("Last.fm pending-token task stopped: {error}"))
+            .map_err(|error| format!("Last.fm pending-token task stopped: {error}").into())
             .and_then(|result| result);
         self.record_storage_result(result).await
     }
 
-    async fn clear_pending(&self) -> Result<(), String> {
+    async fn clear_pending(&self) -> Result<(), UserMessage> {
         let store = self.pending_store.clone();
         let result = crate::tasks::spawn_blocking(move || store.clear())
             .await
-            .map_err(|error| format!("Last.fm pending-token task stopped: {error}"))
+            .map_err(|error| format!("Last.fm pending-token task stopped: {error}").into())
             .and_then(|result| result);
         self.record_storage_result(result).await
     }
 
-    async fn save_session(&self, session: LastFmSession) -> Result<(), String> {
+    async fn save_session(&self, session: LastFmSession) -> Result<(), UserMessage> {
         let store = Arc::clone(&self.session_store);
         let result = crate::tasks::spawn_blocking(move || store.save(&session))
             .await
-            .map_err(|error| format!("Last.fm session-store task stopped: {error}"))
+            .map_err(|error| format!("Last.fm session-store task stopped: {error}").into())
             .and_then(|result| result);
         self.record_storage_result(result).await
     }
 
-    async fn clear_session(&self) -> Result<(), String> {
+    async fn clear_session(&self) -> Result<(), UserMessage> {
         let store = Arc::clone(&self.session_store);
         let result = crate::tasks::spawn_blocking(move || store.clear())
             .await
-            .map_err(|error| format!("Last.fm session-store task stopped: {error}"))
+            .map_err(|error| format!("Last.fm session-store task stopped: {error}").into())
             .and_then(|result| result);
         self.record_storage_result(result).await
+    }
+
+    /// What keeps Last.fm from working, once its state is loaded.
+    fn problem(&self, runtime: &Runtime) -> Option<UserMessage> {
+        if self.credentials.is_none() {
+            Some(MessageCode::LastfmNotConfigured.into())
+        } else if runtime.storage_problem {
+            Some(storage_failed())
+        } else if runtime.build_problem {
+            Some(MessageCode::LastfmAppRejected.into())
+        } else if runtime.reconnect_required {
+            Some(MessageCode::LastfmSessionExpired.into())
+        } else {
+            None
+        }
     }
 
     pub async fn state(&self) -> LastFmState {
@@ -450,31 +476,8 @@ impl Service {
             };
         }
         let runtime = self.runtime.lock().await;
-        let (available, problem) = if self.credentials.is_none() {
-            (
-                false,
-                Some("Last.fm is unavailable in this build because its app credentials are not configured.".into()),
-            )
-        } else if runtime.storage_problem {
-            (false, Some(STORAGE_PROBLEM.into()))
-        } else if runtime.build_problem {
-            (
-                false,
-                Some(
-                    "This Retune build cannot use Last.fm because its app identity was rejected."
-                        .into(),
-                ),
-            )
-        } else if runtime.reconnect_required {
-            (
-                true,
-                Some(
-                    "Your Last.fm session expired. Reconnect Last.fm to resume scrobbling.".into(),
-                ),
-            )
-        } else {
-            (true, None)
-        };
+        let problem = self.problem(&runtime);
+        let available = problem.as_ref().is_none_or(can_reconnect);
         LastFmState {
             available,
             connected: available && runtime.session.is_some(),
@@ -488,7 +491,7 @@ impl Service {
                 .flatten(),
             pending: available && runtime.pending.is_some(),
             reconnect_required: available && runtime.reconnect_required,
-            problem,
+            problem: problem.map(|problem| problem.message),
         }
     }
 
@@ -496,9 +499,9 @@ impl Service {
         self.accepted_receipts.lock().await.clone()
     }
 
-    async fn ensure_storage_available(&self) -> Result<(), String> {
+    async fn ensure_storage_available(&self) -> Result<(), UserMessage> {
         if self.runtime.lock().await.storage_problem {
-            Err(STORAGE_PROBLEM.into())
+            Err(storage_failed())
         } else {
             Ok(())
         }
@@ -520,7 +523,7 @@ impl Service {
         &self,
         consumed: &[AcceptedScrobbleReceipt],
         through: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if consumed.is_empty() && through.is_none() {
             return Ok(());
         }
@@ -546,7 +549,7 @@ impl Service {
         &self,
         consumed: &[AcceptedScrobbleReceipt],
         through: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let _reconciliation_io = self.reconciliation_guard().await;
         self.prune_accepted_receipts_locked(consumed, through).await
     }
@@ -555,10 +558,10 @@ impl Service {
         &self,
         username: &str,
         operation: F,
-    ) -> Result<Option<T>, String>
+    ) -> Result<Option<T>, UserMessage>
     where
         F: FnOnce() -> Fut + Send,
-        Fut: Future<Output = Result<T, String>> + Send,
+        Fut: Future<Output = Result<T, UserMessage>> + Send,
         T: Send,
     {
         self.ensure_available().await?;
@@ -598,19 +601,25 @@ impl Service {
             .as_ref()
             .map(|session| session.username == username);
         let (message, account_mismatch) = if self.shutting_down.load(Ordering::Acquire) {
-            (
-                "Retune closed during the Last.fm download. It continues from here.",
-                false,
-            )
+            let message = "Retune closed during the Last.fm download. It continues from here.";
+            (message.into(), false)
         } else {
             match connected {
                 Some(true) => return None,
-                Some(false) => ("A different Last.fm account is connected.", true),
-                None => ("Last.fm is disconnected. Reconnect it to continue.", false),
+                Some(false) => (
+                    MessageCode::ImportAccountMismatch
+                        .saying("A different Last.fm account is connected."),
+                    true,
+                ),
+                None => (
+                    MessageCode::LastfmNotConnected
+                        .saying("Last.fm is disconnected. Reconnect it to continue."),
+                    false,
+                ),
             }
         };
         Some(ImportFetchError {
-            message: message.into(),
+            message,
             retryable: false,
             account_mismatch,
         })
@@ -672,7 +681,7 @@ impl Service {
         }
     }
 
-    pub async fn connect(self: &Arc<Self>) -> Result<(Url, LastFmState), String> {
+    pub async fn connect(self: &Arc<Self>) -> Result<(Url, LastFmState), UserMessage> {
         self.ensure_available().await?;
         let payload = match self.post("auth.getToken", vec![], None).await {
             Ok(payload) => payload,
@@ -680,7 +689,10 @@ impl Service {
         };
         let token = response_text(&payload, &["token"])
             .filter(|token| !token.is_empty())
-            .ok_or_else(|| "Last.fm did not return an authorization token.".to_string())?;
+            .ok_or_else(|| {
+                MessageCode::LastfmSignInFailed
+                    .saying("Last.fm did not return an authorization token.")
+            })?;
         let _credential_io = self.credential_io.lock().await;
         self.ensure_storage_available().await?;
         self.save_pending(token.clone()).await?;
@@ -689,7 +701,9 @@ impl Service {
             runtime.pending = Some(token.clone());
             runtime.reconnect_required = false;
         }
-        let mut url = Url::parse(AUTH_URL).map_err(|_| "Last.fm authorization URL is invalid.")?;
+        let mut url = Url::parse(AUTH_URL).map_err(|_| {
+            MessageCode::LastfmSignInFailed.saying("Last.fm authorization URL is invalid.")
+        })?;
         url.query_pairs_mut()
             .append_pair(
                 "api_key",
@@ -704,12 +718,12 @@ impl Service {
         Ok((url, self.state().await))
     }
 
-    pub async fn finish(self: &Arc<Self>) -> Result<bool, String> {
+    pub async fn finish(self: &Arc<Self>) -> Result<bool, UserMessage> {
         self.ensure_available().await?;
         let token = self
             .current_pending()
             .await?
-            .ok_or_else(|| "Start Last.fm authorization first.".to_string())?;
+            .ok_or(MessageCode::LastfmSignInNotStarted)?;
         let payload = match self
             .post(
                 "auth.getSession",
@@ -719,26 +733,30 @@ impl Service {
             .await
         {
             Ok(payload) => payload,
-            Err(Failure::Api(14)) => return Err("Allow Retune on Last.fm first.".into()),
+            Err(Failure::Api(14)) => return Err(MessageCode::LastfmSignInNotAllowed.into()),
             // This token will never work, so the next step is a new one.
             Err(Failure::Api(4 | 15)) => {
                 self.discard_pending(token).await?;
-                return Err("That Last.fm sign-in expired. Connect again.".into());
+                return Err(MessageCode::LastfmSignInExpired.into());
             }
             Err(error) => return Err(self.handle_failure(error).await),
         };
         let session = LastFmSession {
             username: response_text(&payload, &["session", "name"])
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| "Last.fm did not return a username.".to_string())?,
+                .ok_or_else(|| {
+                    MessageCode::LastfmSignInFailed.saying("Last.fm did not return a username.")
+                })?,
             key: response_text(&payload, &["session", "key"])
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| "Last.fm did not return a session key.".to_string())?,
+                .ok_or_else(|| {
+                    MessageCode::LastfmSignInFailed.saying("Last.fm did not return a session key.")
+                })?,
         };
         self.finish_authentication(token, session).await
     }
 
-    async fn current_pending(&self) -> Result<Option<String>, String> {
+    async fn current_pending(&self) -> Result<Option<String>, UserMessage> {
         let pending = self.runtime.lock().await.pending.clone();
         let pending = match pending {
             Some(token) => Some(token),
@@ -748,7 +766,7 @@ impl Service {
     }
 
     /// Forgets a token that Last.fm refused, unless a newer one replaced it.
-    async fn discard_pending(self: &Arc<Self>, token: String) -> Result<(), String> {
+    async fn discard_pending(self: &Arc<Self>, token: String) -> Result<(), UserMessage> {
         let service = Arc::clone(self);
         // A cancelled caller must not let a new sign-in save its token before
         // this one is deleted.
@@ -775,14 +793,14 @@ impl Service {
         self: &Arc<Self>,
         token: String,
         session: LastFmSession,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, UserMessage> {
         let service = Arc::clone(self);
         crate::tasks::spawn(async move {
             let _credential_io = service.credential_io.lock().await;
             service.ensure_storage_available().await?;
             // The user may have disconnected or started over while Last.fm answered.
             if service.current_pending().await? != Some(token) {
-                return Err("That Last.fm sign-in was cancelled or replaced.".into());
+                return Err(MessageCode::LastfmSignInReplaced.into());
             }
             let previous_username = service
                 .runtime
@@ -798,7 +816,7 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
-    async fn commit_session(&self, session: LastFmSession) -> Result<(), String> {
+    async fn commit_session(&self, session: LastFmSession) -> Result<(), UserMessage> {
         let previous_session = self.runtime.lock().await.session.clone();
         self.save_session(session.clone()).await?;
         if let Err(error) = self.reconcile_queue_owner(&session.username).await {
@@ -808,7 +826,7 @@ impl Service {
             };
             if let Err(rollback_error) = rollback {
                 self.runtime.lock().await.storage_problem = true;
-                return Err(format!("{error} {rollback_error}"));
+                return Err(error.worded(|error| format!("{error} {rollback_error}")));
             }
             return Err(error);
         }
@@ -828,7 +846,7 @@ impl Service {
         Ok(())
     }
 
-    pub async fn disconnect(self: &Arc<Self>) -> Result<LastFmState, String> {
+    pub async fn disconnect(self: &Arc<Self>) -> Result<LastFmState, UserMessage> {
         self.ensure_available().await?;
         let service = Arc::clone(self);
         crate::tasks::spawn(async move { service.disconnect_owned().await })
@@ -836,7 +854,7 @@ impl Service {
             .map_err(|error| error.to_string())?
     }
 
-    async fn disconnect_owned(&self) -> Result<LastFmState, String> {
+    async fn disconnect_owned(&self) -> Result<LastFmState, UserMessage> {
         let empty = VecDeque::new();
         let _credential_io = self.credential_io.lock().await;
         let _reconciliation_io = self.reconciliation_guard().await;
@@ -916,7 +934,8 @@ impl Service {
         if !errors.is_empty() {
             log::error!("Last.fm local persistence failed while disconnecting");
             self.emit_state().await;
-            return Err(errors.join(" "));
+            let errors = errors.iter().map(|error| error.message.as_str());
+            return Err(MessageCode::RecoveryRequired.saying(errors.collect::<Vec<_>>().join(" ")));
         }
         log::info!("Last.fm disconnected");
         self.emit_state().await;
@@ -948,14 +967,13 @@ impl Service {
         }
     }
 
-    async fn ensure_available(&self) -> Result<(), String> {
-        let state = self.state().await;
-        if state.available {
-            Ok(())
-        } else {
-            Err(state
-                .problem
-                .unwrap_or_else(|| "Last.fm is unavailable in this build.".into()))
+    async fn ensure_available(&self) -> Result<(), UserMessage> {
+        if self.hydration.load(Ordering::Acquire) != HYDRATION_READY {
+            return Err(MessageCode::LastfmLoading.saying("Retune is still loading Last.fm state."));
+        }
+        match self.problem(&*self.runtime.lock().await) {
+            Some(problem) if !can_reconnect(&problem) => Err(problem),
+            _ => Ok(()),
         }
     }
 
@@ -1431,7 +1449,7 @@ impl Service {
         true
     }
 
-    async fn handle_failure(self: &Arc<Self>, failure: Failure) -> String {
+    async fn handle_failure(self: &Arc<Self>, failure: Failure) -> UserMessage {
         match failure {
             Failure::Api(10 | 13 | 26) => {
                 let mut runtime = self.runtime.lock().await;
@@ -1439,15 +1457,15 @@ impl Service {
                 drop(runtime);
                 log_build_failure(failure);
                 self.emit_state().await;
-                "This Retune build cannot use Last.fm because its app identity was rejected.".into()
+                MessageCode::LastfmAppRejected.into()
             }
             Failure::Api(11 | 16 | 29) | Failure::Network | Failure::Http(500..=599) => {
                 log::warn!("Last.fm temporary service or network error");
-                "Last.fm is temporarily unavailable. Try again later.".into()
+                MessageCode::LastfmUnavailable.into()
             }
             Failure::Api(33) => {
                 log::warn!("Last.fm API key owner requires Pro for this method (33)");
-                PRO_REQUIRED.into()
+                MessageCode::LastfmProRequired.into()
             }
             Failure::Api(9) => {
                 let session = self.runtime.lock().await.session.clone();
@@ -1457,19 +1475,19 @@ impl Service {
                 log::info!("Last.fm reconnect required");
                 log::warn!("Last.fm session expired; reconnect required");
                 self.emit_state().await;
-                "Your Last.fm session expired. Reconnect Last.fm to resume scrobbling.".into()
+                MessageCode::LastfmSessionExpired.into()
             }
             failure @ (Failure::Api(_) | Failure::Http(_) | Failure::Response) => {
                 log::warn!(
                     "Last.fm request permanently rejected (code {:?})",
                     failure.code()
                 );
-                "Last.fm could not complete that request.".into()
+                MessageCode::LastfmRefused.into()
             }
         }
     }
 
-    async fn reconcile_queue_owner(&self, username: &str) -> Result<(), String> {
+    async fn reconcile_queue_owner(&self, username: &str) -> Result<(), UserMessage> {
         let _reconciliation_io = self.reconciliation_guard().await;
         let _queue_io = self.queue_io.lock().await;
         self.ensure_storage_available().await?;
@@ -1562,8 +1580,8 @@ impl super::publication::HistoryOwner for Service {
     async fn commit(
         &self,
         user: &str,
-        write: impl std::future::Future<Output = Result<(), String>> + Send,
-    ) -> Result<bool, String> {
+        write: impl std::future::Future<Output = Result<(), UserMessage>> + Send,
+    ) -> Result<bool, UserMessage> {
         Ok(self.with_import_owner(user, || write).await?.is_some())
     }
 }
@@ -1642,11 +1660,11 @@ mod tests {
     }
 
     impl SessionStore for BlockingSessionStore {
-        fn load(&self) -> Result<Option<LastFmSession>, String> {
+        fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
             self.inner.load()
         }
 
-        fn save(&self, session: &LastFmSession) -> Result<(), String> {
+        fn save(&self, session: &LastFmSession) -> Result<(), UserMessage> {
             self.inner.save(session)?;
             if let Some(blocker) = &self.save_blocker {
                 blocker.pause();
@@ -1654,7 +1672,7 @@ mod tests {
             Ok(())
         }
 
-        fn clear(&self) -> Result<(), String> {
+        fn clear(&self) -> Result<(), UserMessage> {
             self.inner.clear()?;
             if let Some(blocker) = &self.clear_blocker {
                 blocker.pause();
@@ -1725,8 +1743,8 @@ mod tests {
             Some("Retune is still loading Last.fm state.")
         );
         assert_eq!(
-            service.disconnect().await.unwrap_err(),
-            "Retune is still loading Last.fm state."
+            service.disconnect().await.unwrap_err().reason,
+            MessageCode::LastfmLoading
         );
 
         release.send(()).unwrap();
@@ -1738,15 +1756,15 @@ mod tests {
     struct FailingClearSessionStore;
 
     impl SessionStore for FailingClearSessionStore {
-        fn load(&self) -> Result<Option<LastFmSession>, String> {
+        fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
             Ok(None)
         }
 
-        fn save(&self, _session: &LastFmSession) -> Result<(), String> {
+        fn save(&self, _session: &LastFmSession) -> Result<(), UserMessage> {
             Ok(())
         }
 
-        fn clear(&self) -> Result<(), String> {
+        fn clear(&self) -> Result<(), UserMessage> {
             Err("session clear failed".into())
         }
     }
@@ -1756,15 +1774,15 @@ mod tests {
     }
 
     impl SessionStore for FailingClearAndRollbackSessionStore {
-        fn load(&self) -> Result<Option<LastFmSession>, String> {
+        fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
             Ok(None)
         }
 
-        fn save(&self, _session: &LastFmSession) -> Result<(), String> {
+        fn save(&self, _session: &LastFmSession) -> Result<(), UserMessage> {
             Ok(())
         }
 
-        fn clear(&self) -> Result<(), String> {
+        fn clear(&self) -> Result<(), UserMessage> {
             fs::remove_file(&self.ledger_path).unwrap();
             fs::create_dir(&self.ledger_path).unwrap();
             Err("session clear failed".into())
@@ -1776,15 +1794,15 @@ mod tests {
     }
 
     impl SessionStore for FailingSaveSessionStore {
-        fn load(&self) -> Result<Option<LastFmSession>, String> {
+        fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
             Ok(Some(self.session.clone()))
         }
 
-        fn save(&self, _session: &LastFmSession) -> Result<(), String> {
+        fn save(&self, _session: &LastFmSession) -> Result<(), UserMessage> {
             Err("session save failed".into())
         }
 
-        fn clear(&self) -> Result<(), String> {
+        fn clear(&self) -> Result<(), UserMessage> {
             Ok(())
         }
     }
@@ -1936,14 +1954,14 @@ mod tests {
 
         assert_eq!(
             service
-                .with_import_owner("user", || async { Ok::<_, String>(7) })
+                .with_import_owner("user", || async { Ok::<_, UserMessage>(7) })
                 .await
                 .unwrap(),
             Some(7)
         );
         assert_eq!(
             service
-                .with_import_owner("other", || async { Ok::<_, String>(7) })
+                .with_import_owner("other", || async { Ok::<_, UserMessage>(7) })
                 .await
                 .unwrap(),
             None
@@ -2059,7 +2077,7 @@ mod tests {
                     .with_import_owner("user", || async move {
                         started.notify_one();
                         release.notified().await;
-                        Ok::<_, String>(())
+                        Ok::<_, UserMessage>(())
                     })
                     .await
             })
@@ -2246,16 +2264,16 @@ mod tests {
         // Not allowed yet: the same sign-in can still finish.
         executor.queue_json(serde_json::json!({"error": 14}));
         assert_eq!(
-            service.finish().await.unwrap_err(),
-            "Allow Retune on Last.fm first."
+            service.finish().await.unwrap_err().reason,
+            MessageCode::LastfmSignInNotAllowed
         );
         assert!(service.state().await.pending);
 
         for code in [15, 4] {
             executor.queue_json(serde_json::json!({"error": code}));
             assert_eq!(
-                service.finish().await.unwrap_err(),
-                "That Last.fm sign-in expired. Connect again."
+                service.finish().await.unwrap_err().reason,
+                MessageCode::LastfmSignInExpired
             );
             assert!(!service.state().await.pending);
             assert!(service.load_pending().await.unwrap().is_none());
@@ -2322,8 +2340,8 @@ mod tests {
             held.release.notify_one();
 
             assert_eq!(
-                finish.await.unwrap().unwrap_err(),
-                "That Last.fm sign-in was cancelled or replaced."
+                finish.await.unwrap().unwrap_err().reason,
+                MessageCode::LastfmSignInReplaced
             );
             let state = service.state().await;
             assert_eq!((state.connected, state.pending), (false, replaced));
@@ -3276,7 +3294,7 @@ mod tests {
 
             let message = service.handle_failure(Failure::Api(9)).await;
 
-            assert!(message.contains("expired"));
+            assert!(message.message.contains("expired"));
             let runtime = service.runtime.lock().await;
             assert!(runtime.session.is_none());
             assert!(runtime.reconnect_required);
@@ -3284,6 +3302,31 @@ mod tests {
             assert!(service.session_store.load().unwrap().is_none());
             assert_eq!(service.queue_store.load().unwrap(), queued);
         });
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_that_cannot_be_cleared_offers_no_reconnect() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = Service::new_for_test(directory.path(), true, true);
+        let inner = Arc::get_mut(&mut service).unwrap();
+        inner.credentials = Some(Credentials {
+            api_key: "test-key".into(),
+            shared_secret: "test-secret".into(),
+        });
+        inner.session_store = Arc::new(FailingClearSessionStore);
+        service.runtime.lock().await.session = Some(LastFmSession {
+            username: "user".into(),
+            key: "expired".into(),
+        });
+
+        let expired = service.handle_failure(Failure::Api(9)).await;
+        assert_eq!(expired.reason, MessageCode::LastfmSessionExpired);
+        assert!(service.runtime.lock().await.reconnect_required);
+        let state = service.state().await;
+        assert_eq!((state.available, state.reconnect_required), (false, false));
+        assert_eq!(state.problem, Some(storage_failed().message));
+        let refused = service.connect().await.unwrap_err();
+        assert_eq!(refused, storage_failed());
     }
 
     #[test]
@@ -3309,7 +3352,7 @@ mod tests {
 
             let message = service.handle_failure(Failure::Api(10)).await;
 
-            assert!(message.contains("app identity"));
+            assert!(message.message.contains("app identity"));
             let runtime = service.runtime.lock().await;
             assert!(runtime.build_problem);
             assert!(runtime

@@ -8,6 +8,7 @@ use super::{
     },
     storage::ImportSessionStore,
 };
+use crate::message::{MessageCode, UserMessage};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -48,25 +49,29 @@ impl SessionWrite {
         });
     }
 
-    pub fn persist(self, store: &ImportSessionStore, session: &Session) -> Result<(), String> {
+    pub fn persist(self, store: &ImportSessionStore, session: &Session) -> Result<(), UserMessage> {
         match self {
-            Self::Draft => return store.save_drafts_or_checkpoint(session),
+            Self::Draft => return store.save_drafts_or_checkpoint(session).map_err(not_saved),
             Self::Checkpoint => {}
             Self::Matches(ids) => {
                 let mut updates = BTreeMap::new();
                 for id in ids {
                     let Some(result) = session.matches.get(&id) else {
-                        return store.save(session);
+                        return store.save(session).map_err(not_saved);
                     };
                     updates.insert(id, result.clone());
                 }
-                if store.save_matches(session, &updates)? {
+                if store.save_matches(session, &updates).map_err(not_saved)? {
                     return Ok(());
                 }
             }
         }
-        store.save(session)
+        store.save(session).map_err(not_saved)
     }
+}
+
+fn not_saved(error: String) -> UserMessage {
+    MessageCode::ChangeNotSaved.saying(error)
 }
 
 pub struct SessionMutation(Change);
@@ -81,22 +86,22 @@ impl Change {
         self,
         previous: Option<Arc<Session>>,
         store: &ImportSessionStore,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, UserMessage> {
         match self {
             Self::Replace(next, edit) => {
                 if let Some(session) = &next {
-                    store.save(session)?;
+                    store.save(session).map_err(not_saved)?;
                 }
                 Ok(Self::Replace(next, edit))
             }
             Self::Matches(page, updates) => {
                 let session = previous.expect("validated resident match session");
-                if store.save_matches(&session, &updates)? {
+                if store.save_matches(&session, &updates).map_err(not_saved)? {
                     return Ok(Self::Matches(page, updates));
                 }
                 let mut next = Box::new((*session).clone());
                 next.matches.extend(updates);
-                store.save(&next)?;
+                store.save(&next).map_err(not_saved)?;
                 Ok(Self::Replace(Some(next), QueueEdit::Display(page)))
             }
         }
@@ -141,18 +146,19 @@ impl SessionMutation {
         batch_id: u32,
         results: Vec<MatchResult>,
         persisted_default_count_mode: Option<CountMode>,
-    ) -> Result<Option<Self>, String> {
-        let session = previous.ok_or("No Last.fm import session is active.")?;
+    ) -> Result<Option<Self>, UserMessage> {
+        let session = previous.ok_or(MessageCode::ImportNotActive)?;
         if session.lastfm_username != username
             || (session.spotify_account_id.is_some()
                 && session.spotify_account_id.as_deref() != Some(spotify_account_id))
             || !review_phase_allowed(session.phase)
         {
-            return Err("The Last.fm import is no longer active for this account or phase.".into());
+            return Err(MessageCode::ImportNotActive
+                .saying("The Last.fm import is no longer active for this account or phase."));
         }
         let batches = review_batches_for_read(session);
         let Some(batch) = batches.iter().find(|batch| batch.page == batch_id) else {
-            return Err("Unknown Last.fm import review batch.".into());
+            return Err(MessageCode::ImportBatchNotFound.into());
         };
 
         let foreign = if results.len() <= 1 {
@@ -166,12 +172,14 @@ impl SessionMutation {
                 .any(|result| !sources.contains(&result.source_id))
         };
         if foreign {
-            return Err("A match does not belong to this review batch.".into());
+            return Err(MessageCode::ImportReviewChanged
+                .saying("A match does not belong to this review batch."));
         }
         if session.collection_album_matches.contains_key(&batch_id)
             && results.iter().any(MatchResult::includes_release)
         {
-            return Err("Release matching is unavailable after switching to album matches.".into());
+            return Err(MessageCode::ImportUsesAlbumMatches
+                .saying("Release matching is unavailable after switching to album matches."));
         }
 
         let mut updates = BTreeMap::new();
@@ -210,9 +218,9 @@ pub async fn commit<L: Send + Sync + 'static, R: Send + 'static>(
     gate: OwnedMutexGuard<()>,
     current: &Arc<Mutex<SessionResidency<L>>>,
     store: &ImportSessionStore,
-    prepare: impl FnOnce(Option<&Session>) -> Result<(Option<SessionMutation>, R), String>,
+    prepare: impl FnOnce(Option<&Session>) -> Result<(Option<SessionMutation>, R), UserMessage>,
     recovery_required: impl FnOnce() + Send + 'static,
-) -> Result<R, String> {
+) -> Result<R, UserMessage> {
     let previous = match &*current.lock().await {
         SessionResidency::Resident(session, _) => session.clone(),
         _ => unreachable!("Last.fm session must be resident under persistence gate"),
@@ -238,12 +246,12 @@ pub async fn commit<L: Send + Sync + 'static, R: Send + 'static>(
                     .map_err(|error| format!("Last.fm import publication task stopped: {error}"))?;
                 current.lock().await.publish(Some(next), edit);
             }
-            Ok::<_, String>(())
+            Ok::<_, UserMessage>(())
         }
         .await
         .inspect_err(|_| recovery_required())?;
         drop(gate);
-        Ok::<_, String>(result)
+        Ok::<_, UserMessage>(result)
     })
     .await
     .map_err(|error| error.to_string())?

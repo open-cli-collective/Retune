@@ -31,7 +31,7 @@ fn checkpoint_is_private_before_copying() {
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
 }
 
-fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
+fn checkpoint(path: &Path, query: Option<String>) -> Result<(), UserMessage> {
     // Even loading can repair or set aside a bad checkpoint. Only ever touch a sandbox.
     let (dir, mut output) = sandbox().map_err(|e| e.to_string())?;
     let copy = dir.path().join("lastfm-import.json");
@@ -107,7 +107,7 @@ const APP_DATA: [&str; 9] = [
 
 /// Opens a real library the way the desktop does and browses it. Startup can
 /// finish interrupted writes, so it only ever sees a private copy.
-fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
+fn app_data(source: &Path, query: Option<String>) -> Result<(), UserMessage> {
     use crate::{
         library_view::{BrowseTracks, Projection},
         startup,
@@ -123,7 +123,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
         match fs::copy(source.join(name), dir.path().join(name)) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Could not copy {name}: {error}")),
+            Err(error) => return Err(format!("Could not copy {name}: {error}").into()),
         }
     }
     let start = Instant::now();

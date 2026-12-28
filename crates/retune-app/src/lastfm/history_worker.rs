@@ -3,6 +3,7 @@ use super::{
     reconciliation::ImportOwnerPhase,
     review::model::{ImportPhase, LastFmImportSessionV2},
 };
+use crate::message::{MessageCode, UserMessage};
 use std::{future::Future, ops::Deref};
 
 pub enum HistoryResume {
@@ -13,7 +14,7 @@ pub enum HistoryResume {
 
 pub async fn resume_history(
     owner: Option<ImportOwnerPhase>,
-    identity: impl Future<Output = Result<String, String>>,
+    identity: impl Future<Output = Result<String, UserMessage>>,
 ) -> HistoryResume {
     let Some(owner) = owner else {
         return HistoryResume::Idle;
@@ -43,17 +44,17 @@ use std::sync::Arc;
 /// before its cursor is acknowledged, even when a worker is cancelled.
 pub trait HistoryHost: Sync {
     type Snapshot: Deref<Target = LastFmImportSessionV2> + Send;
-    fn snapshot(&self) -> impl Future<Output = Result<Option<Self::Snapshot>, String>> + Send;
+    fn snapshot(&self) -> impl Future<Output = Result<Option<Self::Snapshot>, UserMessage>> + Send;
     fn update(
         &self,
-        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), UserMessage> + Send,
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
     fn cache(
         &self,
         before: Self::Snapshot,
         total: u32,
         parsed: ParsedRecentTracksPage,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
 }
 
 /// Bind page responses and errors to the snapshot that issued the request.
@@ -74,7 +75,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
             cutoff: session.history_to,
         }
     }
-    fn check(&self, s: &LastFmImportSessionV2) -> Result<(), String> {
+    fn check(&self, s: &LastFmImportSessionV2) -> Result<(), UserMessage> {
         if s.cache_id != self.cache_id
             || s.lastfm_username != self.user.as_ref()
             || s.spotify_account_id != self.spotify_account_id
@@ -87,13 +88,14 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
     async fn edit(
         &self,
         phase: ImportPhase,
-        change: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), UserMessage> + Send,
+    ) -> Result<(), UserMessage> {
         self.host
             .update(|s| {
                 self.check(s)?;
                 if s.phase != phase {
-                    return Err("Last.fm history download is no longer active.".into());
+                    return Err(MessageCode::ImportNotActive
+                        .saying("Last.fm history download is no longer active."));
                 }
                 change(s)
             })
@@ -103,12 +105,12 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         &self,
         page: u32,
         mut parsed: ParsedRecentTracksPage,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let before = self
             .host
             .snapshot()
             .await?
-            .ok_or("No Last.fm import session is active.")?;
+            .ok_or(MessageCode::ImportNotActive)?;
         self.check(&before)?;
         let Some(checkpoint) = HistoryCheckpoint::prepare(&before, page, &mut parsed)? else {
             return Ok(());
@@ -119,14 +121,14 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         self.edit(ImportPhase::Downloading, |s| checkpoint.acknowledge(s))
             .await
     }
-    async fn suspend(&self) -> Result<(), String> {
+    async fn suspend(&self) -> Result<(), UserMessage> {
         self.edit(ImportPhase::Downloading, |s| {
             s.suspend_for_account_change();
             Ok(())
         })
         .await
     }
-    async fn failure(&self, failure: FetchFailure) -> Result<SourceWindowOutcome, String> {
+    async fn failure(&self, failure: FetchFailure) -> Result<SourceWindowOutcome, UserMessage> {
         match failure {
             FetchFailure::Permanent(message) => Err(message),
             FetchFailure::AccountMismatch(_) => {
@@ -141,7 +143,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                         .filter(|e| e.retryable)
                         .map_or(1, |e| e.attempt.saturating_add(1));
                     s.retryable_error = Some(RetryableError {
-                        message,
+                        message: message.message,
                         attempt,
                         retryable: true,
                     });
@@ -157,7 +159,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         page: u32,
         total: u32,
         fetch: F,
-    ) -> Result<SourceWindowOutcome, String>
+    ) -> Result<SourceWindowOutcome, UserMessage>
     where
         F: Fn(u32) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
@@ -168,7 +170,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
             Err(WindowFailure::Fetch(failure)) => self.failure(failure).await,
         }
     }
-    async fn probe(&self, source: &impl PageSource) -> Result<SourceWindowOutcome, String> {
+    async fn probe(&self, source: &impl PageSource) -> Result<SourceWindowOutcome, UserMessage> {
         let parsed = match source.fetch(&self.user, 1, 0, self.cutoff).await {
             Ok(parsed) => parsed,
             Err(error) => return self.failure(error).await,
@@ -198,7 +200,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         first: H::Snapshot,
         source: &impl PageSource,
         changed: &mut impl FnMut() -> F,
-    ) -> Result<Option<H::Snapshot>, String> {
+    ) -> Result<Option<H::Snapshot>, UserMessage> {
         let mut first = Some(first);
         loop {
             let session = match first.take() {
@@ -248,21 +250,22 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
 pub async fn drive_history<
     H: HistoryHost,
     F: Future<Output = ()>,
-    A: Future<Output = Result<(), String>>,
+    A: Future<Output = Result<(), UserMessage>>,
 >(
     host: &H,
     source: &impl PageSource,
     username: &str,
     aggregate: impl FnOnce(H::Snapshot) -> A,
     mut changed: impl FnMut() -> F,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let result = async {
         let Some(session) = host.snapshot().await? else {
             return Ok(());
         };
         let job = HistoryDownload::new(host, &session);
         if username != job.user.as_ref() {
-            return Err("Last.fm history runner belongs to another account.".into());
+            return Err(MessageCode::ImportAccountMismatch
+                .saying("Last.fm history runner belongs to another account."));
         }
         let (phase, result) = match job.download(session, source, &mut changed).await {
             Ok(Some(ready)) => (ImportPhase::Aggregating, aggregate(ready).await),
@@ -272,7 +275,7 @@ pub async fn drive_history<
         if let Err(message) = result {
             job.edit(phase, |s| {
                 s.retryable_error = Some(RetryableError {
-                    message,
+                    message: message.message,
                     attempt: 0,
                     retryable: false,
                 });

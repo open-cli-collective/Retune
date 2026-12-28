@@ -1,6 +1,7 @@
 //! The Last.fm importer: download, matching, review and apply for one account.
 //! `UseCases` is the whole interactive surface; hosts add windows or prompts.
 pub(crate) use crate::lastfm::review::*;
+use crate::message::{MessageCode, UserMessage};
 use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
@@ -28,10 +29,10 @@ use crate::lastfm::storage::{self as store, cluster_store, LASTFM_SYNC_VERSION};
 fn clear_search_quota(
     cooldown_store: &crate::store::FsCooldownStore,
     source: retune_spotify::client::SearchSource,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     cooldown_store
         .clear_quota_after_search(source, crate::unix_now())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string().into())
 }
 
 mod application;
@@ -138,7 +139,7 @@ use store::{
 pub async fn history_cutoff(
     settings: &crate::store::SettingsState,
     username: &str,
-) -> Result<u64, String> {
+) -> Result<u64, UserMessage> {
     let (cutoff, _) = settings
         .mutate(
             |settings| {
@@ -155,8 +156,7 @@ pub async fn history_cutoff(
             },
             |_, _| Ok(()),
         )
-        .await
-        .map_err(|error| error.message)?;
+        .await?;
     Ok(cutoff)
 }
 
@@ -176,12 +176,12 @@ fn state_view(session: Option<&LastFmImportSessionV2>) -> ImportStateView {
 
 pub async fn lastfm_username(
     lastfm: &crate::lastfm::connection::Service,
-) -> Result<String, String> {
+) -> Result<String, UserMessage> {
     lastfm
         .state()
         .await
         .username
-        .ok_or_else(|| "Connect Last.fm before importing its history.".to_string())
+        .ok_or_else(|| MessageCode::LastfmNotConnected.into())
 }
 
 /// Only a different connected account stops an import. One that cannot be
@@ -209,7 +209,7 @@ async fn ensure_import_readable(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-) -> Result<bool, String> {
+) -> Result<bool, UserMessage> {
     let Some(owner) = service.owner_phase().await else {
         return Ok(true);
     };
@@ -231,7 +231,7 @@ async fn ensure_import_readable(
 async fn current_import_view(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     read_for_import_owner(service, lastfm, || service.state()).await
 }
 
@@ -239,7 +239,7 @@ async fn read_for_import_owner<T: Send, F: Future<Output = T> + Send>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     read: impl Fn() -> F + Sync,
-) -> Result<T, String> {
+) -> Result<T, UserMessage> {
     let Some(owner) = service.owner_phase().await else {
         return Ok(read().await);
     };
@@ -256,7 +256,7 @@ async fn read_for_import_owner<T: Send, F: Future<Output = T> + Send>(
 pub(crate) async fn check_progress_owner(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     read_for_import_owner(service, lastfm, || std::future::ready(())).await
 }
 
@@ -272,17 +272,17 @@ pub(crate) async fn recover_before_apply_job(
     lastfm: &Arc<crate::lastfm::connection::Service>,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     service: &Service,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     recover_pending_incremental_journal(library, lastfm, spotify_membership, service).await
 }
 
 async fn prepare_accept_all_batches<F, Fut>(
     service: &Service,
     mut prepare: F,
-) -> Result<AcceptAllSummary, String>
+) -> Result<AcceptAllSummary, UserMessage>
 where
     F: FnMut(u32, String, String) -> Fut,
-    Fut: Future<Output = Result<(), String>>,
+    Fut: Future<Output = Result<(), UserMessage>>,
 {
     // Keep the session resident but release the read lock before matching.
     let (requests, _lease) = service
@@ -311,9 +311,9 @@ async fn select_best_matches_for_batch(
     batch_id: u32,
     artist: &str,
     album: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let collection_shaped = page.collection_shaped;
     let mut selected_album_uris = BTreeSet::new();
@@ -356,7 +356,7 @@ async fn select_best_matches_for_batch(
     Ok(())
 }
 
-async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> {
+async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, UserMessage> {
     loop {
         let transition = service.begin_review_transition().await?;
         let cursor = match service

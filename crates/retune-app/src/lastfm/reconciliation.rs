@@ -5,6 +5,7 @@ use super::review::{
     normalize_for_match, record_variant, source_album_key, source_id, QueueChanges,
     ReviewClusterCache,
 };
+use crate::message::UserMessage;
 use retune_core::model::{AlbumKey, HistoryChange, HistoryCount, Library, Rating, TrackEdit};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -251,7 +252,7 @@ impl ApplyPlan {
     }
 }
 impl LocalEdits {
-    pub fn apply(self, library: &mut Library) -> Result<(), String> {
+    pub fn apply(self, library: &mut Library) -> Result<(), UserMessage> {
         apply_metadata(
             library,
             &self.tracks,
@@ -283,7 +284,7 @@ pub fn apply_metadata(
     whole_album: bool,
     genre: Option<&str>,
     rating: Option<u8>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let genre = genre.map(str::trim).filter(|genre| !genre.is_empty());
     let rating = rating
         .map(|stars| Rating::new(stars).ok_or("Rating must be between 1 and 5."))

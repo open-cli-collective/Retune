@@ -1,4 +1,5 @@
 use crate::lastfm::review::{model::*, run_claimed_job, ReviewJobs};
+use crate::message::UserMessage;
 use std::future::ready;
 
 fn claimed(rows: usize) -> ReviewApplyJob {
@@ -50,7 +51,7 @@ async fn audit_plan_dispatch() {
                             black_box(&job),
                             |stage, plan| {
                                 black_box((stage, plan));
-                                ready(Ok::<_, String>(()))
+                                ready(Ok::<_, UserMessage>(()))
                             },
                             |id, next| {
                                 black_box((id, next));
@@ -70,7 +71,7 @@ async fn audit_plan_dispatch() {
 }
 
 #[tokio::test]
-async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), String> {
+async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), UserMessage> {
     use crate::lastfm::review::{
         aggregate_scrobbles, build_review_batches, finish_decision_with_page, prepare_apply,
         retry_plan, PreparedApply,
@@ -133,7 +134,12 @@ async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), S
                 Ok(())
             })
         },
-        |id, next| ready(jobs.checkpoint(id, next.unwrap())),
+        |id, next| {
+            ready(
+                jobs.checkpoint(id, next.unwrap())
+                    .map_err(|error| error.message),
+            )
+        },
     )
     .await
     .unwrap_err();
@@ -168,7 +174,7 @@ async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), S
                 assert_eq!(finished_page, page);
                 assert_eq!(finished.phase, ImportPhase::Done);
             }
-            ready(Ok::<_, String>(()))
+            ready(Ok::<_, UserMessage>(()))
         },
         |id, next| {
             ready(match next {
@@ -236,19 +242,19 @@ mod lifecycle {
             let bulk = self.bulk.load(Ordering::Acquire);
             work_pending(&q, bulk).then(|| ApplyWork::read(&q, bulk))
         }
-        async fn plan_bulk(&self) -> Result<bool, String> {
+        async fn plan_bulk(&self) -> Result<bool, UserMessage> {
             assert!(self.bulk.swap(false, Ordering::AcqRel));
             self.queue.lock().unwrap().push(claimed(2));
             Ok(true)
         }
-        async fn claim(&self, id: &str) -> Result<Option<ReviewApplyJob>, String> {
+        async fn claim(&self, id: &str) -> Result<Option<ReviewApplyJob>, UserMessage> {
             Ok(ReviewJobs {
                 apply_queue: &mut self.queue.lock().unwrap(),
                 accept_all: &mut None,
             }
             .claim(id))
         }
-        async fn fail(&self, id: &str, error: ApplyFailure) -> Result<(), String> {
+        async fn fail(&self, id: &str, error: ApplyFailure) -> Result<(), UserMessage> {
             ReviewJobs {
                 apply_queue: &mut self.queue.lock().unwrap(),
                 accept_all: &mut None,

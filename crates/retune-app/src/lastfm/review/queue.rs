@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::UserMessage;
 pub const LASTFM_QUEUE_PAGE_LIMIT: usize = 1000;
 pub fn hidden_apply_batches(
     session: &LastFmImportSessionV2,
@@ -12,7 +13,7 @@ pub fn queue_page_view(
     jobs: &[ReviewApplyJob],
     cursor: usize,
     limit: usize,
-) -> Result<ImportQueuePage, String> {
+) -> Result<ImportQueuePage, UserMessage> {
     QueueRowHints::default().page(session, jobs, cursor, limit)
 }
 
@@ -98,11 +99,12 @@ impl QueueRowHints {
         jobs: &[ReviewApplyJob],
         cursor: usize,
         limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
             return Err(format!(
                 "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
-            ));
+            )
+            .into());
         }
         self.project(session, jobs, cursor, limit)
     }
@@ -110,7 +112,7 @@ impl QueueRowHints {
         &mut self,
         session: &LastFmImportSessionV2,
         jobs: &[ReviewApplyJob],
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         self.project(Some(session), jobs, 0, usize::MAX)
     }
     fn project(
@@ -119,7 +121,7 @@ impl QueueRowHints {
         jobs: &[ReviewApplyJob],
         cursor: usize,
         limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         let Some(session) = session.filter(|session| session.phase != ImportPhase::Suspended)
         else {
             return Ok(ImportQueuePage {

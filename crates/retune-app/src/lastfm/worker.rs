@@ -1,5 +1,6 @@
 //! Exclusive importer runners and durable review queue dispatch.
 use super::review::{model::*, ApplyWork};
+use crate::message::UserMessage;
 use std::{
     future::Future,
     sync::{
@@ -39,16 +40,16 @@ impl<H: RunnerOwner> Drop for RunnerGuard<H> {
 
 pub trait ApplyHost: RunnerOwner + Sync {
     fn work(&self) -> impl Future<Output = Option<ApplyWork>> + Send;
-    fn plan_bulk(&self) -> impl Future<Output = Result<bool, String>> + Send;
+    fn plan_bulk(&self) -> impl Future<Output = Result<bool, UserMessage>> + Send;
     fn claim(
         &self,
         id: &str,
-    ) -> impl Future<Output = Result<Option<ReviewApplyJob>, String>> + Send;
+    ) -> impl Future<Output = Result<Option<ReviewApplyJob>, UserMessage>> + Send;
     fn fail(
         &self,
         id: &str,
         error: ApplyFailure,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
     fn page(&self, plan: &ApplyPlan) -> impl Future<Output = u32> + Send;
     fn pending(&self) -> impl Future<Output = bool> + Send;
 }
@@ -69,7 +70,7 @@ pub async fn drain_apply<
     run: RunnerGuard<H>,
     mut execute: impl FnMut(ReviewApplyJob) -> F,
     mut notify: impl FnMut(ImportApplyFinished),
-) -> Result<Handoff, String> {
+) -> Result<Handoff, UserMessage> {
     while let Some(work) = host.work().await {
         let Some(id) = work.job_id else {
             if work.bulk && host.plan_bulk().await? {
