@@ -12,7 +12,7 @@ pub struct ReviewCursor {
 pub(super) struct ReviewFocus {
     revision: u64,
     sort: QueueSort,
-    query: String,
+    search: Search,
     archived: bool,
     anchor: Option<u32>,
     cursor: ReviewCursor,
@@ -22,28 +22,25 @@ impl ReviewSession {
     pub(super) fn focus(
         &mut self,
         sort: QueueSort,
-        query: &str,
+        search: Search,
         archived: bool,
         anchor: Option<u32>,
     ) -> ReviewCursor {
         if let Some(focus) = &self.focus {
             if focus.revision == self.revision
                 && focus.sort == sort
-                && focus.query == query
+                && focus.search == search
                 && focus.archived == archived
                 && focus.anchor == anchor
             {
                 return focus.cursor;
             }
         }
-        let terms = terms(query);
-        let cursor = self.resolve_cursor(sort, archived, anchor, |row| {
-            terms.iter().all(|term| matches(row, term))
-        });
+        let cursor = self.resolve_cursor(sort, archived, anchor, |row| search.matches(row));
         self.focus = Some(ReviewFocus {
             revision: self.revision,
             sort,
-            query: query.to_owned(),
+            search,
             archived,
             anchor,
             cursor,

@@ -19,7 +19,7 @@ fn the_window_says_which_view_it_has() {
 
 #[test]
 fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
-    use crate::lastfm::review::QueueSort;
+    use crate::lastfm::review::{QueueSort, StateWords};
     for (query, valid) in [
         ("é".repeat(512), true),
         ("é".repeat(513), false),
@@ -30,6 +30,7 @@ fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
             QueueRequest::Open {
                 base: None,
                 query: query.clone(),
+                states: None,
                 sort: QueueSort::Artist,
                 archived: false,
                 selected: None,
@@ -37,6 +38,7 @@ fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
             QueueRequest::Filter {
                 selected: None,
                 query,
+                states: None,
                 sort: QueueSort::Plays,
                 archived: true,
                 revision: 1,
@@ -44,6 +46,20 @@ fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
         ] {
             assert_eq!(validate_queue_view(&request).is_ok(), valid);
         }
+    }
+    for (length, valid) in [(1024, true), (1025, false)] {
+        let request = QueueRequest::Focus {
+            revision: 1,
+            query: String::new(),
+            states: Some(StateWords {
+                archived: "a".repeat(length),
+                ..Default::default()
+            }),
+            sort: QueueSort::Artist,
+            archived: false,
+            selected: 1,
+        };
+        assert_eq!(validate_queue_view(&request).is_ok(), valid);
     }
 }
 

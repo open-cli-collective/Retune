@@ -236,6 +236,11 @@ keeps the text without looking at it. `settingsChanged` tells when it has change
 `api::saved_language` reads it before the services are open, and the window of the
 importer gets it as `RETUNE_LANGUAGE`, which is not set for `null`.
 
+A search in the importer's list also finds batches by their state. Send the words that
+you show for the states as `states` of an `open`, `focus` or `filter` request of
+`searchImportBatches`. They replace the English ones, and are compared like any other
+text, without regard to case and accents.
+
 Some text is data and must not be translated before it is sent back, such as
 `Uncategorized`, the genre of tracks without one (`api::UNCATEGORIZED`). Translate it
 only where it is shown.

@@ -22,6 +22,13 @@ pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage
             Err(MessageCode::TextTooLong
                 .saying("Last.fm filters support up to 1024 bytes and 32 words."))
         }
+        QueueRequest::Open { states, .. }
+        | QueueRequest::Focus { states, .. }
+        | QueueRequest::Filter { states, .. }
+            if states.as_ref().is_some_and(|words| words.longest() > 1024) =>
+        {
+            Err(MessageCode::TextTooLong.into())
+        }
         QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
             Err("Invalid Last.fm queue window.".into())
         }

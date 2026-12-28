@@ -26,7 +26,7 @@ pub use crate::{
             QueueEntry as ImportQueueEntry, QueuePatch as ImportQueuePatch,
             QueueRequest as ImportQueueRequest, QueueSort as ImportQueueSort,
             QueueWindow as ImportQueueWindow, ReviewControls, ReviewCursor, ReviewDraft,
-            ReviewReceipt, ReviewStep, LASTFM_QUEUE_PAGE_LIMIT,
+            ReviewReceipt, ReviewStep, StateWords as ImportStateWords, LASTFM_QUEUE_PAGE_LIMIT,
         },
         status::SyncProgress as PlaySyncProgress,
     },

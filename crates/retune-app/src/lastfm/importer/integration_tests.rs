@@ -14493,7 +14493,8 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
                     sort: QueueSort::Plays,
                     archived: false,
                     revision,
-                    query: "ΟΣ bjork119".into()
+                    query: "ΟΣ bjork119".into(),
+                    states: None,
                 }
             )
             .unwrap()
@@ -14551,6 +14552,57 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
 }
 
 #[test]
+fn a_search_finds_batches_by_the_words_shown_for_their_states() {
+    let session = unselected_cached_release();
+    let page = queue_page_view(Some(&session), &[], 0, 1).unwrap();
+    let template = &page.items[0];
+    let row = |page, status, archived| super::model::ImportQueueItem {
+        page,
+        status,
+        archived,
+        source_search: "falkenau".into(),
+        ..template.clone()
+    };
+    let items = vec![
+        row(1, None, false),
+        row(2, Some(QueueStatus::Skipped), false),
+        row(3, Some(QueueStatus::IgnoredAlbum), true),
+        row(4, Some(QueueStatus::Done), true),
+    ];
+    let mut view = ReviewSession::default();
+    let opened = view.open(&session, items, QueueSort::Plays, "", false, None);
+    let mut find = |query: &str, states: Value| {
+        let request = serde_json::json!({
+            "kind": "filter", "revision": opened.revision, "query": query,
+            "states": states, "sort": "plays", "archived": false,
+        });
+        let request = serde_json::from_value(request).unwrap();
+        view.read(&session, request).unwrap().matches.unwrap()
+    };
+    let german = serde_json::json!({
+        "done": "Fertig", "skipped": "Übersprungen", "failed": "Fehlgeschlagen",
+        "ignored-album": "Album ignoriert", "ignored-artist": "Künstler ignoriert",
+        "archived": "Archiviert",
+    });
+    for (query, pages) in [
+        ("falkenau übersp", vec![2]),
+        ("ALBUM IGNORIERT", vec![3]),
+        ("archiv", vec![3, 4]),
+        ("archiv fertig", vec![4]),
+        ("skipped", vec![]),
+    ] {
+        assert_eq!(find(query, german.clone()), pages, "{query}");
+    }
+    for (query, pages) in [
+        ("skip", vec![2]),
+        ("ignored-album", vec![3]),
+        ("archived", vec![]),
+    ] {
+        assert_eq!(find(query, Value::Null), pages, "{query}");
+    }
+}
+
+#[test]
 #[ignore = "local Last.fm queue fixture, timings only"]
 fn audit_queue_views() {
     use std::time::Instant;
@@ -14590,6 +14642,7 @@ fn audit_queue_views() {
                     archived: false,
                     revision,
                     query: "night".into(),
+                    states: None,
                 },
             )
             .unwrap();
@@ -14640,6 +14693,7 @@ async fn queue_view_publication_expires_previous_windows() {
         base: None,
         sort: QueueSort::Plays,
         query: String::new(),
+        states: None,
         archived: false,
         selected: None,
     };
@@ -14671,6 +14725,7 @@ fn projection_open() -> QueueRequest {
         base: None,
         sort: QueueSort::Plays,
         query: String::new(),
+        states: None,
         archived: false,
         selected: None,
     }
@@ -15009,6 +15064,7 @@ fn resume_review(base: u64, query: &str) -> QueueRequest {
         base: Some(base),
         sort: QueueSort::Plays,
         query: query.into(),
+        states: None,
         archived: false,
         selected: None,
     }
@@ -15225,6 +15281,7 @@ fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
         revision,
         selected,
         query: query.into(),
+        states: None,
         archived: false,
         sort: QueueSort::Plays,
     };
@@ -15246,6 +15303,7 @@ fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
             sort: QueueSort::Plays,
             archived: false,
             query: query.into(),
+            states: None,
         };
         let search = view.read(&session, request).unwrap();
         assert_eq!(

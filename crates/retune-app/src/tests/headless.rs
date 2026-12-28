@@ -70,6 +70,7 @@ fn checkpoint(path: &Path, query: Option<String>) -> Result<(), UserMessage> {
                     archived: false,
                     revision: window.revision,
                     query,
+                    states: None,
                 },
             )
             .map_err(|error| error.message)?;
