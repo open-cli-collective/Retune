@@ -462,7 +462,7 @@ Release `audit_sync_contention`, five interleaved runs of nine samples per case,
 
 In an earlier run, an experiment with concurrent component writes reduced the changed-sync edit from 100.54 to 97.81 ms. We kept sequential writes to avoid additional failure paths for this small difference.
 
-### Spotify playback and output backpressure
+### [#228](https://github.com/open-cli-collective/Retune/pull/228) · Spotify playback and output backpressure
 
 Retune `f2ed4ba3` with librespot `d64750b` compared with Retune `dea1fe86` and [the pinned fork through def6853](https://github.com/rianjs/librespot/compare/d64750b...def6853). These figures include the earlier decoder and download changes picked up with the pin.
 
