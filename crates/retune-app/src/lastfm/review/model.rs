@@ -1,3 +1,4 @@
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -78,11 +79,9 @@ impl Default for ImportDefaults {
 }
 
 impl ImportDefaults {
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), UserMessage> {
         if !self.import_content && !self.include_historical_play_counts {
-            return Err(
-                "Select content or historical play counts before starting the import.".into(),
-            );
+            return Err(MessageCode::ImportOptionsEmpty.into());
         }
         if self.whole_album && !self.import_content {
             return Err("Whole-album import requires content import to be enabled.".into());
@@ -303,7 +302,7 @@ impl PageOptions {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), UserMessage> {
         ImportDefaults {
             import_content: self.import_content,
             include_historical_play_counts: self.include_historical_play_counts,
@@ -666,8 +665,8 @@ impl From<String> for ApplyFailure {
     }
 }
 
-impl From<crate::message::UserMessage> for ApplyFailure {
-    fn from(message: crate::message::UserMessage) -> Self {
+impl From<UserMessage> for ApplyFailure {
+    fn from(message: UserMessage) -> Self {
         Self::apply_failed(message.message)
     }
 }

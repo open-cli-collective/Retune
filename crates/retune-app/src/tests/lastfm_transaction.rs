@@ -1,3 +1,4 @@
+use crate::message::UserMessage;
 use crate::{
     lastfm::{
         download::{download, DownloadHost, PageSource},
@@ -24,7 +25,7 @@ use tokio::sync::{Mutex as Gate, MutexGuard};
 #[derive(Default)]
 struct Policy;
 impl WritePolicy for Policy {
-    fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
+    fn ensure_allowed(&self) -> Result<(), UserMessage> {
         Ok(())
     }
     fn mark_recovery_required(&self) {
@@ -34,11 +35,11 @@ impl WritePolicy for Policy {
 #[derive(Clone, Default)]
 struct Writes(Arc<Mutex<Vec<u32>>>);
 impl OverlayStore for Writes {
-    type Error = String;
-    fn load(&self) -> Result<Option<Library>, String> {
+    type Error = UserMessage;
+    fn load(&self) -> Result<Option<Library>, UserMessage> {
         Ok(None)
     }
-    fn save(&self, library: &Library) -> Result<(), String> {
+    fn save(&self, library: &Library) -> Result<(), UserMessage> {
         self.0.lock().unwrap().push(library.tracks()[0].play_count);
         Ok(())
     }
@@ -67,8 +68,8 @@ impl SyncHost for Host {
     }
     async fn mutate(
         &self,
-        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), String> + Send,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), UserMessage> + Send,
+    ) -> Result<(), UserMessage> {
         let mut current = self.state.lock().unwrap();
         let mut next = current.as_ref().clone();
         change(&mut next)?;
@@ -78,7 +79,7 @@ impl SyncHost for Host {
         *current = Arc::new(next);
         Ok(())
     }
-    async fn mappings(&self, _: &str, _: Option<&str>) -> Result<LastFmMappings, String> {
+    async fn mappings(&self, _: &str, _: Option<&str>) -> Result<LastFmMappings, UserMessage> {
         Ok(LastFmMappings {
             track_mappings: [(
                 source_id("Artist", "Album", "Song"),
@@ -88,7 +89,7 @@ impl SyncHost for Host {
             ..Default::default()
         })
     }
-    async fn refresh(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+    async fn refresh(&self, _: &str, _: Option<&str>) -> Result<(), UserMessage> {
         panic!("interrupted transaction cannot publish review")
     }
 }
@@ -110,7 +111,7 @@ impl ReceiptHost for Host {
         &self,
         _: &[AcceptedScrobbleReceipt],
         through: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         assert!(self.ledger.try_lock().is_err());
         let state = self.committed().await;
         assert!(state.journal.is_none() && state.active.is_none());
@@ -189,19 +190,23 @@ async fn interrupted_recovery(journal_start: u64) {
     let library = LibraryState::<_, Policy>::new(catalog, writes.clone());
     let apply = || apply_completed_range(&library, &host, &host, "user");
 
-    assert!(apply().await.unwrap_err().contains("Accounts changed"));
+    assert!(apply()
+        .await
+        .unwrap_err()
+        .message
+        .contains("Accounts changed"));
     assert!(host.committed().await.journal.is_none());
     assert!(writes.0.lock().unwrap().is_empty());
     host.change_user.store(false, Ordering::SeqCst);
 
-    assert_eq!(apply().await.unwrap_err(), "checkpoint interrupted");
+    assert_eq!(apply().await.unwrap_err().message, "checkpoint interrupted");
     let interrupted = host.committed().await;
     assert!(interrupted.journal.is_some());
     assert_eq!(interrupted.synced_through, Some(10));
     assert_eq!(*writes.0.lock().unwrap(), vec![3]);
     assert!(host.pruned.lock().unwrap().is_empty());
     assert!(host.store.read_manifest(&session).unwrap().is_some());
-    assert!(apply().await.unwrap_err().contains("pending"));
+    assert!(apply().await.unwrap_err().message.contains("pending"));
 
     // Simulate a saved journal for [9,20) alongside a valid [10,20) cache.
     if journal_start != 10 {
@@ -230,14 +235,14 @@ async fn interrupted_recovery(journal_start: u64) {
 }
 
 impl DownloadHost for Host {
-    async fn problem(&self, message: Option<String>) -> Result<(), String> {
+    async fn problem(&self, message: Option<UserMessage>) -> Result<(), UserMessage> {
         self.mutate(|s| {
-            s.sync_problem = message;
+            s.sync_problem = message.map(|message| message.message);
             Ok(())
         })
         .await
     }
-    async fn suspend(&self) -> Result<(), String> {
+    async fn suspend(&self) -> Result<(), UserMessage> {
         panic!("unexpected suspension")
     }
 }
@@ -298,7 +303,7 @@ impl PageSource for Pages {
             ..Default::default()
         })
     }
-    async fn wait(&self, _: &str) -> Result<(), String> {
+    async fn wait(&self, _: &str) -> Result<(), UserMessage> {
         let mut waits = self.waits.lock().unwrap();
         *waits += 1;
         if *waits == 2 {
@@ -316,7 +321,8 @@ async fn interrupted_window_resumes_the_unacknowledged_suffix_after_a_probe_retr
     assert_eq!(
         download(&host, &source, "user", &window())
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .message,
         "disconnected"
     );
     let saved = host.committed().await;
@@ -386,7 +392,7 @@ impl PageSource for Probe {
     async fn fetch(&self, _: &str, _: u32, _: u64, _: u64) -> SourcePageFetchResult {
         Ok(self.0.clone())
     }
-    async fn wait(&self, _: &str) -> Result<(), String> {
+    async fn wait(&self, _: &str) -> Result<(), UserMessage> {
         panic!("unexpected retry")
     }
 }
@@ -480,7 +486,7 @@ async fn switching_back_while_activation_waits_preserves_the_old_cache_and_curso
     }
     host.change_user.store(true, Ordering::SeqCst);
     drop(gate);
-    assert!(run.await.unwrap_err().contains("account changed"));
+    assert!(run.await.unwrap_err().message.contains("account changed"));
     assert_eq!(host.committed().await, before);
     assert_eq!(std::fs::read(path.join("sentinel")).unwrap(), b"pending");
 }

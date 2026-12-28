@@ -3,6 +3,7 @@ use crate::lastfm::{
     review::model::{ImportDefaults, ImportPhase, LastFmImportSessionV2},
     service::{start_history, sync, ImportHost},
 };
+use crate::message::UserMessage;
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -27,13 +28,13 @@ impl Drop for Claim<'_> {
 impl<'a> ImportHost for &'a Host {
     type Guard = Claim<'a>;
     type View = ();
-    async fn user(&self) -> Result<String, String> {
+    async fn user(&self) -> Result<String, UserMessage> {
         Ok("user".into())
     }
     async fn view(&self) {
         self.record("view");
     }
-    async fn history_cutoff(&self, _: &str) -> Result<u64, String> {
+    async fn history_cutoff(&self, _: &str) -> Result<u64, UserMessage> {
         Ok(100)
     }
     async fn owner(&self) -> Option<ImportOwnerPhase> {
@@ -43,7 +44,7 @@ impl<'a> ImportHost for &'a Host {
             ImportOwnerPhase::from(&session)
         })
     }
-    async fn verify_owner(&self) -> Result<bool, String> {
+    async fn verify_owner(&self) -> Result<bool, UserMessage> {
         self.record("verify");
         Ok(!self.deny.get())
     }
@@ -52,7 +53,7 @@ impl<'a> ImportHost for &'a Host {
         user: &str,
         cutoff: u64,
         _: Option<ImportDefaults>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         assert_eq!((user, cutoff), ("user", 100));
         self.record("open");
         Ok(())
@@ -65,7 +66,7 @@ impl<'a> ImportHost for &'a Host {
         self.record("claim");
         Some(Claim(self))
     }
-    async fn set_problem(&self, problem: Option<String>) -> Result<(), String> {
+    async fn set_problem(&self, problem: Option<UserMessage>) -> Result<(), UserMessage> {
         self.record(if problem.is_some() {
             "problem"
         } else {
@@ -82,14 +83,14 @@ impl<'a> ImportHost for &'a Host {
     async fn identity_missing(&self) -> bool {
         true
     }
-    fn connected(&self) -> Result<bool, String> {
+    fn connected(&self) -> Result<bool, UserMessage> {
         Ok(!self.deny.get())
     }
-    async fn recover_identity(&self) -> Result<(), String> {
+    async fn recover_identity(&self) -> Result<(), UserMessage> {
         self.record("recover");
         Ok(())
     }
-    async fn reconcile(&self, user: &str) -> Result<(), String> {
+    async fn reconcile(&self, user: &str) -> Result<(), UserMessage> {
         assert_eq!(user, "user");
         self.record("sync");
         Ok(())

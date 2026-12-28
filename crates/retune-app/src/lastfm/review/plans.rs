@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 #[cfg(test)]
 fn apply_plan_to_effective_session(session: &mut LastFmImportSessionV2, plan: &ApplyPlan) {
     if plan.session_id != session.cache_id {
@@ -82,7 +83,7 @@ pub fn build_apply_plan(
     selected_ids: &[String],
     archive_batch: bool,
     options: PageOptions,
-) -> Result<ApplyPlan, String> {
+) -> Result<ApplyPlan, UserMessage> {
     plan_with_pending(
         session,
         spotify_account_id,
@@ -175,42 +176,42 @@ fn plan_with_pending(
     archive_batch: bool,
     options: PageOptions,
     pending: &PendingHistory<'_>,
-) -> Result<ApplyPlan, String> {
+) -> Result<ApplyPlan, UserMessage> {
     options.validate()?;
     if session
         .spotify_account_id
         .as_deref()
         .is_some_and(|bound| bound != spotify_account_id)
     {
-        return Err("The Last.fm review belongs to another Spotify account.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Last.fm review belongs to another Spotify account."));
     }
     let Some((batch, mut all_batch_rows)) = requested_detail(session, batch_id, artist, album)
     else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let collection_shaped = batch_is_collection_shaped(session, &batch, &all_batch_rows);
     // Determine legacy batch shape before excluding already committed rows.
     all_batch_rows.retain(|row| !pending.done.contains(row.stable_id.as_str()));
     let converted_collection = is_converted_collection_batch(session, batch_id, album);
     if converted_collection && options.whole_album {
-        return Err("Whole-album import is unavailable after switching to album matches.".into());
+        return Err(MessageCode::ImportUsesAlbumMatches
+            .saying("Whole-album import is unavailable after switching to album matches."));
     }
     if collection_shaped
         && options.whole_album
         && !session.collection_album_matches.contains_key(&batch_id)
         && !exact_album_match_for_rows(session, batch_id, &all_batch_rows)
     {
-        return Err(
-                "Choose one supported Spotify album match before importing a collection as a whole album."
-                    .into(),
-            );
+        return Err(MessageCode::ImportAlbumNeeded.into());
     }
     let selected = selected_ids.iter().cloned().collect::<BTreeSet<_>>();
     if selected_ids
         .iter()
         .any(|id| !batch.source_ids.iter().any(|source_id| source_id == id))
     {
-        return Err("A selected source row does not belong to this review batch.".into());
+        return Err(MessageCode::ImportReviewChanged
+            .saying("A selected source row does not belong to this review batch."));
     }
     let rows = all_batch_rows
         .iter()
@@ -220,15 +221,15 @@ fn plan_with_pending(
         .cloned()
         .collect::<Vec<_>>();
     if rows.is_empty() {
-        return Err("Select at least one actionable source row before accepting.".into());
+        return Err(MessageCode::NoTrackChosen
+            .saying("Select at least one actionable source row before accepting."));
     }
     if collection_shaped && options.whole_album {
         let row_refs = rows.iter().collect::<Vec<_>>();
         if !exact_album_match_for_rows(session, batch_id, &row_refs) {
-            return Err(
-                "Choose one coherent Spotify album before importing a collection as a whole album."
-                    .into(),
-            );
+            return Err(MessageCode::ImportAlbumNeeded.saying(
+                "Choose one coherent Spotify album before importing a collection as a whole album.",
+            ));
         }
     }
 
@@ -245,10 +246,7 @@ fn plan_with_pending(
             .iter()
             .any(|row| !target_by_source.contains_key(&row.stable_id))
     {
-        return Err(
-            "Every selected source track needs a supported Spotify match before this batch can be accepted. Map it before accepting."
-                .into(),
-        );
+        return Err(MessageCode::ImportMatchNeeded.into());
     }
 
     let mut metadata_uris = target_by_source.values().cloned().collect::<BTreeSet<_>>();
@@ -285,7 +283,8 @@ fn plan_with_pending(
             let row_refs = rows.iter().collect::<Vec<_>>();
             let candidate = selected_collection_album_for_rows(session, batch_id, &row_refs)
                 .ok_or_else(|| {
-                    "Choose one supported Spotify album match before accepting.".to_string()
+                    MessageCode::ImportMatchNeeded
+                        .saying("Choose one supported Spotify album match before accepting.")
                 })?;
             let album_uri =
                 membership_uris_for_import(true, true, Some(&candidate.matching.uri), &[])
@@ -304,7 +303,8 @@ fn plan_with_pending(
                 .filter_map(|result| Some((result, result.selected_uri.as_deref()?)))
                 .find(|(_, uri)| uri.starts_with("spotify:album:"))
                 .ok_or_else(|| {
-                    "Choose a supported Spotify album match before accepting.".to_string()
+                    MessageCode::ImportMatchNeeded
+                        .saying("Choose a supported Spotify album match before accepting.")
                 })?;
             let album_uri = membership_uris_for_import(true, true, Some(album_uri), &[])
                 .and_then(|uris| uris.into_iter().next())
@@ -755,7 +755,7 @@ pub fn apply_frozen_mappings(mappings: &mut LastFmMappings, plan: &ApplyPlan) {
 pub fn finish_decision(
     current: Option<LastFmImportSessionV2>,
     plan: &ApplyPlan,
-) -> Result<LastFmImportSessionV2, String> {
+) -> Result<LastFmImportSessionV2, UserMessage> {
     finish_decision_with_page(current, plan).map(|(session, _)| session)
 }
 
@@ -763,9 +763,9 @@ pub fn finish_decision(
 pub fn finish_decision_with_page(
     current: Option<LastFmImportSessionV2>,
     plan: &ApplyPlan,
-) -> Result<(LastFmImportSessionV2, u32), String> {
+) -> Result<(LastFmImportSessionV2, u32), UserMessage> {
     let Some(mut session) = current else {
-        return Err("No Last.fm import session is active.".into());
+        return Err(MessageCode::ImportNotActive.into());
     };
     if session.cache_id != plan.session_id
         || session.lastfm_username != plan.lastfm_username
@@ -777,8 +777,7 @@ pub fn finish_decision_with_page(
     {
         return Err("The Last.fm import changed before its apply job completed.".into());
     }
-    let batch = decision_batch(&session, plan)
-        .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
+    let batch = decision_batch(&session, plan).ok_or(MessageCode::ImportBatchNotFound)?;
     session.spotify_account_id = Some(plan.spotify_account_id.clone());
     session
         .page_options
@@ -851,11 +850,10 @@ pub fn prepare_apply(
     archive_batch: bool,
     archive_remainder: bool,
     options: PageOptions,
-) -> Result<PreparedApply, String> {
-    let spotify_account_id = session
-        .spotify_account_id
-        .clone()
-        .ok_or_else(|| "Choose a supported Spotify match before accepting.".to_string())?;
+) -> Result<PreparedApply, UserMessage> {
+    let spotify_account_id = session.spotify_account_id.clone().ok_or_else(|| {
+        MessageCode::ImportMatchNeeded.saying("Choose a supported Spotify match before accepting.")
+    })?;
     let plan = if let Some(failed) = jobs.iter().find(|job| {
         job.status == ApplyJobStatus::Failed
             && job.plan.session_id == session.cache_id
@@ -874,9 +872,7 @@ pub fn prepare_apply(
                 &options,
             )
         {
-            return Err(
-                "Apply choices are frozen; retry the failed batch with the same choices.".into(),
-            );
+            return Err(MessageCode::ImportChoicesFrozen.into());
         }
         PreparedApply::Retry(RetryPlan::new(session, jobs, failed, false))
     } else {
@@ -910,12 +906,13 @@ pub fn next_bulk_target(
     session: &LastFmImportSessionV2,
     jobs: &[ReviewApplyJob],
     cursor: &AcceptAllCursor,
-) -> Result<Option<BulkTarget>, String> {
+) -> Result<Option<BulkTarget>, UserMessage> {
     if session.cache_id != cursor.session_id
         || session.lastfm_username != cursor.lastfm_username
         || session.spotify_account_id.as_deref() != Some(cursor.spotify_account_id.as_str())
     {
-        return Err("The Last.fm review changed while Accept All was queued.".into());
+        return Err(MessageCode::ImportReviewChanged
+            .saying("The Last.fm review changed while Accept All was queued."));
     }
     let batches = review_batches_for_read(session);
     // A failed batch keeps its choices for its own retry.
@@ -963,13 +960,14 @@ pub fn plan_bulk_target(
     jobs: &[ReviewApplyJob],
     cursor: &AcceptAllCursor,
     target: &BulkTarget,
-) -> Result<Option<ApplyPlan>, String> {
+) -> Result<Option<ApplyPlan>, UserMessage> {
     if session.cache_id != cursor.session_id
         || session.lastfm_username != cursor.lastfm_username
         || session.spotify_account_id.as_deref() != Some(cursor.spotify_account_id.as_str())
         || review_batches_for_read(session).get(target.index) != Some(&target.batch)
     {
-        return Err("The Last.fm review changed while Accept All was queued.".into());
+        return Err(MessageCode::ImportReviewChanged
+            .saying("The Last.fm review changed while Accept All was queued."));
     }
     let rows = batch_rows(&target.batch, &source_row_map(session));
     let options =

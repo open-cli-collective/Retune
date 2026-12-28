@@ -1,6 +1,7 @@
 //! Apply one collection edit to an owned session. The caller publishes
 //! the returned session only after every check and rerank succeeds.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 
 pub struct CollectionTarget {
     cache_id: String,
@@ -15,7 +16,7 @@ impl CollectionTarget {
         session: &LastFmImportSessionV2,
         batch_id: u32,
         artist: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, UserMessage> {
         let (batch, album) = requested_collection_batch_with_album(session, batch_id, artist)?;
         Ok(Self {
             cache_id: session.cache_id.clone(),
@@ -26,7 +27,7 @@ impl CollectionTarget {
         })
     }
 
-    pub fn validate(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+    pub fn validate(&self, session: &LastFmImportSessionV2) -> Result<(), UserMessage> {
         let (batch, album) =
             requested_collection_batch_with_album(session, self.batch_id, &self.artist)?;
         if session.cache_id != self.cache_id
@@ -34,7 +35,8 @@ impl CollectionTarget {
             || album != self.album
             || !review_phase_allowed(session.phase)
         {
-            return Err("Last.fm collection changed while loading details.".into());
+            return Err(MessageCode::ImportReviewChanged
+                .saying("Last.fm collection changed while loading details."));
         }
         Ok(())
     }
@@ -57,9 +59,12 @@ impl AlbumRequest {
         artist: &str,
         uri: &str,
         add: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, UserMessage> {
         if !valid_collection_album_uri(uri) {
-            return Err("Choose a valid Spotify album URI.".into());
+            return Err(MessageCode::SpotifyLinkInvalid {
+                expected: "album".into(),
+            }
+            .saying("Choose a valid Spotify album URI."));
         }
         let target = CollectionTarget::capture(session, batch_id, artist)?;
         let cached = session
@@ -88,7 +93,7 @@ impl AlbumRequest {
         candidate: Option<CollectionAlbumCandidate>,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<(LastFmImportSessionV2, String), String> {
+    ) -> Result<(LastFmImportSessionV2, String), UserMessage> {
         self.target.validate(&session)?;
         let batch_id = self.target.batch_id;
         let state = session
@@ -97,7 +102,8 @@ impl AlbumRequest {
             .or_default();
         if let Some(candidate) = candidate {
             if candidate.matching.uri != self.uri || candidate.matching.track_uris.is_empty() {
-                return Err("Spotify returned an invalid or empty album preview.".into());
+                return Err(MessageCode::SpotifyUnavailable
+                    .saying("Spotify returned an invalid or empty album preview."));
             }
             // Another request may already have warmed this entry.
             if !state
@@ -133,16 +139,20 @@ pub fn remove_collection_selection(
     uri: &str,
     membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
-) -> Result<(LastFmImportSessionV2, String), String> {
+) -> Result<(LastFmImportSessionV2, String), UserMessage> {
     let (_, album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
     let state = session
         .collection_album_matches
         .get_mut(&batch_id)
-        .ok_or_else(|| "That Spotify album is not in the match set.".to_string())?;
+        .ok_or_else(|| {
+            MessageCode::ImportReviewChanged.saying("That Spotify album is not in the match set.")
+        })?;
     let before = state.selected_album_uris.len();
     state.selected_album_uris.retain(|selected| selected != uri);
     if state.selected_album_uris.len() == before {
-        return Err("That Spotify album is not in the match set.".into());
+        return Err(
+            MessageCode::ImportReviewChanged.saying("That Spotify album is not in the match set.")
+        );
     }
     state.full_album_choices.remove(uri);
     state.automatic_selection_disabled = true;
@@ -156,18 +166,22 @@ pub fn set_collection_import(
     artist: &str,
     uri: &str,
     enabled: bool,
-) -> Result<(LastFmImportSessionV2, String), String> {
+) -> Result<(LastFmImportSessionV2, String), UserMessage> {
     let (_, album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
     let state = session
         .collection_album_matches
         .get_mut(&batch_id)
-        .ok_or_else(|| "That Spotify album is not in the match set.".to_string())?;
+        .ok_or_else(|| {
+            MessageCode::ImportReviewChanged.saying("That Spotify album is not in the match set.")
+        })?;
     if !state
         .selected_album_uris
         .iter()
         .any(|selected| selected == uri)
     {
-        return Err("That Spotify album is not in the match set.".into());
+        return Err(
+            MessageCode::ImportReviewChanged.saying("That Spotify album is not in the match set.")
+        );
     }
     state.full_album_choices.insert(uri.to_owned(), enabled);
     Ok((session, album))
@@ -181,7 +195,7 @@ impl CollectionTarget {
         selected_uri: Option<String>,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<(LastFmImportSessionV2, ()), String> {
+    ) -> Result<(LastFmImportSessionV2, ()), UserMessage> {
         self.validate(&session)?;
         let batch_id = self.batch_id;
         if session.collection_album_matches.contains_key(&batch_id) {
@@ -191,7 +205,8 @@ impl CollectionTarget {
             !candidate.matching.uri.starts_with("spotify:album:")
                 || candidate.matching.track_uris.is_empty()
         }) {
-            return Err("Spotify returned an invalid or empty album match.".into());
+            return Err(MessageCode::SpotifyUnavailable
+                .saying("Spotify returned an invalid or empty album match."));
         }
         let selected_album_uris = match selected_uri {
             Some(uri)
@@ -235,8 +250,8 @@ impl CollectionPatch {
         account: &str,
         batch_id: u32,
         activation: Option<(&str, &str)>,
-        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
-    ) -> Result<(Option<Self>, R), String> {
+        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), UserMessage>,
+    ) -> Result<(Option<Self>, R), UserMessage> {
         if current.lastfm_username != username
             || current
                 .spotify_account_id
@@ -244,13 +259,14 @@ impl CollectionPatch {
                 .is_some_and(|id| id != account)
             || !review_phase_allowed(current.phase)
         {
-            return Err("The Last.fm import is no longer active for this account or phase.".into());
+            return Err(MessageCode::ImportNotActive
+                .saying("The Last.fm import is no longer active for this account or phase."));
         }
         let batches = review_batches_for_read(current);
         let batch = batches
             .iter()
             .find(|b| b.page == batch_id)
-            .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
+            .ok_or(MessageCode::ImportBatchNotFound)?;
         let mut scoped =
             LastFmImportSessionV2::new(username.into(), account.into(), current.history_to);
         scoped.phase = current.phase;

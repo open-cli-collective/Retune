@@ -1,3 +1,4 @@
+use crate::message::UserMessage;
 use crate::{
     lastfm::{
         deferred::{save_or_postpone, send_waiting, ResendHost, SaveHost, UpstreamHost},
@@ -14,7 +15,7 @@ use std::{
 
 struct Policy;
 impl WritePolicy for Policy {
-    fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
+    fn ensure_allowed(&self) -> Result<(), UserMessage> {
         Ok(())
     }
     fn mark_recovery_required(&self) {
@@ -25,11 +26,11 @@ impl WritePolicy for Policy {
 #[derive(Clone)]
 struct Memory;
 impl OverlayStore for Memory {
-    type Error = String;
-    fn load(&self) -> Result<Option<Library>, String> {
+    type Error = UserMessage;
+    fn load(&self) -> Result<Option<Library>, UserMessage> {
         Ok(None)
     }
-    fn save(&self, _: &Library) -> Result<(), String> {
+    fn save(&self, _: &Library) -> Result<(), UserMessage> {
         Ok(())
     }
 }
@@ -55,7 +56,7 @@ fn limit() -> ApplyFailure {
 
 impl SaveHost for Spotify {
     type Account = String;
-    fn limit(&self) -> Result<Option<ApplyFailure>, String> {
+    fn limit(&self) -> Result<Option<ApplyFailure>, UserMessage> {
         Ok(self.limited.lock().unwrap().then(limit))
     }
     async fn save(&self, account: &mut String, plan: &ApplyPlan) -> Result<(), ApplyFailure> {
@@ -76,7 +77,7 @@ impl UpstreamHost for Spotify {
         }
         Ok(())
     }
-    async fn review(&self) -> Result<Option<Self::Review>, String> {
+    async fn review(&self) -> Result<Option<Self::Review>, UserMessage> {
         Ok(self.review.clone())
     }
     fn now(&self) -> u64 {

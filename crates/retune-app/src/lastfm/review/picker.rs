@@ -1,5 +1,6 @@
 //! Host-independent picker decisions and collection changes.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 
 pub fn batch_projection_for_session(
     session: &LastFmImportSessionV2,
@@ -40,24 +41,26 @@ pub fn requested_collection_batch_with_album(
     session: &LastFmImportSessionV2,
     batch_id: u32,
     artist: &str,
-) -> Result<(ImportBatch, String), String> {
+) -> Result<(ImportBatch, String), UserMessage> {
     let Some(batch) = review_batches_for_read(session)
         .iter()
         .find(|batch| batch.page == batch_id)
         .cloned()
     else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let batch_rows = preview::scoped_rows(session, &batch);
     if batch_rows.len() != batch.source_ids.len() {
-        return Err("Album matching is available only for collection batches.".into());
+        return Err(MessageCode::ImportNotForThisBatch
+            .saying("Album matching is available only for collection batches."));
     }
     let projection = batch_projection(&batch, &batch_rows);
     if projection.representative_artist != artist
         || (!projection.collection_shaped
             && !session.collection_album_matches.contains_key(&batch_id))
     {
-        return Err("Album matching is available only for collection batches.".into());
+        return Err(MessageCode::ImportNotForThisBatch
+            .saying("Album matching is available only for collection batches."));
     }
     Ok((batch, projection.representative_album))
 }
@@ -68,7 +71,7 @@ pub fn select_match_in_session(
     batch_id: u32,
     source_id: &str,
     uri: &str,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), UserMessage> {
     let picker = PickerBatch::new(session, batch_id)?;
     picker.select(session, source_id, uri)?;
     Ok(picker.identity())
@@ -83,11 +86,14 @@ struct PickerBatch {
 }
 
 impl PickerBatch {
-    fn new(session: &LastFmImportSessionV2, batch_id: u32) -> Result<Self, String> {
+    fn new(session: &LastFmImportSessionV2, batch_id: u32) -> Result<Self, UserMessage> {
         let batch = review_batches_for_read(session)
             .iter()
             .find(|batch| batch.page == batch_id)
-            .ok_or("The source row does not belong to this review batch.")?
+            .ok_or_else(|| {
+                MessageCode::ImportReviewChanged
+                    .saying("The source row does not belong to this review batch.")
+            })?
             .clone();
         let wanted = batch
             .source_ids
@@ -124,15 +130,15 @@ impl PickerBatch {
         session: &mut LastFmImportSessionV2,
         source_id: &str,
         uri: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let batch = &self.batch;
         let Some(&pos) = self.positions.get(source_id) else {
-            return Err(if session.rows.iter().any(|r| r.stable_id == source_id) {
+            let known = session.rows.iter().any(|r| r.stable_id == source_id);
+            return Err(MessageCode::ImportReviewChanged.saying(if known {
                 "The source row does not belong to this review batch."
             } else {
                 "Unknown Last.fm import source row."
-            }
-            .into());
+            }));
         };
         let row = &session.rows[pos];
         let (row_artist, row_album, row_track) = (&row.artist, &row.album, &row.track);
@@ -170,13 +176,14 @@ impl PickerBatch {
                     .flatten()
             });
         let Some(candidate) = candidate else {
-            return Err("This source row has no Spotify candidates.".into());
+            return Err(MessageCode::ImportMatchUnsupported
+                .saying("This source row has no Spotify candidates."));
         };
         if candidate.relation.is_none()
             && !candidate.uri.starts_with("spotify:track:")
             && !explicit_album
         {
-            return Err("That Spotify match is not supported by the source track set.".into());
+            return Err(MessageCode::ImportMatchUnsupported.into());
         }
         if candidate.uri.starts_with("spotify:album:") {
             let related = session
@@ -294,7 +301,7 @@ impl PickerBatch {
     }
 }
 
-pub fn spotify_share_uri(value: &str, expected_kind: &str) -> Result<Option<String>, String> {
+pub fn spotify_share_uri(value: &str, expected_kind: &str) -> Result<Option<String>, UserMessage> {
     let value = value.trim();
     let parsed = if let Some(rest) = value.strip_prefix("spotify://") {
         let parts = rest.trim_end_matches('/').split('/').collect::<Vec<_>>();
@@ -312,24 +319,26 @@ pub fn spotify_share_uri(value: &str, expected_kind: &str) -> Result<Option<Stri
     } else {
         return Ok(None);
     };
+    let link_invalid = || {
+        let expected = expected_kind.into();
+        UserMessage::from(MessageCode::SpotifyLinkInvalid { expected })
+    };
     let Some((kind, id)) = parsed else {
-        return Err(format!(
-            "Paste a valid Spotify {expected_kind} link or URI."
-        ));
+        return Err(link_invalid());
     };
     if kind != expected_kind {
-        return Err(format!(
-            "That Spotify link points to a Spotify {kind}, not a Spotify {expected_kind}."
-        ));
+        return Err(MessageCode::SpotifyLinkOfOtherKind {
+            found: kind.into(),
+            expected: expected_kind.into(),
+        }
+        .into());
     }
     if id.is_empty()
         || !id
             .chars()
             .all(|character| character.is_ascii_alphanumeric())
     {
-        return Err(format!(
-            "Paste a valid Spotify {expected_kind} link or URI."
-        ));
+        return Err(link_invalid());
     }
     Ok(Some(format!("spotify:{kind}:{id}")))
 }
@@ -394,9 +403,9 @@ pub fn select_matches_in_session(
     mut session: LastFmImportSessionV2,
     batch_id: u32,
     selections: &[(String, String)],
-) -> Result<(LastFmImportSessionV2, (String, String)), String> {
+) -> Result<(LastFmImportSessionV2, (String, String)), UserMessage> {
     if selections.is_empty() {
-        return Err("No Spotify matches were selected.".into());
+        return Err(MessageCode::NoTrackChosen.saying("No Spotify matches were selected."));
     }
     let picker = PickerBatch::new(&session, batch_id)?;
     for (source_id, uri) in selections {
@@ -412,7 +421,7 @@ fn selected_release_candidate_for_activation(
     session: &LastFmImportSessionV2,
     batch: &ImportBatch,
     rows: &[SourceRow],
-) -> Result<AlbumCandidate, String> {
+) -> Result<AlbumCandidate, UserMessage> {
     let mut selected_uri = None;
     for row in rows {
         let Some(result) = session.matches.get(&row.stable_id) else {
@@ -429,12 +438,15 @@ fn selected_release_candidate_for_activation(
             .as_deref()
             .is_some_and(|selected| selected != uri)
         {
-            return Err("Choose one Spotify release before adding album matches.".into());
+            return Err(MessageCode::ImportAlbumNeeded
+                .saying("Choose one Spotify release before adding album matches."));
         }
         selected_uri = Some(uri.to_owned());
     }
-    let selected_uri = selected_uri
-        .ok_or_else(|| "Choose a Spotify release before adding album matches.".to_string())?;
+    let selected_uri = selected_uri.ok_or_else(|| {
+        MessageCode::ImportAlbumNeeded
+            .saying("Choose a Spotify release before adding album matches.")
+    })?;
     let candidate = batch
         .source_ids
         .iter()
@@ -446,9 +458,13 @@ fn selected_release_candidate_for_activation(
                 .find(|candidate| candidate.uri == selected_uri)
                 .cloned()
         })
-        .ok_or_else(|| "The selected Spotify release is no longer cached.".to_string())?;
+        .ok_or_else(|| {
+            MessageCode::ImportReviewChanged
+                .saying("The selected Spotify release is no longer cached.")
+        })?;
     if !candidate.uri.starts_with("spotify:album:") || candidate.track_uris.is_empty() {
-        return Err("The selected Spotify release has no cached tracks.".into());
+        return Err(MessageCode::ImportReviewChanged
+            .saying("The selected Spotify release has no cached tracks."));
     }
     Ok(candidate)
 }
@@ -460,14 +476,15 @@ pub fn activate_collection_session(
     album: &str,
     membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
-) -> Result<String, String> {
+) -> Result<String, UserMessage> {
     let Some((batch, detail)) = requested_detail(session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let collection_shaped = batch_is_collection_shaped(session, &batch, &detail);
     let rows = detail.into_iter().cloned().collect::<Vec<_>>();
     if !collection_shaped && album.is_empty() {
-        return Err("Multi-album matching is available only for release batches.".into());
+        return Err(MessageCode::ImportNotForThisBatch
+            .saying("Multi-album matching is available only for release batches."));
     }
     let was_converted = session.collection_album_matches.contains_key(&batch_id);
     let release = (!was_converted && !collection_shaped)
@@ -547,13 +564,13 @@ pub fn rerank_collection_session(
     batch_id: u32,
     membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let Some(batch) = review_batches_for_read(session)
         .iter()
         .find(|batch| batch.page == batch_id)
         .cloned()
     else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let rows = preview::scoped_rows(session, &batch)
         .into_iter()
@@ -563,7 +580,8 @@ pub fn rerank_collection_session(
     let projection = batch_projection(&batch, &row_refs);
     let collection_shaped = batch_is_collection_shaped(session, &batch, &row_refs);
     if !collection_shaped && !session.collection_album_matches.contains_key(&batch_id) {
-        return Err("Album matching is available only for collection batches.".into());
+        return Err(MessageCode::ImportNotForThisBatch
+            .saying("Album matching is available only for collection batches."));
     }
     let previous_injected = session
         .collection_album_matches

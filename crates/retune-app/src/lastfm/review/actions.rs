@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 #[allow(clippy::too_many_arguments)]
 pub fn apply_review_action(
     session: Option<LastFmImportSessionV2>,
@@ -9,9 +10,9 @@ pub fn apply_review_action(
     action: ReviewAction,
     artist: &str,
     album: &str,
-) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings), String> {
+) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings), UserMessage> {
     let Some(mut session) = session else {
-        return Err("No Last.fm import session is active.".into());
+        return Err(MessageCode::ImportNotActive.into());
     };
     if session.lastfm_username != username
         || session
@@ -20,13 +21,14 @@ pub fn apply_review_action(
             .is_some_and(|bound| bound != spotify_account_id)
         || !review_phase_allowed(session.phase)
     {
-        return Err("The Last.fm import is no longer active for this account or phase.".into());
+        return Err(MessageCode::ImportNotActive
+            .saying("The Last.fm import is no longer active for this account or phase."));
     }
     if session.spotify_account_id.is_none() {
         session.spotify_account_id = Some(spotify_account_id.to_owned());
     }
     let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     if batch.custom
         && matches!(
@@ -34,7 +36,8 @@ pub fn apply_review_action(
             ReviewAction::IgnoreAlbum | ReviewAction::IgnoreArtist
         )
     {
-        return Err("Album- and artist-wide ignore are unavailable for a custom batch.".into());
+        return Err(MessageCode::ImportNotForThisBatch
+            .saying("Album- and artist-wide ignore are unavailable for a custom batch."));
     }
     let batch_ids = &batch.source_ids;
     let scoped_ids = match action {
@@ -109,7 +112,8 @@ pub fn apply_review_action(
             .as_deref()
             .is_some_and(|existing| existing != spotify_account_id)
     {
-        return Err("Last.fm mappings belong to another account and are dormant.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("Last.fm mappings belong to another account and are dormant."));
     }
     let mut mappings = persisted.mappings;
     match action {

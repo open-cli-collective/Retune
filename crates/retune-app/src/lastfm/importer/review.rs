@@ -173,13 +173,16 @@ mod tests {
                 "Album",
             )
         };
-        assert_eq!(rename("  ").unwrap_err(), "Batch name cannot be empty.");
         assert_eq!(
-            rename("A\nB").unwrap_err(),
+            rename("  ").unwrap_err().message,
+            "Batch name cannot be empty."
+        );
+        assert_eq!(
+            rename("A\nB").unwrap_err().message,
             "Batch name cannot contain line breaks."
         );
         assert_eq!(
-            rename(&"a".repeat(121)).unwrap_err(),
+            rename(&"a".repeat(121)).unwrap_err().message,
             "Batch name must be 120 characters or fewer."
         );
         assert!(rename("  Renamed  ").unwrap());

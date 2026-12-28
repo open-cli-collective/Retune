@@ -9,6 +9,7 @@ use super::{
     status::ImportStateView,
     storage::{model::LastFmSyncState, summary, ImportSessionStore, StoredSession},
 };
+use crate::message::{MessageCode, UserMessage};
 use std::sync::Arc;
 pub enum SessionResidency<L = ()> {
     Unhydrated,
@@ -123,15 +124,15 @@ impl<L> SessionResidency<L> {
         })
     }
 
-    pub fn reload_owner(&self) -> Result<Option<ImportOwnerPhase>, String> {
+    pub fn reload_owner(&self) -> Result<Option<ImportOwnerPhase>, UserMessage> {
         match self {
-            Self::Unhydrated => Err("Retune is still loading Last.fm import state.".into()),
+            Self::Unhydrated => Err(MessageCode::LastfmLoading.into()),
             Self::Resident(_, _) => Ok(None),
             Self::Parked { owner, .. } => Ok(Some(owner.clone())),
         }
     }
 
-    pub fn install(&mut self, reloaded: LastFmImportSessionV2) -> Result<(), String> {
+    pub fn install(&mut self, reloaded: LastFmImportSessionV2) -> Result<(), UserMessage> {
         match self {
             Self::Parked { owner, .. } if *owner == ImportOwnerPhase::from(&reloaded) => {
                 *self = Self::resident(Some(reloaded));
@@ -150,7 +151,7 @@ impl ImportSessionStore {
         &self,
         owner: &ImportOwnerPhase,
         sync: impl FnOnce() -> S,
-    ) -> Result<LastFmImportSessionV2, String> {
+    ) -> Result<LastFmImportSessionV2, UserMessage> {
         let mut session = self
             .load()?
             .ok_or_else(|| "The parked Last.fm import session is missing from disk.".to_string())?;

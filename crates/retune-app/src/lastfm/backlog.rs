@@ -13,6 +13,7 @@ use super::{
         ImportSessionStore,
     },
 };
+use crate::message::UserMessage;
 use std::sync::{Arc, Mutex};
 
 /// Run on a blocking worker under the host's persistence gate. The slot
@@ -33,7 +34,7 @@ impl LastFmSyncState {
         &mut self,
         before: &Self,
         unresolved: Vec<super::reconciliation::ExternalScrobble>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.validate_mapping_sweep(before)?;
         if self.journal.is_some() || before.journal.is_some() {
             return Err("Recover pending Last.fm history before removing ignored events.".into());
@@ -47,7 +48,7 @@ impl LastFmSyncState {
         &mut self,
         before: &Self,
         journal: LastFmApplicationJournal,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.validate_mapping_sweep(before)?;
         if self.journal.is_some() || !journal.matches_checkpoint(self.synced_through, &self.backlog)
         {
@@ -61,7 +62,7 @@ impl LastFmSyncState {
         &mut self,
         before: &Self,
         unresolved: Vec<super::reconciliation::ExternalScrobble>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.validate_mapping_sweep(before)?;
         if !self.journal.as_ref().is_some_and(|journal| {
             journal.matches_checkpoint(self.synced_through, &self.backlog)
@@ -75,7 +76,7 @@ impl LastFmSyncState {
         Ok(())
     }
 
-    fn validate_mapping_sweep(&self, before: &Self) -> Result<(), String> {
+    fn validate_mapping_sweep(&self, before: &Self) -> Result<(), UserMessage> {
         if self.active.is_some()
             || self.lastfm_username != before.lastfm_username
             || self.spotify_account_id != before.spotify_account_id
@@ -97,7 +98,7 @@ impl<L> BacklogReconciler<'_, L> {
         now: u64,
         writer_pending: bool,
         on_write_failure: impl FnOnce(),
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if sync
             .lastfm_username
             .as_deref()
@@ -181,7 +182,7 @@ impl<L> BacklogReconciler<'_, L> {
         now: u64,
         exact_owner: bool,
         writer_pending: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let clean = exact_owner && !writer_pending;
         let mut projection = projection;
         let (mut session, rebuild) = {
@@ -250,7 +251,7 @@ impl<L> BacklogReconciler<'_, L> {
         }
         Ok(())
     }
-    fn publish_layout(&self, plan: LayoutPlan, scope: Scope) -> Result<(), String> {
+    fn publish_layout(&self, plan: LayoutPlan, scope: Scope) -> Result<(), UserMessage> {
         let mut cache = self.clusters.lock().expect("review cluster cache poisoned");
         let layout = plan.build(Some(cache.for_session(self.store, scope)));
         let saved = self.store.save_layout(&layout)?;

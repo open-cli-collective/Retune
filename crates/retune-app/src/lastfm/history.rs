@@ -4,6 +4,7 @@ use super::review::{
     model::{ImportBatch, SourceRow, SourceVariant},
     source_id, ReviewClusterCache,
 };
+use crate::message::UserMessage;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -37,7 +38,7 @@ impl HistoryCheckpoint {
         before: &LastFmImportSessionV2,
         page: u32,
         parsed: &mut ParsedRecentTracksPage,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, UserMessage> {
         if before.phase != ImportPhase::Downloading {
             return Ok(None);
         }
@@ -45,7 +46,8 @@ impl HistoryCheckpoint {
             return Err(format!(
                 "Last.fm response was for page {}, expected page {page}.",
                 parsed.page
-            ));
+            )
+            .into());
         }
         let total_pages = before
             .total_pages
@@ -101,7 +103,7 @@ impl HistoryCheckpoint {
     pub fn total_pages(&self) -> u32 {
         self.total_pages
     }
-    pub fn acknowledge(self, session: &mut LastFmImportSessionV2) -> Result<(), String> {
+    pub fn acknowledge(self, session: &mut LastFmImportSessionV2) -> Result<(), UserMessage> {
         if session.phase != ImportPhase::Downloading {
             return Ok(());
         }
@@ -260,7 +262,7 @@ impl HistoryAggregation {
     pub fn from_cache(
         session: &LastFmImportSessionV2,
         store: &super::storage::ImportSessionStore,
-    ) -> Result<(Self, ReviewClusterCache), String> {
+    ) -> Result<(Self, ReviewClusterCache), UserMessage> {
         let mut rows = HistoryRows::default();
         if session.next_page != 0 || session.total_pages != Some(session.downloaded_pages) {
             return Err("Last.fm import pages are incomplete.".into());
@@ -292,7 +294,7 @@ impl HistoryAggregation {
             graph,
         )
     }
-    pub fn publish(self, current: &mut LastFmImportSessionV2) -> Result<(), String> {
+    pub fn publish(self, current: &mut LastFmImportSessionV2) -> Result<(), UserMessage> {
         if current.spotify_account_id != self.account
             || current.cache_id != self.cache_id
             || current.lastfm_username != self.owner

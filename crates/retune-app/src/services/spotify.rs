@@ -404,7 +404,10 @@ impl Services {
                 )
             },
             |legacy, account| async move {
-                importer.migrate_spotify_account_id(&legacy, &account).await
+                importer
+                    .migrate_spotify_account_id(&legacy, &account)
+                    .await
+                    .map_err(|error| error.message)
             },
             |event| match event {
                 SyncEvent::Phase(phase) => {

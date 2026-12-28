@@ -192,6 +192,69 @@ pub enum MessageCode {
     /// Reading playlists of others needs the permission for built-in playback.
     ShadowingNotAuthorized,
     ShadowOfOtherAccount,
+
+    LastfmNotConnected,
+    LastfmLoading,
+    /// This build of Retune cannot talk to Last.fm.
+    LastfmNotConfigured,
+    /// Last.fm refused this build of Retune.
+    LastfmAppRejected,
+    LastfmSessionExpired,
+    /// No answer, or a problem at Last.fm. Trying again later helps.
+    LastfmUnavailable,
+    /// The account that owns the API key needs Last.fm Pro.
+    LastfmProRequired,
+    LastfmRefused,
+    LastfmSignInNotStarted,
+    /// The user has not said yes in the browser.
+    LastfmSignInNotAllowed,
+    LastfmSignInExpired,
+    /// The user disconnected or started over meanwhile.
+    LastfmSignInReplaced,
+    LastfmSignInFailed,
+    /// The import belongs to other accounts than the connected ones.
+    ImportAccountMismatch,
+    /// The saved import could not be read. It is unchanged.
+    ImportNotLoaded,
+    /// There is no import in review.
+    ImportNotActive,
+    ImportBatchNotFound,
+    /// What was chosen has changed since it was shown.
+    ImportReviewChanged,
+    /// The batch is still being imported.
+    ImportBatchBusy,
+    ImportAcceptAllRunning,
+    /// A failed import can only be tried again as it was.
+    ImportChoicesFrozen,
+    ImportPlayCountsLocked,
+    /// Neither music nor play counts are to be imported.
+    ImportOptionsEmpty,
+    ImportMatchNeeded,
+    ImportAlbumNeeded,
+    /// The batch is matched with several albums, which rules this out.
+    ImportUsesAlbumMatches,
+    /// Other kinds of batches can do this.
+    ImportNotForThisBatch,
+    ImportMatchUnsupported,
+    /// It is empty, too long, or has line breaks.
+    ImportNameInvalid,
+    ImportTooFewBatches,
+    /// Only batches with the same options can be combined.
+    ImportOptionsDiffer,
+    ImporterNotResponding,
+    ImporterNotOpened,
+    /// `expected` and `found` are `album`, `track` and so on, as in Spotify's links.
+    SpotifyLinkInvalid {
+        expected: String,
+    },
+    SpotifyLinkOfOtherKind {
+        found: String,
+        expected: String,
+    },
+    /// `program` is the name of its file.
+    PlayerNotInstalled {
+        program: String,
+    },
 }
 
 impl MessageCode {
@@ -297,6 +360,42 @@ impl MessageCode {
             Self::PlaylistAlreadySynced => "Your own playlists already sync with Retune.",
             Self::ShadowingNotAuthorized => "Connect to Spotify and authorize built-in playback in File → Account to shadow playlists.",
             Self::ShadowOfOtherAccount => "This shadow belongs to another Spotify account.",
+            Self::LastfmNotConnected => "Connect Last.fm before importing its history.",
+            Self::LastfmLoading => "Retune is still loading Last.fm import state.",
+            Self::LastfmNotConfigured => "Last.fm is unavailable in this build because its app credentials are not configured.",
+            Self::LastfmAppRejected => "This Retune build cannot use Last.fm because its app identity was rejected.",
+            Self::LastfmSessionExpired => "Your Last.fm session expired. Reconnect Last.fm to resume scrobbling.",
+            Self::LastfmUnavailable => "Last.fm is temporarily unavailable. Try again later.",
+            Self::LastfmProRequired => "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).",
+            Self::LastfmRefused => "Last.fm could not complete that request.",
+            Self::LastfmSignInNotStarted => "Start Last.fm authorization first.",
+            Self::LastfmSignInNotAllowed => "Allow Retune on Last.fm first.",
+            Self::LastfmSignInExpired => "That Last.fm sign-in expired. Connect again.",
+            Self::LastfmSignInReplaced => "That Last.fm sign-in was cancelled or replaced.",
+            Self::LastfmSignInFailed => "Last.fm authorization failed.",
+            Self::ImportAccountMismatch => "The saved Last.fm import belongs to a different account; it is suspended for safety.",
+            Self::ImportNotLoaded => "Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again.",
+            Self::ImportNotActive => "No Last.fm import session is active.",
+            Self::ImportBatchNotFound => "Unknown Last.fm import review batch.",
+            Self::ImportReviewChanged => "The Last.fm review batch changed. Refresh before editing.",
+            Self::ImportBatchBusy => "This Last.fm review batch is already queued for application.",
+            Self::ImportAcceptAllRunning => "Accept All is already applying this Last.fm review.",
+            Self::ImportChoicesFrozen => "Apply choices are frozen; retry the failed batch with the same choices.",
+            Self::ImportPlayCountsLocked => "This Spotify target's play-count strategy is locked after import.",
+            Self::ImportOptionsEmpty => "Select content or historical play counts before starting the import.",
+            Self::ImportMatchNeeded => "Every selected source track needs a supported Spotify match before this batch can be accepted. Map it before accepting.",
+            Self::ImportAlbumNeeded => "Choose one supported Spotify album match before importing a collection as a whole album.",
+            Self::ImportUsesAlbumMatches => "This is unavailable after switching to album matches.",
+            Self::ImportNotForThisBatch => "This is unavailable for this kind of batch.",
+            Self::ImportMatchUnsupported => "That Spotify match is not supported by the source track set.",
+            Self::ImportNameInvalid => "The batch name is invalid.",
+            Self::ImportTooFewBatches => "Choose at least two distinct Last.fm batches to combine.",
+            Self::ImportOptionsDiffer => "Selected batches have different import options; make them match before combining.",
+            Self::ImporterNotResponding => "The importer does not respond. Close its window first.",
+            Self::ImporterNotOpened => "Could not open the importer.",
+            Self::SpotifyLinkInvalid { expected } => return format!("Paste a valid Spotify {expected} link or URI."),
+            Self::SpotifyLinkOfOtherKind { found, expected } => return format!("That Spotify link points to a Spotify {found}, not a Spotify {expected}."),
+            Self::PlayerNotInstalled { program } => return format!("{program} is not installed next to this program."),
         }
         .into()
     }

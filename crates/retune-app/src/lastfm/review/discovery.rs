@@ -1,5 +1,6 @@
 //! Release discovery policy. The host supplies gated provider operations.
 use super::*;
+use crate::message::UserMessage;
 use crate::spotify_browse::SearchAlbum;
 use retune_core::model::NewTrack;
 
@@ -9,7 +10,7 @@ pub enum CollectionSearch {
 }
 
 impl CollectionSearch {
-    pub fn parse(query: &str) -> Result<Option<Self>, String> {
+    pub fn parse(query: &str) -> Result<Option<Self>, UserMessage> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(None);
@@ -53,10 +54,10 @@ impl AlbumDiscovery<'_> {
         summaries: Vec<SearchAlbum>,
         preview: impl FnOnce(&[SearchAlbum]),
         mut fetch: F,
-    ) -> Result<Vec<AlbumCandidate>, String>
+    ) -> Result<Vec<AlbumCandidate>, UserMessage>
     where
         F: FnMut(String) -> Fut,
-        Fut: std::future::Future<Output = Result<Vec<NewTrack>, String>>,
+        Fut: std::future::Future<Output = Result<Vec<NewTrack>, UserMessage>>,
     {
         let albums = match self {
             Self::Automatic {
@@ -430,7 +431,7 @@ mod tests {
                 },
             )
             .await;
-        assert_eq!(result.unwrap_err(), "limited");
+        assert_eq!(result.unwrap_err().message, "limited");
         assert_eq!(shown, summaries()[..10]);
         assert_eq!(
             requests,

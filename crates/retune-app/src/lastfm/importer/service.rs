@@ -5,19 +5,16 @@ use crate::lastfm::mutation::{self, SessionMutation};
 #[cfg(test)]
 use crate::lastfm::publication;
 use crate::lastfm::publication::PublicationHost;
-use crate::message::UserMessage;
+use crate::message::{MessageCode, UserMessage};
 
 use super::store::{DeferredSaves, ImportStorage, LoadedImport};
 /// The files are only read by a failed load, never changed.
-const LOAD_FAILED: &str =
-    "Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again.";
-
 async fn load_importer_stores<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, UserMessage> {
     crate::tasks::spawn_blocking(load)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string().into())
 }
 
 pub struct MappingsRestore {
@@ -148,7 +145,7 @@ impl PublicationHost for Service {
     fn clusters(&self) -> Arc<std::sync::Mutex<ClusterStore>> {
         self.cluster_cache.clone()
     }
-    async fn refresh_backlog(&self, user: &str, account: Option<&str>) -> Result<(), String> {
+    async fn refresh_backlog(&self, user: &str, account: Option<&str>) -> Result<(), UserMessage> {
         self.sync_backlog_into_review(user, account).await
     }
 }
@@ -205,7 +202,7 @@ impl Service {
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
             sync_state: Arc::new(Mutex::new(Arc::new(LastFmSyncState {
                 version: LASTFM_SYNC_VERSION,
-                sync_problem: Some("Retune is still loading Last.fm import state.".into()),
+                sync_problem: Some(UserMessage::from(MessageCode::LastfmLoading).message),
                 ..LastFmSyncState::default()
             }))),
             sync_mutation_gate: Arc::new(Mutex::new(())),
@@ -229,11 +226,11 @@ impl Service {
         })
     }
 
-    pub(super) fn ensure_hydrated(&self) -> Result<(), String> {
+    pub(super) fn ensure_hydrated(&self) -> Result<(), UserMessage> {
         match self.hydration.load(Ordering::Acquire) {
             1 => Ok(()),
-            2 => Err(LOAD_FAILED.into()),
-            _ => Err("Retune is still loading Last.fm import state.".into()),
+            2 => Err(MessageCode::ImportNotLoaded.into()),
+            _ => Err(MessageCode::LastfmLoading.into()),
         }
     }
 
@@ -249,7 +246,7 @@ impl Service {
     }
 
     #[cfg(test)]
-    pub(super) async fn close_importer_window_and_park(&self) -> Result<(), String> {
+    pub(super) async fn close_importer_window_and_park(&self) -> Result<(), UserMessage> {
         self.activity.set_visible(false);
         self.park_if_closed().await
     }
@@ -301,7 +298,7 @@ impl Service {
         }
     }
 
-    pub async fn park_if_closed(&self) -> Result<(), String> {
+    pub async fn park_if_closed(&self) -> Result<(), UserMessage> {
         if !self.can_park() {
             return Ok(());
         }
@@ -310,9 +307,7 @@ impl Service {
             drop(persistence_gate);
             return Ok(());
         }
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         let session_pending = self.session_writes.pending.lock().await.is_some();
         let review_pending = *self.review_writes.pending.lock().await;
         if session_pending
@@ -371,7 +366,7 @@ impl Service {
     async fn ensure_session_resident_under_gate(
         &self,
         gate: tokio::sync::OwnedMutexGuard<()>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, UserMessage> {
         let Some(owner) = self.session.lock().await.reload_owner()? else {
             return Ok(gate);
         };
@@ -381,7 +376,7 @@ impl Service {
         // the gate while the blocking task can still publish that upgrade.
         let (session, gate) = crate::tasks::spawn_blocking(move || {
             let session = store.reopen(&owner, || sync.blocking_lock().clone())?;
-            Ok::<_, String>((session, gate))
+            Ok::<_, UserMessage>((session, gate))
         })
         .await
         .map_err(|error| format!("Last.fm import reload task stopped: {error}"))??;
@@ -391,7 +386,7 @@ impl Service {
 
     async fn lock_resident_session(
         &self,
-    ) -> Result<tokio::sync::OwnedMutexGuard<SessionResidency>, String> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<SessionResidency>, UserMessage> {
         self.ensure_hydrated()?;
         loop {
             let slot = Arc::clone(&self.session).lock_owned().await;
@@ -399,7 +394,7 @@ impl Service {
                 return Ok(slot);
             }
             if matches!(&*slot, SessionResidency::Unhydrated) {
-                return Err("Retune is still loading Last.fm import state.".into());
+                return Err(MessageCode::LastfmLoading.into());
             }
             drop(slot);
 
@@ -418,7 +413,7 @@ impl Service {
                 return Ok(slot);
             }
             if matches!(&*slot, SessionResidency::Unhydrated) {
-                return Err("Retune is still loading Last.fm import state.".into());
+                return Err(MessageCode::LastfmLoading.into());
             }
             drop(slot);
             drop(persistence_gate);
@@ -429,7 +424,7 @@ impl Service {
         SessionLease::acquire(&self.self_weak.upgrade().expect("live importer"))
     }
 
-    pub async fn hydrate(&self) -> Result<(), String> {
+    pub async fn hydrate(&self) -> Result<(), UserMessage> {
         let files = self.review_files();
         let closed = !self.activity.visible();
         let LoadedImport {
@@ -439,7 +434,7 @@ impl Service {
             mappings,
         } = load_importer_stores(move || files.load_with_summary::<crate::store::Cooldown>(closed))
             .await
-            .and_then(|loaded| loaded)
+            .and_then(|loaded| Ok(loaded?))
             .inspect_err(|_| self.hydration.store(2, Ordering::Release))?;
         *self.session.lock().await = session.into();
         *self.sync_state.lock().await = Arc::new(sync_state);
@@ -465,7 +460,7 @@ impl Service {
     pub async fn state(&self) -> ImportStateView {
         if let Err(problem) = self.ensure_hydrated() {
             let mut view = state_view(None);
-            view.sync_problem = Some(problem);
+            view.sync_problem = Some(problem.message);
             return view;
         }
         let session = self.session.lock().await;
@@ -482,7 +477,7 @@ impl Service {
             SessionResidency::Parked { view, .. } => (view.as_ref().clone(), None),
             SessionResidency::Unhydrated => {
                 let mut view = state_view(None);
-                view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
+                view.sync_problem = Some(UserMessage::from(MessageCode::LastfmLoading).message);
                 (view, None)
             }
         };
@@ -502,7 +497,7 @@ impl Service {
         view
     }
 
-    pub(super) async fn snapshot_for_work(&self) -> Result<Option<SessionSnapshot>, String> {
+    pub(super) async fn snapshot_for_work(&self) -> Result<Option<SessionSnapshot>, UserMessage> {
         let slot = self.lock_resident_session().await?;
         let snapshot = match &*slot {
             SessionResidency::Resident(Some(session), _) => {
@@ -517,7 +512,7 @@ impl Service {
                 return Err("Last.fm import session remained parked after reload.".into());
             }
             SessionResidency::Unhydrated => {
-                return Err("Retune is still loading Last.fm import state.".into());
+                return Err(MessageCode::LastfmLoading.into());
             }
         };
         drop(slot);
@@ -558,10 +553,10 @@ impl Service {
     pub(super) async fn read_review<R>(
         &self,
         read: impl FnOnce(&LastFmImportSessionV2) -> R,
-    ) -> Result<(R, SessionLease), String> {
+    ) -> Result<(R, SessionLease), UserMessage> {
         let slot = self.lock_resident_session().await?;
         let SessionResidency::Resident(Some(session), _) = &*slot else {
-            return Err("No Last.fm import session is active.".into());
+            return Err(MessageCode::ImportNotActive.into());
         };
         let lease = self.session_lease();
         Ok((read(session), lease))
@@ -570,11 +565,11 @@ impl Service {
     // Keep the session resident through durable enqueue. No lock crosses the write.
     pub(super) async fn with_review_jobs<R>(
         &self,
-        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob]) -> Result<R, String>,
-    ) -> Result<(R, SessionLease), String> {
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob]) -> Result<R, UserMessage>,
+    ) -> Result<(R, SessionLease), UserMessage> {
         let slot = self.lock_resident_session().await?;
         let SessionResidency::Resident(Some(session), _) = &*slot else {
-            return Err("No Last.fm import session is active.".into());
+            return Err(MessageCode::ImportNotActive.into());
         };
         let lease = self.session_lease();
         let sync = self.sync_state.lock().await;
@@ -587,7 +582,7 @@ impl Service {
     #[cfg(test)]
     pub(super) async fn snapshot_with_sync_for_work(
         &self,
-    ) -> Result<(Option<SessionSnapshot>, LastFmSyncState), String> {
+    ) -> Result<(Option<SessionSnapshot>, LastFmSyncState), UserMessage> {
         let slot = self.lock_resident_session().await?;
         let session = match &*slot {
             SessionResidency::Resident(Some(session), _) => {
@@ -602,7 +597,7 @@ impl Service {
                 return Err("Last.fm import session remained parked after reload.".into());
             }
             SessionResidency::Unhydrated => {
-                return Err("Retune is still loading Last.fm import state.".into());
+                return Err(MessageCode::LastfmLoading.into());
             }
         };
         // Preserve the session -> sync lock order to keep the returned pair coherent with the
@@ -640,9 +635,9 @@ impl Service {
         self.sync_state.lock().await.as_ref().clone()
     }
 
-    pub(super) async fn mutate_sync<R, F>(&self, mutation: F) -> Result<R, String>
+    pub(super) async fn mutate_sync<R, F>(&self, mutation: F) -> Result<R, UserMessage>
     where
-        F: FnOnce(&mut LastFmSyncState) -> Result<R, String>,
+        F: FnOnce(&mut LastFmSyncState) -> Result<R, UserMessage>,
         R: Send + 'static,
     {
         self.mutate_sync_unless(|_| None, mutation).await
@@ -652,8 +647,8 @@ impl Service {
     pub(super) async fn mutate_sync_unless<R: Send + 'static>(
         &self,
         unchanged: impl FnOnce(&LastFmSyncState) -> Option<R>,
-        mutation: impl FnOnce(&mut LastFmSyncState) -> Result<R, String>,
-    ) -> Result<R, String> {
+        mutation: impl FnOnce(&mut LastFmSyncState) -> Result<R, UserMessage>,
+    ) -> Result<R, UserMessage> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -677,16 +672,18 @@ impl Service {
         crate::tasks::spawn(async move {
             let next = crate::tasks::spawn_blocking(move || {
                 store.save(&next)?;
-                Ok::<_, String>(next)
+                Ok::<_, UserMessage>(next)
             })
             .await
-            .map_err(|error| format!("Last.fm incremental sync persistence task stopped: {error}"))
+            .map_err(|error| {
+                format!("Last.fm incremental sync persistence task stopped: {error}").into()
+            })
             .and_then(|saved| saved)
             .inspect_err(|_| restore_mutations.mark_recovery_required())?;
             *current.lock().await = Arc::new(next);
             drop(mutation_gate);
             drop(persistence_gate);
-            Ok::<_, String>(result)
+            Ok::<_, UserMessage>(result)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -696,7 +693,7 @@ impl Service {
         &self,
         lastfm_username: &str,
         spotify_account_id: Option<&str>,
-    ) -> Result<LastFmMappings, String> {
+    ) -> Result<LastFmMappings, UserMessage> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -709,9 +706,7 @@ impl Service {
             return Ok(LastFmMappings::default());
         }
         if mappings.dormant {
-            self.restore_mutations
-                .ensure_allowed()
-                .map_err(|error| error.message)?;
+            self.restore_mutations.ensure_allowed()?;
             let mut active = mappings.clone();
             active.dormant = false;
             if let Err(error) = self
@@ -731,7 +726,7 @@ impl Service {
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
         next: PersistedLastFmMappings,
         result: R,
-    ) -> Result<R, String> {
+    ) -> Result<R, UserMessage> {
         let store = self.mappings_store.clone();
         let current = Arc::clone(&self.mappings);
         let persisted = next.clone();
@@ -741,18 +736,18 @@ impl Service {
                 Ok(save) => save,
                 Err(error) => {
                     restore_mutations.mark_recovery_required();
-                    return Err(format!(
-                        "Last.fm mappings persistence task stopped: {error}"
-                    ));
+                    return Err(
+                        format!("Last.fm mappings persistence task stopped: {error}").into(),
+                    );
                 }
             };
             if let Err(error) = save {
                 restore_mutations.mark_recovery_required();
-                return Err(error);
+                return Err(MessageCode::ChangeNotSaved.saying(error));
             }
             *current.lock().await = next;
             drop(persistence_gate);
-            Ok::<_, String>(result)
+            Ok::<_, UserMessage>(result)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -770,7 +765,7 @@ impl Service {
     async fn recover_pending_review_transaction(
         &self,
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, UserMessage> {
         let _session_lease = self.session_lease();
         let sync_gate = Arc::clone(&self.sync_mutation_gate);
         let transactions = self.review_transaction_store.clone();
@@ -781,9 +776,7 @@ impl Service {
         let current_sync = Arc::clone(&self.sync_state);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
-        restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        restore_mutations.ensure_allowed()?;
         crate::tasks::spawn(async move {
             let _sync_gate = sync_gate.lock_owned().await;
             let recovered = match crate::tasks::spawn_blocking(move || {
@@ -794,13 +787,14 @@ impl Service {
                 Ok(Ok(recovered)) => recovered,
                 Ok(Err(error)) => {
                     restore_mutations.mark_recovery_required();
-                    return Err(error);
+                    return Err(MessageCode::RecoveryRequired.saying(error));
                 }
                 Err(error) => {
                     restore_mutations.mark_recovery_required();
                     return Err(format!(
                         "Last.fm review transaction recovery task stopped: {error}"
-                    ));
+                    )
+                    .into());
                 }
             };
             if let Some(recovered) = recovered {
@@ -815,18 +809,23 @@ impl Service {
                 }
                 *mappings = recovered.mappings;
             }
-            Ok::<_, String>(persistence_gate)
+            Ok::<_, UserMessage>(persistence_gate)
         })
         .await
         .map_err(|error| error.to_string())?
     }
 
-    async fn mutate_review_state<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    async fn mutate_review_state<R, F>(
+        &self,
+        edit: QueueEdit,
+        mutation: F,
+    ) -> Result<R, UserMessage>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
             PersistedLastFmMappings,
-        ) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings, R), String>,
+        )
+            -> Result<(LastFmImportSessionV2, PersistedLastFmMappings, R), UserMessage>,
         R: Send + 'static,
     {
         self.ensure_hydrated()?;
@@ -852,9 +851,7 @@ impl Service {
         if session_unchanged && previous_mappings == next_mappings {
             return Ok(result);
         }
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         let transaction = ReviewTransaction::new(Some(next_session), next_mappings);
         let files = self.review_files();
         let current_session = Arc::clone(&self.session);
@@ -863,7 +860,7 @@ impl Service {
         crate::tasks::spawn(async move {
             let saved = crate::tasks::spawn_blocking(move || {
                 files.commit(&transaction)?;
-                Ok::<_, String>((
+                Ok::<_, UserMessage>((
                     transaction.session.expect("transaction session"),
                     transaction.mappings,
                 ))
@@ -879,7 +876,8 @@ impl Service {
                     restore_mutations.mark_recovery_required();
                     return Err(format!(
                         "Last.fm review transaction persistence task stopped: {error}"
-                    ));
+                    )
+                    .into());
                 }
             };
             let mut session = current_session.lock().await;
@@ -887,18 +885,19 @@ impl Service {
             session.publish(Some(next_session), edit);
             *mappings = next_mappings;
             drop(persistence_gate);
-            Ok::<_, String>(result)
+            Ok::<_, UserMessage>(result)
         })
         .await
         .map_err(|error| error.to_string())?
     }
 
-    async fn mutate_review_state_queued<R, F>(&self, mutation: F) -> Result<R, String>
+    async fn mutate_review_state_queued<R, F>(&self, mutation: F) -> Result<R, UserMessage>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
             PersistedLastFmMappings,
-        ) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings, R), String>,
+        )
+            -> Result<(LastFmImportSessionV2, PersistedLastFmMappings, R), UserMessage>,
         R: Send + 'static,
     {
         self.ensure_hydrated()?;
@@ -925,9 +924,7 @@ impl Service {
             drop(persistence_gate);
             return Ok(result);
         }
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         self.store.require_full_checkpoint();
         self.session
             .lock()
@@ -944,16 +941,14 @@ impl Service {
         lastfm_username: &str,
         spotify_account_id: Option<&str>,
         mappings: LastFmMappings,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
         let current = self.mappings.lock().await.clone();
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         if current
             .lastfm_username
             .as_deref()
@@ -963,7 +958,8 @@ impl Service {
                 .as_deref()
                 .is_some_and(|existing| Some(existing) != spotify_account_id)
         {
-            return Err("Last.fm mappings belong to another account and are dormant.".into());
+            return Err(MessageCode::ImportAccountMismatch
+                .saying("Last.fm mappings belong to another account and are dormant."));
         }
         let next = PersistedLastFmMappings {
             version: LASTFM_MAPPINGS_VERSION,
@@ -979,23 +975,21 @@ impl Service {
         self.mappings.lock().await.clone()
     }
 
-    pub async fn begin_mappings_restore(&self) -> Result<MappingsRestore, String> {
+    pub async fn begin_mappings_restore(&self) -> Result<MappingsRestore, UserMessage> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
         let current = Arc::clone(&self.mappings).lock_owned().await;
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         Ok(MappingsRestore {
             current,
             _persistence_gate: persistence_gate,
         })
     }
 
-    pub async fn backfill_completed_mappings(&self) -> Result<(), String> {
+    pub async fn backfill_completed_mappings(&self) -> Result<(), UserMessage> {
         self.ensure_hydrated()?;
         let Some(session) = self.snapshot_for_work().await? else {
             return Ok(());
@@ -1081,7 +1075,7 @@ impl Service {
         &self,
         username: &str,
         spotify_account_id: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let gate = self.recover_pending_review_transaction(gate).await?;
@@ -1117,7 +1111,7 @@ impl Service {
         library: &crate::store::LibraryState,
         username: &str,
         spotify_account_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         crate::lastfm::transaction::sweep_backlog(library, self, username, spotify_account_id).await
     }
 
@@ -1126,7 +1120,7 @@ impl Service {
     }
 
     #[cfg(test)]
-    pub(super) async fn save(&self, session: LastFmImportSessionV2) -> Result<(), String> {
+    pub(super) async fn save(&self, session: LastFmImportSessionV2) -> Result<(), UserMessage> {
         self.mutate_session(|_| Ok((Some(session), ()))).await
     }
 
@@ -1293,21 +1287,25 @@ impl Service {
         });
     }
 
-    pub(super) async fn mutate_session<R, F>(&self, mutation: F) -> Result<R, String>
+    pub(super) async fn mutate_session<R, F>(&self, mutation: F) -> Result<R, UserMessage>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
-        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), UserMessage>,
         R: Send + 'static,
     {
         self.mutate_session_edit(QueueEdit::Rebuild, mutation).await
     }
 
-    async fn mutate_session_edit<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    async fn mutate_session_edit<R, F>(
+        &self,
+        edit: QueueEdit,
+        mutation: F,
+    ) -> Result<R, UserMessage>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
-        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), UserMessage>,
         R: Send + 'static,
     {
         self.mutate_session_with_edit(|session| {
@@ -1316,11 +1314,11 @@ impl Service {
         .await
     }
 
-    pub(super) async fn mutate_session_with_edit<R, F>(&self, mutation: F) -> Result<R, String>
+    pub(super) async fn mutate_session_with_edit<R, F>(&self, mutation: F) -> Result<R, UserMessage>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
-        ) -> Result<(Option<LastFmImportSessionV2>, R, QueueEdit), String>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R, QueueEdit), UserMessage>,
         R: Send + 'static,
     {
         self.commit_session(|previous| {
@@ -1334,8 +1332,8 @@ impl Service {
         &self,
         prepare: impl FnOnce(
             Option<&LastFmImportSessionV2>,
-        ) -> Result<(Option<SessionMutation>, R), String>,
-    ) -> Result<R, String> {
+        ) -> Result<(Option<SessionMutation>, R), UserMessage>,
+    ) -> Result<R, UserMessage> {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let gate = self.recover_pending_review_transaction(gate).await?;
@@ -1348,11 +1346,15 @@ impl Service {
         .await
     }
 
-    async fn mutate_session_queued<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    async fn mutate_session_queued<R, F>(
+        &self,
+        edit: QueueEdit,
+        mutation: F,
+    ) -> Result<R, UserMessage>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
-        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), UserMessage>,
         R: Send + 'static,
     {
         self.queue_session_change(|previous| {
@@ -1373,8 +1375,8 @@ impl Service {
     // session mutex. Release our read reference before copy-on-write publication.
     async fn queue_session_change<R, Commit>(
         &self,
-        prepare: impl FnOnce(Option<&LastFmImportSessionV2>) -> Result<(Option<Commit>, R), String>,
-    ) -> Result<R, String>
+        prepare: impl FnOnce(Option<&LastFmImportSessionV2>) -> Result<(Option<Commit>, R), UserMessage>,
+    ) -> Result<R, UserMessage>
     where
         Commit: FnOnce(&mut SessionResidency) -> SessionWrite,
     {
@@ -1394,9 +1396,7 @@ impl Service {
         let (commit, result) = prepare(previous.as_deref())?;
         drop(previous);
         if let Some(commit) = commit {
-            self.restore_mutations
-                .ensure_allowed()
-                .map_err(|error| error.message)?;
+            self.restore_mutations.ensure_allowed()?;
             // No cancellation point between publication and scheduling persistence.
             let mut pending = self.session_writes.pending.lock().await;
             let has_session = {
@@ -1428,14 +1428,13 @@ impl Service {
         account: &str,
         batch_id: u32,
         activation: Option<(&str, &str)>,
-        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
-    ) -> Result<R, String>
+        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), UserMessage>,
+    ) -> Result<R, UserMessage>
     where
         R: Send + 'static,
     {
         self.queue_session_change(|current| {
-            let current =
-                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let current = current.ok_or(MessageCode::ImportNotActive)?;
             let (patch, result) =
                 CollectionPatch::stage(current, username, account, batch_id, activation, edit)?;
             Ok((
@@ -1467,14 +1466,14 @@ impl Service {
         allowed_phase: fn(ImportPhase) -> bool,
         edit: QueueEdit,
         mutation: F,
-    ) -> Result<R, String>
+    ) -> Result<R, UserMessage>
     where
-        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), UserMessage>,
         R: Send + 'static,
     {
         self.mutate_session_edit(edit, |session| {
             let Some(mut session) = session else {
-                return Err("No Last.fm import session is active.".into());
+                return Err(MessageCode::ImportNotActive.into());
             };
             if session.lastfm_username != username
                 || session
@@ -1483,9 +1482,8 @@ impl Service {
                     .is_some_and(|bound| bound != spotify_account_id)
                 || !allowed_phase(session.phase)
             {
-                return Err(
-                    "The Last.fm import is no longer active for this account or phase.".into(),
-                );
+                return Err(MessageCode::ImportNotActive
+                    .saying("The Last.fm import is no longer active for this account or phase."));
             }
             if session.spotify_account_id.is_none() {
                 session.spotify_account_id = Some(spotify_account_id.to_owned());
@@ -1504,9 +1502,9 @@ impl Service {
         allowed_phase: fn(ImportPhase) -> bool,
         edit: QueueEdit,
         mutation: F,
-    ) -> Result<R, String>
+    ) -> Result<R, UserMessage>
     where
-        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), UserMessage>,
         R: Send + 'static,
     {
         #[cfg(test)]
@@ -1522,7 +1520,7 @@ impl Service {
         #[cfg(not(test))]
         self.mutate_session_queued(edit, |session| {
             let Some(mut session) = session else {
-                return Err("No Last.fm import session is active.".into());
+                return Err(MessageCode::ImportNotActive.into());
             };
             if session.lastfm_username != username
                 || session
@@ -1531,9 +1529,8 @@ impl Service {
                     .is_some_and(|bound| bound != spotify_account_id)
                 || !allowed_phase(session.phase)
             {
-                return Err(
-                    "The Last.fm import is no longer active for this account or phase.".into(),
-                );
+                return Err(MessageCode::ImportNotActive
+                    .saying("The Last.fm import is no longer active for this account or phase."));
             }
             if session.spotify_account_id.is_none() {
                 session.spotify_account_id = Some(spotify_account_id.to_owned());
@@ -1544,7 +1541,7 @@ impl Service {
         .await
     }
 
-    pub(crate) async fn suspend_for_account_mismatch(&self) -> Result<(), String> {
+    pub(crate) async fn suspend_for_account_mismatch(&self) -> Result<(), UserMessage> {
         self.mutate_session(|session| {
             let Some(mut session) = session else {
                 return Ok((None, ()));
@@ -1559,7 +1556,7 @@ impl Service {
         &self,
         legacy_id: &str,
         account_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.ensure_hydrated()?;
         if legacy_id == account_id {
             return Ok(());
@@ -1633,9 +1630,7 @@ impl Service {
         if next_mappings.spotify_account_id.as_deref() == Some(legacy_id) {
             next_mappings.spotify_account_id = Some(account_id.to_owned());
         }
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         let transaction = ReviewTransaction::migration(next_session, next_sync, next_mappings);
         let files = self.review_files();
         let current_session = Arc::clone(&self.session);
@@ -1645,7 +1640,7 @@ impl Service {
         crate::tasks::spawn(async move {
             let saved = crate::tasks::spawn_blocking(move || {
                 files.commit(&transaction)?;
-                Ok::<_, String>(transaction)
+                Ok::<_, UserMessage>(transaction)
             })
             .await;
             let committed = match saved {
@@ -1658,7 +1653,8 @@ impl Service {
                     restore_mutations.mark_recovery_required();
                     return Err(format!(
                         "Last.fm account migration persistence task stopped: {error}"
-                    ));
+                    )
+                    .into());
                 }
             };
             let mut session = current_session.lock().await;
@@ -1671,7 +1667,7 @@ impl Service {
             *mappings = committed.mappings;
             drop(sync_gate);
             drop(persistence_gate);
-            Ok::<_, String>(())
+            Ok::<_, UserMessage>(())
         })
         .await
         .map_err(|error| error.to_string())?
@@ -1679,7 +1675,10 @@ impl Service {
 
     /// Reopen a review once its accounts match again. A suspended download
     /// also needs a runner, so startup, reconnect or the user resumes that.
-    pub(super) async fn resume_suspended_review(&self, username: &str) -> Result<bool, String> {
+    pub(super) async fn resume_suspended_review(
+        &self,
+        username: &str,
+    ) -> Result<bool, UserMessage> {
         match self.snapshot_for_work().await? {
             Some(session) if suspended_source_phase(&session) => return Ok(false),
             Some(_) => {}
@@ -1694,7 +1693,7 @@ impl Service {
         username: &str,
         history_to: u64,
         defaults: Option<ImportDefaults>,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         self.ensure_hydrated()?;
         if let Some(defaults) = &defaults {
             defaults.validate()?;
@@ -1731,10 +1730,10 @@ impl Service {
         &self,
         total_pages: u32,
         total_scrobbles: u64,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         self.mutate_session(|current| {
             let Some(mut session) = current else {
-                return Err("No Last.fm import session is active.".into());
+                return Err(MessageCode::ImportNotActive.into());
             };
             session.record_history_metadata(total_pages, total_scrobbles)?;
             let view = state_view(Some(&session));
@@ -1748,11 +1747,11 @@ impl Service {
         &self,
         page: u32,
         parsed: ParsedRecentTracksPage,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let snapshot = self
             .snapshot_for_work()
             .await?
-            .ok_or("No Last.fm import session is active.")?;
+            .ok_or(MessageCode::ImportNotActive)?;
         crate::lastfm::history_worker::HistoryDownload::new(self, &snapshot)
             .checkpoint(page, parsed)
             .await?;
@@ -1765,7 +1764,7 @@ impl Service {
         username: &str,
         page: u32,
         parsed: ParsedRecentTracksPage,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let state = self.committed_sync().await;
         crate::lastfm::download::checkpoint_page(
             self,
@@ -1781,14 +1780,14 @@ impl Service {
     pub(super) async fn aggregate_cached(
         &self,
         lastfm: Option<&crate::lastfm::connection::Service>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         struct TestOwner;
         impl crate::lastfm::publication::HistoryOwner for TestOwner {
             async fn commit(
                 &self,
                 _: &str,
-                write: impl std::future::Future<Output = Result<(), String>> + Send,
-            ) -> Result<bool, String> {
+                write: impl std::future::Future<Output = Result<(), UserMessage>> + Send,
+            ) -> Result<bool, UserMessage> {
                 write.await?;
                 Ok(true)
             }
@@ -1796,7 +1795,7 @@ impl Service {
         let session = self
             .snapshot_for_work()
             .await?
-            .ok_or("No Last.fm import session is active.")?;
+            .ok_or(MessageCode::ImportNotActive)?;
         match lastfm {
             Some(connector) => publication::publish_history(self, connector, session).await,
             None => publication::publish_history(self, &TestOwner, session).await,
@@ -1807,7 +1806,7 @@ impl Service {
     pub(super) async fn set_retryable_error(
         &self,
         error: Option<RetryableError>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.mutate_session(|session| {
             let Some(mut session) = session else {
                 return Ok((None, ()));
@@ -1827,7 +1826,7 @@ impl Service {
         spotify_account_id: &str,
         batch_id: u32,
         result: MatchResult,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.set_matches(username, spotify_account_id, batch_id, vec![result], None)
             .await
     }
@@ -1839,7 +1838,7 @@ impl Service {
         batch_id: u32,
         results: Vec<MatchResult>,
         persisted_default_count_mode: Option<CountMode>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.commit_session(|previous| {
             let change = SessionMutation::matches(
                 previous,
@@ -1864,12 +1863,13 @@ impl Service {
         owner: &CollectionDetail,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let _transition = self.begin_collection_edit(owner.batch_id).await?;
         self.mutate_session_edit(QueueEdit::Batch(owner.batch_id), |session| {
-            let mut session = session
-                .filter(|s| owner.is_current(s))
-                .ok_or_else(|| "Last.fm collection changed while loading details.".to_string())?;
+            let mut session = session.filter(|s| owner.is_current(s)).ok_or_else(|| {
+                MessageCode::ImportReviewChanged
+                    .saying("Last.fm collection changed while loading details.")
+            })?;
             rerank_collection_session(&mut session, owner.batch_id, membership, mappings)?;
             Ok((Some(session), ()))
         })
@@ -1882,10 +1882,10 @@ impl Service {
         batch_id: u32,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.mutate_session_edit(QueueEdit::Batch(batch_id), |session| {
             let Some(mut session) = session else {
-                return Err("No Last.fm import session is active.".into());
+                return Err(MessageCode::ImportNotActive.into());
             };
             rerank_collection_session(&mut session, batch_id, membership, mappings)?;
             Ok((Some(session), ()))
@@ -1903,7 +1903,7 @@ impl Service {
         album: &str,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<String, String> {
+    ) -> Result<String, UserMessage> {
         let _transition = self.begin_collection_edit(batch_id).await?;
         self.edit_collection(
             username,
@@ -1928,7 +1928,7 @@ impl Service {
     pub(super) async fn begin_collection_edit(
         &self,
         batch_id: u32,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, UserMessage> {
         let transition = self.begin_review_transition().await?;
         ensure_review_mutable(self).await?;
         let (_, _lease) = self
@@ -1944,7 +1944,7 @@ impl Service {
         candidate: Option<CollectionAlbumCandidate>,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<String, String> {
+    ) -> Result<String, UserMessage> {
         let batch_id = request.batch_id();
         let _transition = self.begin_collection_edit(batch_id).await?;
         let adding = request.adding();
@@ -1979,7 +1979,7 @@ impl Service {
         batch_id: u32,
         artist: &str,
         candidate: CollectionAlbumCandidate,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let (request, _lease) = self
             .read_review(|session| {
                 AlbumRequest::prepare(session, batch_id, artist, &candidate.matching.uri, false)
@@ -2011,7 +2011,7 @@ impl Service {
         candidate: Option<CollectionAlbumCandidate>,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let (request, _lease) = self
             .read_review(|session| AlbumRequest::prepare(session, batch_id, artist, uri, true))
             .await?;
@@ -2039,7 +2039,7 @@ impl Service {
         selected_uri: Option<String>,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let batch_id = target.batch_id();
         let _transition = self.begin_collection_edit(batch_id).await?;
         self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
@@ -2058,7 +2058,7 @@ impl Service {
         uri: &str,
         membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
-    ) -> Result<String, String> {
+    ) -> Result<String, UserMessage> {
         let _transition = self.begin_collection_edit(batch_id).await?;
         self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
             remove_collection_selection(session, batch_id, artist, uri, membership, mappings)
@@ -2074,7 +2074,7 @@ impl Service {
         artist: &str,
         uri: &str,
         enabled: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, UserMessage> {
         let _transition = self.begin_collection_edit(batch_id).await?;
         self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
             set_collection_import(session, batch_id, artist, uri, enabled)
@@ -2089,7 +2089,7 @@ impl Service {
         spotify_account_id: &str,
         target_uri: &str,
         mode: CountMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.mutate_review_state(QueueEdit::Unchanged, |session, persisted| {
             let (session, persisted) = set_count_mode_in_review(
                 session,
@@ -2110,7 +2110,7 @@ impl Service {
         spotify_account_id: &str,
         target_uri: &str,
         mode: CountMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.mutate_review_state_queued(|session, persisted| {
             let (session, persisted) = set_count_mode_in_review(
                 session,
@@ -2131,7 +2131,7 @@ impl Service {
         username: &str,
         spotify_account_id: &str,
         search_terms: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.mutate_owned_session(
             username,
             spotify_account_id,
@@ -2150,7 +2150,7 @@ impl Service {
         username: &str,
         spotify_account_id: &str,
         search_terms: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         #[cfg(test)]
         return self
             .set_search_terms(username, spotify_account_id, search_terms)
@@ -2215,11 +2215,16 @@ impl Service {
         .map_err(|_| "Last.fm queue projection failed.")?
     }
 
-    pub async fn queue_page(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, String> {
+    pub async fn queue_page(
+        &self,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<ImportQueuePage, UserMessage> {
         if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
             return Err(format!(
                 "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
-            ));
+            )
+            .into());
         }
         let session = self.lock_resident_session().await?;
         let session_lease = self.session_lease();
@@ -2241,9 +2246,7 @@ impl Service {
             SessionResidency::Parked { .. } => {
                 Err("Last.fm import session remained parked after reload.".into())
             }
-            SessionResidency::Unhydrated => {
-                Err("Retune is still loading Last.fm import state.".into())
-            }
+            SessionResidency::Unhydrated => Err(MessageCode::LastfmLoading.into()),
         };
         drop(session);
         drop(session_lease);
@@ -2253,14 +2256,14 @@ impl Service {
     pub(super) async fn classify_detail(
         &self,
         key: &ReviewBatchKey,
-    ) -> Result<Option<(DetailWork, SessionLease)>, String> {
+    ) -> Result<Option<(DetailWork, SessionLease)>, UserMessage> {
         self.inspect_detail(key, detail_work).await
     }
 
     pub(super) async fn prepare_detail_search(
         &self,
         key: &ReviewBatchKey,
-    ) -> Result<Option<(DetailSearch, SessionLease)>, String> {
+    ) -> Result<Option<(DetailSearch, SessionLease)>, UserMessage> {
         self.inspect_detail(key, detail_search).await
     }
 
@@ -2268,7 +2271,7 @@ impl Service {
         &self,
         key: &ReviewBatchKey,
         read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob], u32, &str, &str) -> Option<T>,
-    ) -> Result<Option<(T, SessionLease)>, String> {
+    ) -> Result<Option<(T, SessionLease)>, UserMessage> {
         let slot = self.lock_resident_session().await?;
         let lease = self.session_lease();
         let SessionResidency::Resident(Some(session), _) = &*slot else {
@@ -2322,7 +2325,7 @@ impl Service {
         batch_id: u32,
         artist: &str,
         album: &str,
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         let session = self.lock_resident_session().await?;
         let session_lease = self.session_lease();
         let result = match &*session {
@@ -2342,9 +2345,7 @@ impl Service {
             SessionResidency::Parked { .. } => {
                 Err("Last.fm import session remained parked after reload.".into())
             }
-            SessionResidency::Unhydrated => {
-                Err("Retune is still loading Last.fm import state.".into())
-            }
+            SessionResidency::Unhydrated => Err(MessageCode::LastfmLoading.into()),
         };
         drop(session);
         drop(session_lease);
@@ -2367,7 +2368,7 @@ impl Service {
         artist: &str,
         album: &str,
         options: PageOptions,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         options.validate()?;
         self.mutate_owned_session(
             username,
@@ -2398,7 +2399,7 @@ impl Service {
         artist: &str,
         album: &str,
         options: ReviewControls,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.publish_draft_edit(
             username,
             spotify_account_id,
@@ -2418,7 +2419,7 @@ impl Service {
         artist: &str,
         album: &str,
         edit: DraftEdit<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let gate = self.recover_pending_review_transaction(gate).await?;
@@ -2429,11 +2430,9 @@ impl Service {
         let mut pending = self.session_writes.pending.lock().await;
         let mut slot = self.session.lock().await;
         let SessionResidency::Resident(Some(session), changes) = &mut *slot else {
-            return Err("No Last.fm import session is active.".into());
+            return Err(MessageCode::ImportNotActive.into());
         };
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(|error| error.message)?;
+        self.restore_mutations.ensure_allowed()?;
         let binding = session.spotify_account_id.is_none();
         if edit.publish(
             session,
@@ -2461,7 +2460,7 @@ impl Service {
     // Wait for it to publish before inspecting the session and job queue.
     pub(super) async fn begin_review_transition(
         &self,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, UserMessage> {
         let transition = self.review_transition.lock().await;
         let writer = Arc::clone(&self.persistence_gate).lock_owned().await;
         drop(self.recover_pending_review_transaction(writer).await?);
@@ -2473,7 +2472,7 @@ impl Service {
         username: &str,
         spotify_account_id: &str,
         batch_ids: &[u32],
-    ) -> Result<(u32, String, String), String> {
+    ) -> Result<(u32, String, String), UserMessage> {
         let _transition = self.begin_review_transition().await?;
         let (_, _lease) = self
             .with_review_jobs(|session, jobs| check_unfrozen_batches(session, jobs, batch_ids))
@@ -2499,7 +2498,7 @@ impl Service {
         artist: &str,
         album: &str,
         name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.publish_draft_edit(
             username,
             spotify_account_id,
@@ -2520,7 +2519,7 @@ impl Service {
         action: ReviewAction,
         artist: &str,
         album: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let edit = match action {
             ReviewAction::ArchiveBatch | ReviewAction::UnarchiveBatch => QueueEdit::Batch(batch_id),
             // Album and artist scope can span several independently numbered batches.
@@ -2553,7 +2552,7 @@ impl Service {
         artist: &str,
         album: &str,
         options: PageOptions,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         self.mutate_owned_session(
             username,
             spotify_account_id,
@@ -2561,15 +2560,14 @@ impl Service {
             QueueEdit::Batch(batch_id),
             |mut session| {
                 let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
-                    return Err("Unknown Last.fm import review batch.".into());
+                    return Err(MessageCode::ImportBatchNotFound.into());
                 };
                 if ids
                     .iter()
                     .any(|id| !batch.source_ids.iter().any(|source_id| source_id == id))
                 {
-                    return Err(
-                        "A selected source row does not belong to this review batch.".into(),
-                    );
+                    return Err(MessageCode::ImportReviewChanged
+                        .saying("A selected source row does not belong to this review batch."));
                 }
                 let include_historical_play_counts = options.include_historical_play_counts;
                 let selected_track_ids = options.selected_track_ids.clone();
@@ -2615,7 +2613,7 @@ impl Service {
         batch_id: u32,
         source_id: &str,
         uri: &str,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), UserMessage> {
         self.select_matches(
             username,
             spotify_account_id,
@@ -2631,9 +2629,9 @@ impl Service {
         spotify_account_id: &str,
         batch_id: u32,
         selections: &[(String, String)],
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), UserMessage> {
         if selections.is_empty() {
-            return Err("No Spotify matches were selected.".into());
+            return Err(MessageCode::NoTrackChosen.saying("No Spotify matches were selected."));
         }
         let transition = self.begin_collection_edit(batch_id).await?;
         self.select_under_transition(
@@ -2655,10 +2653,9 @@ impl Service {
         spotify_account_id: &str,
         batch_id: u32,
         selections: &[(String, String)],
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), UserMessage> {
         self.queue_session_change(|current| {
-            let current =
-                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let current = current.ok_or(MessageCode::ImportNotActive)?;
             let (patch, identity) = CollectionPatch::stage(
                 current,
                 username,
@@ -3015,8 +3012,9 @@ mod hydration_tests {
                     Ok(())
                 })
                 .await
-                .unwrap_err(),
-            "Retune is still loading Last.fm import state."
+                .unwrap_err()
+                .reason,
+            crate::message::MessageCode::LastfmLoading
         );
         assert_eq!(
             service.state().await.sync_problem.as_deref(),
@@ -3107,9 +3105,11 @@ mod hydration_tests {
         std::fs::create_dir(&layout).unwrap();
         let failed = restart();
         assert!(failed.hydrate().await.is_err());
+        let not_loaded =
+            crate::message::UserMessage::from(crate::message::MessageCode::ImportNotLoaded);
         assert_eq!(
             failed.state().await.sync_problem.as_deref(),
-            Some(super::LOAD_FAILED)
+            Some(not_loaded.message.as_str())
         );
         assert!(layout.is_dir());
         std::fs::remove_dir(&layout).unwrap();
@@ -3482,7 +3482,7 @@ mod hydration_tests {
         let reload = service.snapshot_for_work().await;
         assert!(matches!(
             reload,
-            Err(ref error) if error.contains("parked Last.fm import session is missing from disk")
+            Err(ref error) if error.message.contains("parked Last.fm import session is missing from disk")
         ));
         assert!(service.has_session().await);
         assert_eq!(service.state().await.username.as_deref(), Some("user"));

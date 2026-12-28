@@ -1,3 +1,4 @@
+use crate::message::{MessageCode, UserMessage};
 use std::sync::Arc;
 use std::{
     collections::VecDeque,
@@ -19,9 +20,9 @@ pub(super) struct LastFmSession {
 }
 
 pub(super) trait SessionStore: Send + Sync {
-    fn load(&self) -> Result<Option<LastFmSession>, String>;
-    fn save(&self, session: &LastFmSession) -> Result<(), String>;
-    fn clear(&self) -> Result<(), String>;
+    fn load(&self) -> Result<Option<LastFmSession>, UserMessage>;
+    fn save(&self, session: &LastFmSession) -> Result<(), UserMessage>;
+    fn clear(&self) -> Result<(), UserMessage>;
 }
 
 pub(super) struct FileSessionStore {
@@ -35,13 +36,13 @@ impl FileSessionStore {
     }
 }
 impl SessionStore for FileSessionStore {
-    fn load(&self) -> Result<Option<LastFmSession>, String> {
+    fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
         read_json(&self.path)
     }
-    fn save(&self, session: &LastFmSession) -> Result<(), String> {
+    fn save(&self, session: &LastFmSession) -> Result<(), UserMessage> {
         write_secret_json(&self.path, session)
     }
-    fn clear(&self) -> Result<(), String> {
+    fn clear(&self) -> Result<(), UserMessage> {
         remove_file(&self.path)
     }
 }
@@ -67,50 +68,57 @@ pub(super) struct KeyringSessionStore {
     entry: keyring::Entry,
 }
 impl KeyringSessionStore {
-    pub(super) fn new(app_data_dir: &Path) -> Result<Self, String> {
+    pub(super) fn new(app_data_dir: &Path) -> Result<Self, UserMessage> {
         // The desktop shell keeps its data here on every platform.
         let desktop = dirs::data_dir().map(|dir| dir.join(CREDENTIAL_SERVICE));
         let account = session_account(app_data_dir, desktop.as_deref());
         keyring::Entry::new(CREDENTIAL_SERVICE, &account)
             .map(|entry| Self { entry })
-            .map_err(|_| "Last.fm credential storage is unavailable.".to_string())
+            .map_err(|_| {
+                MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable.")
+            })
     }
 }
 impl SessionStore for KeyringSessionStore {
-    fn load(&self) -> Result<Option<LastFmSession>, String> {
+    fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
         match self.entry.get_password() {
             Ok(value) => serde_json::from_str(&value)
                 .map(Some)
                 .map_err(|_| "Stored Last.fm session is invalid.".into()),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err("Last.fm credential storage is unavailable.".into()),
+            Err(_) => {
+                Err(MessageCode::ChangeNotSaved
+                    .saying("Last.fm credential storage is unavailable."))
+            }
         }
     }
-    fn save(&self, session: &LastFmSession) -> Result<(), String> {
+    fn save(&self, session: &LastFmSession) -> Result<(), UserMessage> {
         let value = serde_json::to_string(session)
             .map_err(|_| "Could not save the Last.fm session.".to_string())?;
         self.entry
             .set_password(&value)
             .map_err(|_| "Could not save the Last.fm session.".into())
     }
-    fn clear(&self) -> Result<(), String> {
+    fn clear(&self) -> Result<(), UserMessage> {
         match self.entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("Could not remove the Last.fm session.".into()),
+            Err(_) => {
+                Err(MessageCode::ChangeNotSaved.saying("Could not remove the Last.fm session."))
+            }
         }
     }
 }
 
 pub(super) struct FailedSessionStore;
 impl SessionStore for FailedSessionStore {
-    fn load(&self) -> Result<Option<LastFmSession>, String> {
-        Err("Last.fm credential storage is unavailable.".into())
+    fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
+        Err(MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable."))
     }
-    fn save(&self, _: &LastFmSession) -> Result<(), String> {
-        Err("Last.fm credential storage is unavailable.".into())
+    fn save(&self, _: &LastFmSession) -> Result<(), UserMessage> {
+        Err(MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable."))
     }
-    fn clear(&self) -> Result<(), String> {
-        Err("Last.fm credential storage is unavailable.".into())
+    fn clear(&self) -> Result<(), UserMessage> {
+        Err(MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable."))
     }
 }
 
@@ -128,13 +136,13 @@ impl PendingTokenStore {
             clear_blocker: None,
         }
     }
-    pub(super) fn load(&self) -> Result<Option<String>, String> {
+    pub(super) fn load(&self) -> Result<Option<String>, UserMessage> {
         read_json(&self.path)
     }
-    pub(super) fn save(&self, token: &str) -> Result<(), String> {
+    pub(super) fn save(&self, token: &str) -> Result<(), UserMessage> {
         write_secret_json(&self.path, &token)
     }
-    pub(super) fn clear(&self) -> Result<(), String> {
+    pub(super) fn clear(&self) -> Result<(), UserMessage> {
         #[cfg(test)]
         if let Some(blocker) = &self.clear_blocker {
             blocker.pause();
@@ -200,7 +208,9 @@ impl QueueStore {
             blocker: None,
         }
     }
-    pub(super) fn load_ledger_with_migration(&self) -> Result<(ScrobbleLedgerV2, bool), String> {
+    pub(super) fn load_ledger_with_migration(
+        &self,
+    ) -> Result<(ScrobbleLedgerV2, bool), UserMessage> {
         let Some(value) = read_json::<Value>(&self.path)? else {
             return Ok((ScrobbleLedgerV2::empty(), false));
         };
@@ -228,16 +238,16 @@ impl QueueStore {
         Ok((ledger, migrated))
     }
     #[cfg(test)]
-    pub(super) fn load(&self) -> Result<VecDeque<Scrobble>, String> {
+    pub(super) fn load(&self) -> Result<VecDeque<Scrobble>, UserMessage> {
         Ok(self.load_ledger_with_migration()?.0.pending)
     }
     #[cfg(test)]
-    pub(super) fn save(&self, queue: &VecDeque<Scrobble>) -> Result<(), String> {
+    pub(super) fn save(&self, queue: &VecDeque<Scrobble>) -> Result<(), UserMessage> {
         let mut ledger = ScrobbleLedgerV2::empty();
         ledger.pending = queue.clone();
         self.save_ledger(&ledger)
     }
-    pub(super) fn save_ledger(&self, ledger: &ScrobbleLedgerV2) -> Result<(), String> {
+    pub(super) fn save_ledger(&self, ledger: &ScrobbleLedgerV2) -> Result<(), UserMessage> {
         let bytes = serde_json::to_vec(ledger)
             .map_err(|_| "Could not serialize the Last.fm scrobble ledger.".to_string())?;
         crate::durable_file::atomic_write(&self.path, &bytes, None)
@@ -250,22 +260,22 @@ impl QueueStore {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, UserMessage> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
-            .map_err(|_| format!("Could not read {}.", path.display())),
+            .map_err(|_| format!("Could not read {}.", path.display()).into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(format!("Could not read {}.", path.display())),
+        Err(_) => Err(format!("Could not read {}.", path.display()).into()),
     }
 }
-fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> Result<(), UserMessage> {
     let bytes = serde_json::to_vec(value)
         .map_err(|_| "Could not serialize a Last.fm credential.".to_string())?;
     crate::durable_file::atomic_write(path, &bytes, Some(0o600))
-        .map_err(|_| "Could not save the Last.fm credential.".to_string())
+        .map_err(|_| "Could not save the Last.fm credential.".into())
 }
-fn remove_file(path: &Path) -> Result<(), String> {
+fn remove_file(path: &Path) -> Result<(), UserMessage> {
     crate::durable_file::durable_remove(path)
         .map_err(|_| "Could not remove a Last.fm local store.".into())
 }

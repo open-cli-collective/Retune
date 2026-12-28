@@ -3,7 +3,7 @@
 use super::{spotify::stored_connection_state, AppEvent, Services};
 use crate::{
     lastfm::{
-        connection::{LastFmState, PRO_REQUIRED},
+        connection::LastFmState,
         history_worker::{resume_history, HistoryResume},
         importer::{
             check_progress_owner, different_account_connected, execute_apply_job, lastfm_username,
@@ -15,7 +15,7 @@ use crate::{
         service::should_poll,
         worker::{drain_apply, Handoff},
     },
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     spotify_session::Provider,
     unix_now,
 };
@@ -26,8 +26,8 @@ impl Services {
         &self,
     ) -> UseCases<
         '_,
-        impl Fn() -> Result<Arc<Provider>, String> + '_,
-        impl Fn() -> Result<bool, String> + '_,
+        impl Fn() -> Result<Arc<Provider>, UserMessage> + '_,
+        impl Fn() -> Result<bool, UserMessage> + '_,
     > {
         UseCases::new(
             Owners {
@@ -38,12 +38,8 @@ impl Services {
                 settings: &self.settings,
                 cooldown_store: &self.cooldown_store,
             },
-            || self.provider().map_err(|error| error.message),
-            || {
-                stored_connection_state(&self.token_store)
-                    .map(|state| state.connected)
-                    .map_err(|error| error.message)
-            },
+            || self.provider(),
+            || stored_connection_state(&self.token_store).map(|state| state.connected),
         )
     }
 
@@ -65,7 +61,7 @@ impl Services {
     }
 
     pub async fn disconnect_lastfm(&self) -> Result<LastFmState, UserMessage> {
-        self.lastfm.disconnect().await.map_err(Into::into)
+        self.lastfm.disconnect().await
     }
 
     /// How far reading new plays from Last.fm has come.
@@ -82,8 +78,9 @@ impl Services {
     /// call `finish_lastfm` once they have.
     pub async fn connect_lastfm(&self) -> Result<LastFmState, UserMessage> {
         let (url, state) = self.lastfm.connect().await?;
-        (self.open_url)(url.as_str())
-            .map_err(|_| "Could not open Last.fm in the system browser.")?;
+        (self.open_url)(url.as_str()).map_err(|_| {
+            MessageCode::BrowserNotOpened.saying("Could not open Last.fm in the system browser.")
+        })?;
         Ok(state)
     }
 
@@ -239,7 +236,8 @@ impl Services {
                 continue;
             }
             let status = self.lastfm_import.sync_status().await;
-            let blocked = status.sync_problem.as_deref() == Some(PRO_REQUIRED);
+            let blocked = status.sync_problem
+                == Some(UserMessage::from(MessageCode::LastfmProRequired).message);
             if !should_poll(status.syncing, blocked) {
                 continue;
             }
@@ -249,13 +247,13 @@ impl Services {
 
     /// Adds plays recorded by Last.fm since the last sync.
     pub async fn sync_plays(self: &Arc<Self>) -> Result<ImportStateView, UserMessage> {
-        self.sync_plays_with(false).await.map_err(Into::into)
+        self.sync_plays_with(false).await
     }
 
     async fn sync_plays_with(
         self: &Arc<Self>,
         background: bool,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let mut publications = self.library.subscribe();
         let before = publications.current();
         let mut starting = true;
@@ -305,7 +303,6 @@ impl Services {
                 || self.import_changed(),
             )
             .await
-            .map_err(Into::into)
     }
 
     /// Queues one reviewed batch. The result arrives as `ImportApplyFinished`.
@@ -334,7 +331,7 @@ impl Services {
             .await
             .inspect_err(|error| {
                 log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}")
-            }).map_err(Into::into)
+            })
     }
 
     pub async fn retry_import(
@@ -350,7 +347,7 @@ impl Services {
             .await
             .inspect_err(|error| {
                 log::warn!(target: "lastfm_import", "retry refused batch={batch_id}: {error}")
-            }).map_err(Into::into)
+            })
     }
 
     /// Waits until no download, sync or apply is running. For a host that has
@@ -375,6 +372,5 @@ impl Services {
         self.importer()
             .accept_all(|| self.start_apply_worker(), || self.import_changed())
             .await
-            .map_err(Into::into)
     }
 }

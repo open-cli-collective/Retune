@@ -6,7 +6,7 @@
 use super::{AppEvent, Services};
 use crate::{
     handover::installed_frontend,
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     serve::{serve, Output},
     tasks,
 };
@@ -189,19 +189,21 @@ impl Services {
         match self.importer_window.find() {
             Found::Nothing => {}
             Found::Window(output) if output.notify("show", json!({})) => return Ok(()),
-            Found::Window(_) => {
-                return Err("The importer does not respond. Close its window first.".into())
-            }
+            Found::Window(_) => return Err(MessageCode::ImporterNotResponding.into()),
             Found::Leaving(mut gone) => while gone.changed().await.is_ok() {},
         }
         let name = program.to_owned();
         let settings = self.settings.shared();
         let shut = Arc::clone(&self.importer_window.shut);
         let started = tasks::spawn_blocking(move || {
-            let path = installed_frontend(&name)
-                .ok_or_else(|| format!("{name} is not installed next to this program."))?;
-            start(path, settings.language.as_deref(), &shut)
-                .map_err(|error| format!("Could not open the importer: {error}"))
+            let path =
+                installed_frontend(&name).ok_or_else(|| MessageCode::PlayerNotInstalled {
+                    program: name.clone(),
+                })?;
+            start(path, settings.language.as_deref(), &shut).map_err(|error| {
+                MessageCode::ImporterNotOpened
+                    .saying(format!("Could not open the importer: {error}"))
+            })
         });
         let (child, input, lines) = started.await.map_err(|error| error.to_string())??;
         let output = Output::new(input);

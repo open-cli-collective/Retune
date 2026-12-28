@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 
 #[cfg(test)]
 pub(super) async fn album_candidates<T: retune_spotify::client::Transport>(
@@ -7,7 +8,7 @@ pub(super) async fn album_candidates<T: retune_spotify::client::Transport>(
     source_album: Option<&str>,
     source_artist: Option<&str>,
     source_track_names: &[String],
-) -> Result<Vec<AlbumCandidate>, String> {
+) -> Result<Vec<AlbumCandidate>, UserMessage> {
     let mode = match (source_album, source_artist) {
         (Some(album), Some(artist)) => AlbumDiscovery::Automatic {
             album,
@@ -26,15 +27,12 @@ pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Tran
     query: &str,
     mode: AlbumDiscovery<'_>,
     preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
-) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
-    let (results, source) = crate::spotify_provider::search_albums_with_source(provider, query)
-        .await
-        .map_err(|error| error.message)?;
+) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), UserMessage> {
+    let (results, source) =
+        crate::spotify_provider::search_albums_with_source(provider, query).await?;
     let candidates = mode
         .retrieve(results.items, preview, |uri| async move {
-            crate::spotify_provider::album_tracks(provider, &uri)
-                .await
-                .map_err(|error| error.message)
+            crate::spotify_provider::album_tracks(provider, &uri).await
         })
         .await?;
     Ok((candidates, source))
@@ -43,7 +41,7 @@ pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Tran
 pub(super) async fn fetch_complete_collection_album<T>(
     provider: &retune_spotify::client::SpotifyClient<T>,
     uri: &str,
-) -> Result<retune_spotify::client::Album, String>
+) -> Result<retune_spotify::client::Album, UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -52,14 +50,15 @@ where
         .await
         .map_err(|error| error.to_string())?;
     if !album_tracks_complete(&album) {
-        return Err("Spotify returned incomplete album tracks; try again later.".into());
+        return Err(MessageCode::SpotifyUnavailable
+            .saying("Spotify returned incomplete album tracks; try again later."));
     }
     Ok(album)
 }
 
-pub(super) async fn ensure_review_mutable(service: &Service) -> Result<(), String> {
+pub(super) async fn ensure_review_mutable(service: &Service) -> Result<(), UserMessage> {
     if service.sync_state.lock().await.accept_all.is_some() {
-        return Err("Accept All is applying the confirmed review; wait for it to finish before changing choices.".into());
+        return Err(MessageCode::ImportAcceptAllRunning.saying("Accept All is applying the confirmed review; wait for it to finish before changing choices."));
     }
     Ok(())
 }
@@ -83,8 +82,8 @@ pub(super) async fn current_account_binding<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     membership_guard: &crate::spotify_membership::SpotifyMembershipGuard,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     require_provider: bool,
     require_spotify_binding: bool,
     allow_suspended: bool,
@@ -93,19 +92,20 @@ pub(super) async fn current_account_binding<T>(
         AccountBinding,
         Option<Arc<retune_spotify::client::SpotifyClient<T>>>,
     ),
-    String,
+    UserMessage,
 >
 where
     T: retune_spotify::client::Transport,
 {
     if !connection_state()? {
-        return Err("Connect Spotify before importing its library.".into());
+        return Err(MessageCode::SpotifyNotConnected
+            .saying("Connect Spotify before importing its library."));
     }
     let lastfm_username = lastfm
         .state()
         .await
         .username
-        .ok_or_else(|| "Connect Last.fm before importing its history.".to_string())?;
+        .ok_or(MessageCode::LastfmNotConnected)?;
     let cached_id = membership_guard.inspect(known_account_id);
     let provider = (cached_id.is_none() || require_provider)
         .then(provider)
@@ -121,13 +121,12 @@ where
             .map_err(|error| format!("Could not identify the connected Spotify account: {error}"))?
             .account_id()
             .ok_or_else(|| {
-                "Spotify did not return an immutable account ID. Reconnect Spotify before continuing."
-                    .to_string()
+                MessageCode::SpotifyNotConnected.saying("Spotify did not return an immutable account ID. Reconnect Spotify before continuing.")
             })?
             .to_owned()
     };
     let Some(owner) = service.owner_phase().await else {
-        return Err("No Last.fm import session is active.".into());
+        return Err(MessageCode::ImportNotActive.into());
     };
     if !owner_account_matches(
         &owner,
@@ -136,13 +135,11 @@ where
         require_spotify_binding,
     ) {
         service.suspend_for_account_mismatch().await?;
-        return Err(
-            "The saved Last.fm import belongs to a different account; it is suspended for safety."
-                .into(),
-        );
+        return Err(MessageCode::ImportAccountMismatch.into());
     }
     if owner.phase == ImportPhase::Suspended && !allow_suspended {
-        return Err("The Last.fm import is suspended for account safety.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Last.fm import is suspended for account safety."));
     }
     Ok((
         AccountBinding {
@@ -159,11 +156,11 @@ pub(super) async fn review_import<T>(
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
     action: ReviewAction,
-) -> Result<ImportStateView, String>
+) -> Result<ImportStateView, UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -208,11 +205,11 @@ pub(super) async fn update_import_options<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
     options: ReviewControls,
-) -> Result<(), String>
+) -> Result<(), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -247,11 +244,11 @@ pub(super) async fn update_import_count_mode<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     target_uri: &str,
     mode: CountMode,
-) -> Result<ImportStateView, String>
+) -> Result<ImportStateView, UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -285,10 +282,10 @@ pub(super) async fn update_import_search_terms<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     show: bool,
-) -> Result<ImportStateView, String>
+) -> Result<ImportStateView, UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -316,11 +313,11 @@ pub(super) async fn select_import_matches<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     batch_id: u32,
     selections: &[(String, String)],
-) -> Result<Option<ImportPageView>, String>
+) -> Result<Option<ImportPageView>, UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -355,8 +352,8 @@ pub(super) async fn search_collection_albums_with_source<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     batch_id: u32,
     artist: &str,
     query: &str,
@@ -365,7 +362,7 @@ pub(super) async fn search_collection_albums_with_source<T>(
         Vec<CollectionAlbumCandidate>,
         retune_spotify::client::SearchSource,
     ),
-    String,
+    UserMessage,
 >
 where
     T: retune_spotify::client::Transport,
@@ -390,7 +387,7 @@ where
         let session = service
             .snapshot_for_work()
             .await?
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            .ok_or(MessageCode::ImportNotActive)?;
         let target = CollectionTarget::capture(&session, batch_id, artist)?;
         drop(guard);
         (
@@ -415,8 +412,7 @@ where
                 resolved_provider.as_ref(),
                 &term,
             )
-            .await
-            .map_err(|error| error.message)?;
+            .await?;
             (CollectionResults::Summaries(results.items), source)
         }
     };
@@ -435,12 +431,12 @@ where
     .0;
     if current != initial {
         service.suspend_for_account_mismatch().await?;
-        return Err("The connected Spotify account changed while searching; the import is suspended for safety.".into());
+        return Err(MessageCode::ImportAccountMismatch.saying("The connected Spotify account changed while searching; the import is suspended for safety."));
     }
     let session = service
         .snapshot_for_work()
         .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+        .ok_or(MessageCode::ImportNotActive)?;
     target.validate(&session)?;
     let output = output.finish(|uri| {
         guard.inspect(|state| state.is_exact() && state.saved_albums.contains_key(uri))
@@ -455,18 +451,21 @@ pub(super) async fn preview_or_add_collection_album<T>(
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     batch_id: u32,
     artist: &str,
     uri: &str,
     add: bool,
-) -> Result<(Option<ImportPageView>, ImportStateView), String>
+) -> Result<(Option<ImportPageView>, ImportStateView), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
     if !valid_collection_album_uri(uri) {
-        return Err("Choose a valid Spotify album URI.".into());
+        return Err(MessageCode::SpotifyLinkInvalid {
+            expected: "album".into(),
+        }
+        .saying("Choose a valid Spotify album URI."));
     }
     ensure_review_mutable(service).await?;
     let (expected, request, resolved_provider) = {
@@ -511,7 +510,7 @@ where
     .0;
     if binding != expected {
         service.suspend_for_account_mismatch().await?;
-        return Err("The connected Spotify account changed while loading the album; the import is suspended for safety.".into());
+        return Err(MessageCode::ImportAccountMismatch.saying("The connected Spotify account changed while loading the album; the import is suspended for safety."));
     }
     let membership = collection_membership_from(library, spotify_membership);
     let mappings = service
@@ -537,17 +536,20 @@ pub(super) async fn remove_collection_album<T>(
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     batch_id: u32,
     artist: &str,
     uri: &str,
-) -> Result<(Option<ImportPageView>, ImportStateView), String>
+) -> Result<(Option<ImportPageView>, ImportStateView), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
     if !valid_collection_album_uri(uri) {
-        return Err("Choose a valid Spotify album URI.".into());
+        return Err(MessageCode::SpotifyLinkInvalid {
+            expected: "album".into(),
+        }
+        .saying("Choose a valid Spotify album URI."));
     }
     ensure_review_mutable(service).await?;
     let guard = spotify_membership.lock().await;
@@ -591,18 +593,21 @@ pub(super) async fn set_collection_album_import<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     batch_id: u32,
     artist: &str,
     uri: &str,
     enabled: bool,
-) -> Result<(Option<ImportPageView>, ImportStateView), String>
+) -> Result<(Option<ImportPageView>, ImportStateView), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
     if !valid_collection_album_uri(uri) {
-        return Err("Choose a valid Spotify album URI.".into());
+        return Err(MessageCode::SpotifyLinkInvalid {
+            expected: "album".into(),
+        }
+        .saying("Choose a valid Spotify album URI."));
     }
     ensure_review_mutable(service).await?;
     let guard = spotify_membership.lock().await;
@@ -641,10 +646,10 @@ pub(super) async fn activate_collection<T>(
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
-) -> Result<(Option<ImportPageView>, ImportStateView), String>
+) -> Result<(Option<ImportPageView>, ImportStateView), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -691,12 +696,12 @@ pub(super) async fn change_import_track_with_source<T>(
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     batch_id: u32,
     id: &str,
     query: &str,
-) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
+) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -724,7 +729,7 @@ where
     let session = service
         .snapshot_for_work()
         .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+        .ok_or(MessageCode::ImportNotActive)?;
     let plan = TrackPickerSearch::new(&session, batch_id, id, query)?;
     let (candidates, source) = if let Some(uri) = plan.direct_uri() {
         let track = resolved_provider
@@ -761,8 +766,7 @@ where
             resolved_provider.as_ref(),
             plan.term(),
         )
-        .await
-        .map_err(|error| error.message)?;
+        .await?;
         (
             results
                 .items
@@ -824,13 +828,13 @@ pub(super) async fn change_import_album_with_source<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     batch_id: u32,
     id: &str,
     query: &str,
     preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
-) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
+) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -854,7 +858,7 @@ where
     let session = service
         .snapshot_for_work()
         .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+        .ok_or(MessageCode::ImportNotActive)?;
     let plan = AlbumPickerSearch::new(&session, batch_id, id, query)?;
     let (candidates, source) = if let Some(uri) = plan.direct_uri() {
         (
