@@ -152,3 +152,5 @@ Same term in both players unless the Retroamp column says otherwise.
 
 - Retroamp font (2026-12-28): labels use Menlo, not a pixel font; only the
   clock digits are hand-drawn. Umlauts and ß are fine; count characters.
+- {detail} in partial-import notices (2026-12-28, Desktop): always "{done} von
+  {total}" or "… ausstehend", so the dative plural after *von* is safe.
