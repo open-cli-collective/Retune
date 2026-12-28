@@ -141,6 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn inactive_denied_and_out_of_range_hints_skip_library_resolution() {
+        use crate::message::UserMessage;
         use crate::playlists::{PlaylistCache, PlaylistSession, PlaylistSnapshot};
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
@@ -151,10 +152,10 @@ mod tests {
             fn library(&self) -> BrowseSnapshot {
                 panic!("invalid hint reached library")
             }
-            fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
+            fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
                 panic!("bypassed authorization")
             }
-            async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+            async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, UserMessage> {
                 self.0.fetch_add(1, Ordering::Relaxed);
                 if id != "mix" {
                     return Err("wrong shadow account".into());

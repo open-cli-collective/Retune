@@ -8,7 +8,7 @@ use tokio::sync::OwnedMutexGuard;
 
 pub trait MembershipStore: Send + Sync + 'static {
     type Error: From<std::io::Error> + Send + 'static;
-    type ActionError: From<String> + From<Self::Error> + Send;
+    type ActionError: From<String> + From<crate::message::UserMessage> + From<Self::Error> + Send;
     fn exists(&self) -> Result<bool, Self::Error>;
     fn load(&self) -> Result<SpotifyLibraryState, Self::Error>;
     fn save(&self, state: &SpotifyLibraryState) -> Result<(), Self::Error>;

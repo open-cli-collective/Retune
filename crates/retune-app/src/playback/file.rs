@@ -10,6 +10,7 @@ use super::{
     output::{Control, Output, Queued},
     NeutralEvent,
 };
+use crate::message::{MessageCode, UserMessage};
 
 /// Decoded audio kept ready, so that slow storage cannot interrupt playback.
 const QUEUED: Duration = Duration::from_secs(2);
@@ -51,7 +52,7 @@ struct Active {
 }
 
 pub(super) struct FileEngine {
-    commands: Result<mpsc::Sender<Command>, String>,
+    commands: Result<mpsc::Sender<Command>, UserMessage>,
     events: tokio_mpsc::UnboundedSender<NeutralEvent>,
     control: Control,
     generation: u64,
@@ -90,7 +91,10 @@ impl FileEngine {
             run(receiver, worker_events, worker_control)
         }))
         .map(|_| commands)
-        .map_err(|error| format!("File playback is unavailable: {error}"));
+        .map_err(|error| {
+            MessageCode::FilePlaybackUnavailable
+                .saying(format!("File playback is unavailable: {error}"))
+        });
         Self {
             commands,
             events,
@@ -127,7 +131,7 @@ impl FileEngine {
         uri: &str,
         start_playing: bool,
         position_ms: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.available()?;
         self.request_id = self.request_id.wrapping_add(1);
         self.uri = Some(uri.to_owned());
@@ -151,11 +155,11 @@ impl FileEngine {
         })
     }
 
-    pub(super) fn toggle(&mut self) -> Result<(), String> {
+    pub(super) fn toggle(&mut self) -> Result<(), UserMessage> {
         self.set_playing(!self.is_playing())
     }
 
-    pub(super) fn set_playing(&mut self, playing: bool) -> Result<(), String> {
+    pub(super) fn set_playing(&mut self, playing: bool) -> Result<(), UserMessage> {
         if self.is_playing() == playing {
             return Ok(());
         }
@@ -171,25 +175,25 @@ impl FileEngine {
         self.playing && !self.control.is_interrupted()
     }
 
-    pub(super) fn pause(&mut self) -> Result<(), String> {
+    pub(super) fn pause(&mut self) -> Result<(), UserMessage> {
         if self.uri.is_none() {
-            return Err("Nothing is playing".into());
+            return Err(MessageCode::NothingPlaying.into());
         }
         self.playing = false;
         self.send(Command::Pause)
     }
 
-    pub(super) fn resume(&mut self) -> Result<(), String> {
+    pub(super) fn resume(&mut self) -> Result<(), UserMessage> {
         if self.uri.is_none() {
-            return Err("Nothing is playing".into());
+            return Err(MessageCode::NothingPlaying.into());
         }
         self.playing = true;
         self.send(Command::Play)
     }
 
-    pub(super) fn seek(&self, seconds: u64) -> Result<(), String> {
+    pub(super) fn seek(&self, seconds: u64) -> Result<(), UserMessage> {
         if self.uri.is_none() {
-            return Err("Nothing is playing".into());
+            return Err(MessageCode::NothingPlaying.into());
         }
         self.send(Command::Seek(seconds))
     }
@@ -217,15 +221,15 @@ impl FileEngine {
         let _ = self.send(Command::Stop(None));
     }
 
-    fn send(&self, command: Command) -> Result<(), String> {
+    fn send(&self, command: Command) -> Result<(), UserMessage> {
         self.commands
             .as_ref()
             .map_err(Clone::clone)?
             .send(command)
-            .map_err(|_| "File playback is unavailable".into())
+            .map_err(|_| MessageCode::FilePlaybackUnavailable.into())
     }
 
-    fn available(&self) -> Result<(), String> {
+    fn available(&self) -> Result<(), UserMessage> {
         self.commands.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
@@ -810,7 +814,8 @@ mod tests {
             engine
                 .load("file:///definitely/missing/song.mp3", true, 0)
                 .unwrap_err(),
-            "File playback is unavailable: thread limit"
+            MessageCode::FilePlaybackUnavailable
+                .saying("File playback is unavailable: thread limit")
         );
         assert!(!engine.is_active());
         assert!(receiver.try_recv().is_err());

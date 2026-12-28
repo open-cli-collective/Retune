@@ -17,10 +17,7 @@ impl Services {
         &self,
         uris: &[String],
     ) -> Result<Vec<PlaylistListView>, UserMessage> {
-        self.playlists
-            .list(&self.spotify_session, uris)
-            .await
-            .map_err(Into::into)
+        self.playlists.list(&self.spotify_session, uris).await
     }
 
     /// Reads one playlist on a worker thread and hands the borrowed rows to
@@ -93,13 +90,10 @@ impl Services {
     }
 
     pub async fn reorder_playlists(&self, ids: &[String]) -> Result<(), UserMessage> {
-        self.playlist_lifecycle()
-            .reorder_sidebar(ids)
-            .await
-            .map_err(Into::into)
+        self.playlist_lifecycle().reorder_sidebar(ids).await
     }
 
-    async fn edit_playlist(&self, edit: Edit<'_>) -> Result<Option<PlaylistListView>, String> {
+    async fn edit_playlist(&self, edit: Edit<'_>) -> Result<Option<PlaylistListView>, UserMessage> {
         self.playlist_lifecycle()
             .edit(self.provider()?.as_ref(), edit)
             .await
@@ -113,10 +107,7 @@ impl Services {
 
     /// Deletes an owned playlist, or stops following someone else's.
     pub async fn unfollow_playlist(&self, id: &str) -> Result<(), UserMessage> {
-        self.edit_playlist(Edit::Unfollow(id))
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
+        self.edit_playlist(Edit::Unfollow(id)).await.map(|_| ())
     }
 
     pub async fn add_to_playlist(&self, id: &str, uris: Vec<String>) -> Result<(), UserMessage> {
@@ -128,7 +119,6 @@ impl Services {
         })
         .await
         .map(|_| ())
-        .map_err(Into::into)
     }
 
     pub async fn add_album_to_playlist(
@@ -141,7 +131,6 @@ impl Services {
         self.playlist_lifecycle()
             .add_album(id, album_uri, album_label, &library)
             .await
-            .map_err(Into::into)
     }
 
     pub async fn move_in_playlist(
@@ -159,22 +148,17 @@ impl Services {
         })
         .await
         .map(|_| ())
-        .map_err(Into::into)
     }
 
     pub async fn remove_from_playlist(&self, id: &str, indices: &[u32]) -> Result<(), UserMessage> {
         self.edit_playlist(Edit::Remove { id, indices })
             .await
             .map(|_| ())
-            .map_err(Into::into)
     }
 
     /// Playlists of other people that can be copied.
     pub async fn shadow_candidates(&self) -> Result<Vec<Candidate>, UserMessage> {
-        self.playlist_lifecycle()
-            .discover::<Reader>()
-            .await
-            .map_err(Into::into)
+        self.playlist_lifecycle().discover::<Reader>().await
     }
 
     pub async fn shadow_playlist(
@@ -186,14 +170,10 @@ impl Services {
         self.playlist_lifecycle()
             .shadow::<Reader>(id, account, progress)
             .await
-            .map_err(Into::into)
     }
 
     pub async fn stop_shadowing(&self, id: String) -> Result<(), UserMessage> {
-        self.playlist_lifecycle()
-            .stop_shadowing(id)
-            .await
-            .map_err(Into::into)
+        self.playlist_lifecycle().stop_shadowing(id).await
     }
 
     /// Updates one copy, or all of them. Recent ones are skipped unless forced.
@@ -206,6 +186,5 @@ impl Services {
         self.playlist_lifecycle()
             .refresh::<Reader>(id, force, crate::unix_now, progress)
             .await
-            .map_err(Into::into)
     }
 }

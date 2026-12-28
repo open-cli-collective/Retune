@@ -4,6 +4,7 @@ use retune_spotify::client::{Device, PlayerState, SpotifyClient, Transport};
 use tokio::sync::mpsc;
 
 use super::{LiveClient, NeutralEvent, NeutralState, RepeatMode, Snapshot};
+use crate::message::{MessageCode, UserMessage};
 
 const MAX_QUEUE_URIS: usize = 200;
 static QUEUE_CAP_WARNING: Once = Once::new();
@@ -131,7 +132,7 @@ impl ConnectBackend {
         client: Arc<LiveClient>,
         snapshot: Snapshot,
         repeat: RepeatMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let Some((event, generation)) = self.begin(client.as_ref(), snapshot, repeat).await? else {
             return Ok(());
         };
@@ -148,7 +149,7 @@ impl ConnectBackend {
         client: &SpotifyClient<T>,
         snapshot: Snapshot,
         repeat: RepeatMode,
-    ) -> Result<Option<(NeutralState, u64)>, String> {
+    ) -> Result<Option<(NeutralState, u64)>, UserMessage> {
         let (snapshot, route_at_end, file_after_segment, file_in_queue) =
             connect_snapshot_parts(snapshot, repeat);
         let revision = {
@@ -157,7 +158,7 @@ impl ConnectBackend {
             state.revision
         };
         let _operation = self.operations.lock().await;
-        let device = select_device(client.devices().await.map_err(|error| error.to_string())?)?;
+        let device = select_device(client.devices().await?)?;
         let device_id = device.id.expect("selected devices have ids");
         client
             .set_repeat(
@@ -168,8 +169,7 @@ impl ConnectBackend {
                 }),
                 Some(&device_id),
             )
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
         play_snapshot(client, &device_id, &snapshot, snapshot.index).await?;
         let mut state = self.state.lock().await;
         if state.revision != revision {
@@ -201,17 +201,17 @@ impl ConnectBackend {
     async fn toggle_pause<T: Transport>(
         &self,
         client: &SpotifyClient<T>,
-    ) -> Result<NeutralState, String> {
+    ) -> Result<NeutralState, UserMessage> {
         self.set_context_playing(client, None)
             .await?
-            .ok_or_else(|| "Nothing to toggle".into())
+            .ok_or_else(|| MessageCode::NothingPlaying.into())
     }
 
     async fn set_playing_state<T: Transport>(
         &self,
         client: &SpotifyClient<T>,
         playing: bool,
-    ) -> Result<Option<NeutralState>, String> {
+    ) -> Result<Option<NeutralState>, UserMessage> {
         self.set_context_playing(client, Some(playing)).await
     }
 
@@ -219,10 +219,10 @@ impl ConnectBackend {
         &self,
         client: &SpotifyClient<T>,
         requested: Option<bool>,
-    ) -> Result<Option<NeutralState>, String> {
+    ) -> Result<Option<NeutralState>, UserMessage> {
         let (revision, generation, device_id, playing) = {
             let mut state = self.state.lock().await;
-            let context = state.context.as_ref().ok_or("Nothing is playing")?;
+            let context = state.context.as_ref().ok_or(MessageCode::NothingPlaying)?;
             let playing = requested.unwrap_or(!context.previous.is_playing);
             if context.previous.is_playing == playing {
                 return Ok(None);
@@ -237,8 +237,7 @@ impl ConnectBackend {
             client.resume(Some(&device_id)).await
         } else {
             client.pause(Some(&device_id)).await
-        }
-        .map_err(|error| error.to_string())?;
+        }?;
         let mut state = self.state.lock().await;
         if state.revision != revision {
             return Ok(None);
@@ -264,10 +263,10 @@ impl ConnectBackend {
         &self,
         client: &SpotifyClient<T>,
         seconds: u64,
-    ) -> Result<Option<NeutralState>, String> {
+    ) -> Result<Option<NeutralState>, UserMessage> {
         let (revision, generation, device_id, seconds) = {
             let mut state = self.state.lock().await;
-            let context = state.context.as_ref().ok_or("Nothing is playing")?;
+            let context = state.context.as_ref().ok_or(MessageCode::NothingPlaying)?;
             let seconds = seconds.min(context.snapshot.current().duration_secs);
             let generation = context.generation;
             let device_id = context.device_id.clone();
@@ -277,10 +276,7 @@ impl ConnectBackend {
         let position_ms = u32::try_from(seconds.saturating_mul(1000))
             .map_err(|_| "seek position out of range".to_string())?;
         let _operation = self.operations.lock().await;
-        client
-            .seek(position_ms, Some(&device_id))
-            .await
-            .map_err(|error| error.to_string())?;
+        client.seek(position_ms, Some(&device_id)).await?;
         let mut state = self.state.lock().await;
         if state.revision != revision {
             return Ok(None);
@@ -289,7 +285,7 @@ impl ConnectBackend {
             .context
             .as_mut()
             .filter(|context| context.generation == generation)
-            .ok_or("Nothing is playing")?;
+            .ok_or(MessageCode::NothingPlaying)?;
         context.epoch = context.epoch.wrapping_add(1);
         context.previous.elapsed = seconds;
         Ok(Some(local_state(
@@ -304,10 +300,10 @@ impl ConnectBackend {
         &self,
         client: &SpotifyClient<T>,
         direction: i8,
-    ) -> Result<Option<NeutralState>, String> {
+    ) -> Result<Option<NeutralState>, UserMessage> {
         let (revision, generation, device_id, snapshot, next) = {
             let mut state = self.state.lock().await;
-            let context = state.context.as_ref().ok_or("Nothing is playing")?;
+            let context = state.context.as_ref().ok_or(MessageCode::NothingPlaying)?;
             let next = if direction < 0 {
                 context.snapshot.index.saturating_sub(1)
             } else {
@@ -321,10 +317,7 @@ impl ConnectBackend {
         };
         let _operation = self.operations.lock().await;
         if next >= snapshot.len() {
-            client
-                .pause(Some(&device_id))
-                .await
-                .map_err(|error| error.to_string())?;
+            client.pause(Some(&device_id)).await?;
             let mut state = self.state.lock().await;
             if state.revision != revision
                 || state
@@ -346,7 +339,7 @@ impl ConnectBackend {
             .context
             .as_mut()
             .filter(|context| context.generation == generation)
-            .ok_or("Nothing is playing")?;
+            .ok_or(MessageCode::NothingPlaying)?;
         context.snapshot.index = next;
         context.epoch = context.epoch.wrapping_add(1);
         context.previous = PolledState {
@@ -367,10 +360,10 @@ impl ConnectBackend {
         &self,
         client: &SpotifyClient<T>,
         volume: u8,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let (revision, device_id) = {
             let state = self.state.lock().await;
-            let context = state.context.as_ref().ok_or("Nothing is playing")?;
+            let context = state.context.as_ref().ok_or(MessageCode::NothingPlaying)?;
             if !context.volume_supported {
                 return Ok(());
             }
@@ -383,14 +376,14 @@ impl ConnectBackend {
         client
             .set_volume(volume, Some(&device_id))
             .await
-            .map_err(|error| error.to_string())
+            .map_err(Into::into)
     }
 
     pub(super) async fn set_repeat_state<T: Transport>(
         &self,
         client: &SpotifyClient<T>,
         repeat: RepeatMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let (revision, generation, device_id, route_at_end, wrap) = {
             let mut state = self.state.lock().await;
             let Some(context) = state
@@ -421,8 +414,7 @@ impl ConnectBackend {
                 }),
                 Some(&device_id),
             )
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
         let mut state = self.state.lock().await;
         if state.revision != revision {
             return Ok(());
@@ -462,7 +454,7 @@ impl ConnectBackend {
         state.revision = state.revision.wrapping_add(1);
     }
 
-    pub(super) async fn toggle(&self, client: &LiveClient) -> Result<(), String> {
+    pub(super) async fn toggle(&self, client: &LiveClient) -> Result<(), UserMessage> {
         let state = self.toggle_pause(client).await?;
         self.emit(state);
         Ok(())
@@ -472,28 +464,28 @@ impl ConnectBackend {
         &self,
         client: &LiveClient,
         playing: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if let Some(state) = self.set_playing_state(client, playing).await? {
             self.emit(state);
         }
         Ok(())
     }
 
-    pub(super) async fn seek(&self, client: &LiveClient, seconds: u64) -> Result<(), String> {
+    pub(super) async fn seek(&self, client: &LiveClient, seconds: u64) -> Result<(), UserMessage> {
         if let Some(state) = self.seek_state(client, seconds).await? {
             self.emit(state);
         }
         Ok(())
     }
 
-    pub(super) async fn step(&self, client: &LiveClient, direction: i8) -> Result<(), String> {
+    pub(super) async fn step(&self, client: &LiveClient, direction: i8) -> Result<(), UserMessage> {
         if let Some(state) = self.step_state(client, direction).await? {
             self.emit(state);
         }
         Ok(())
     }
 
-    pub(super) async fn stop(&self, client: Option<&LiveClient>) -> Result<(), String> {
+    pub(super) async fn stop(&self, client: Option<&LiveClient>) -> Result<(), UserMessage> {
         let (revision, device_id) = {
             let mut state = self.state.lock().await;
             if state.context.is_some() && client.is_none() {
@@ -508,10 +500,7 @@ impl ConnectBackend {
         };
         let _operation = self.operations.lock().await;
         if let (Some(client), Some(device_id)) = (client, device_id) {
-            client
-                .pause(Some(&device_id))
-                .await
-                .map_err(|error| error.to_string())?;
+            client.pause(Some(&device_id)).await?;
         }
         let mut state = self.state.lock().await;
         if state.revision == revision {
@@ -563,7 +552,7 @@ impl ConnectBackend {
                     drop(state);
                     let _ = self.events.send(NeutralEvent::Error {
                         generation: self.backend_generation,
-                        message: error.to_string(),
+                        message: error.into(),
                     });
                     return;
                 }
@@ -794,7 +783,7 @@ async fn play_snapshot<T: Transport>(
     device_id: &str,
     snapshot: &Snapshot,
     index: usize,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     if snapshot.len() > MAX_QUEUE_URIS {
         QUEUE_CAP_WARNING.call_once(|| {
             log::warn!("Spotify Connect queue capped at {MAX_QUEUE_URIS} tracks");
@@ -804,16 +793,16 @@ async fn play_snapshot<T: Transport>(
     client
         .play(Some(device_id), &uris, offset)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(Into::into)
 }
 
-fn select_device(devices: Vec<Device>) -> Result<Device, String> {
+fn select_device(devices: Vec<Device>) -> Result<Device, UserMessage> {
     devices
         .iter()
         .find(|device| usable_desktop(device) && device.is_active)
         .or_else(|| devices.iter().find(|device| usable_desktop(device)))
         .cloned()
-        .ok_or_else(|| "Open Spotify on your desktop".into())
+        .ok_or_else(|| MessageCode::NoSpotifyDevice.into())
 }
 
 fn usable_desktop(device: &Device) -> bool {
@@ -1668,7 +1657,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(error, "Open Spotify on your desktop");
+        assert_eq!(error.reason, MessageCode::NoSpotifyDevice);
     }
 
     #[tokio::test]

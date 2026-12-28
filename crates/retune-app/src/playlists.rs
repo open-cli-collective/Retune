@@ -36,12 +36,12 @@ struct Mapping {
 pub(crate) struct PlaylistPositions(Mutex<Option<Mapping>>);
 
 impl PlaylistPositions {
-    pub(crate) fn resolve(
+    pub(crate) fn resolve<E>(
         &self,
         snapshot: &PlaylistSnapshot,
         playlist: usize,
-        build: impl FnOnce() -> Result<Option<Vec<usize>>, String>,
-    ) -> Result<Option<Arc<[usize]>>, String> {
+        build: impl FnOnce() -> Result<Option<Vec<usize>>, E>,
+    ) -> Result<Option<Arc<[usize]>>, E> {
         let cache = Arc::downgrade(&snapshot.cache);
         {
             let slot = self.0.lock().expect("playlist positions poisoned");

@@ -632,7 +632,6 @@ impl Services {
     pub async fn add_to_queue(&self, tracks: &[TrackRef]) -> Result<(), UserMessage> {
         self.add_resources(self.resources(tracks.to_vec()).await?)
             .await
-            .map_err(Into::into)
     }
 
     async fn resources(&self, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackResource>, String> {

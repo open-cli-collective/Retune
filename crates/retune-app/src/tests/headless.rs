@@ -1,6 +1,7 @@
 //! Offline native host. No desktop state, credentials or output device required.
 mod playback;
 use crate::lastfm::storage::ImportSessionStore;
+use crate::message::UserMessage;
 use std::{env, fs, path::Path, time::Instant};
 
 fn sandbox() -> std::io::Result<(tempfile::TempDir, fs::File)> {
@@ -179,7 +180,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn player() -> Result<(), String> {
+fn player() -> Result<(), UserMessage> {
     use crate::{
         library::LibrarySession,
         library_view::{BrowseTracks, Projection},

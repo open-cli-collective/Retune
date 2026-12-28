@@ -898,7 +898,7 @@ pub async fn search<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
     offset: u32,
-) -> Result<SearchResults, String> {
+) -> Result<SearchResults, crate::message::UserMessage> {
     search_with_source(client, query, offset)
         .await
         .map(|response| response.results)
@@ -908,7 +908,7 @@ pub async fn search<T: Transport>(
 pub async fn search_albums<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
-) -> Result<SearchGroup<SearchAlbum>, String> {
+) -> Result<SearchGroup<SearchAlbum>, crate::message::UserMessage> {
     search_albums_with_source(client, query)
         .await
         .map(|(results, _)| results)

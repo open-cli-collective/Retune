@@ -4,6 +4,7 @@ use super::{
     is_file_uri, play_outcome_from_error, step_index, LoadCause, NeutralEvent, PlayOutcome,
     Playback, PlaybackError, PlayerBackend, QueueTracks, Snapshot, SnapshotTrack,
 };
+use crate::message::UserMessage;
 use retune_core::playback::PlaybackOrder;
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
@@ -122,7 +123,7 @@ impl Playback {
     pub async fn hand_over(
         &self,
         client: Option<&LiveClient>,
-    ) -> Result<Option<PlaybackSession>, String> {
+    ) -> Result<Option<PlaybackSession>, UserMessage> {
         // Until the end, so that nothing else loads or takes over meanwhile.
         let mut backend = self.backend.lock().await;
         let mut left = None;
@@ -149,7 +150,7 @@ impl Playback {
         &self,
         backend: &mut PlayerBackend,
         client: Option<&LiveClient>,
-    ) -> Result<Option<Incoming>, String> {
+    ) -> Result<Option<Incoming>, UserMessage> {
         let (playing, here) = {
             let state = self.state.lock().await;
             if state.reducer.snapshot().is_none() || state.reducer.state().external {
@@ -194,7 +195,7 @@ impl Playback {
 
     /// Keeps what another program left for `take_over`. Whatever is played
     /// before that replaces it.
-    pub fn expect_session(&self, session: PlaybackSession) -> Result<(), String> {
+    pub fn expect_session(&self, session: PlaybackSession) -> Result<(), UserMessage> {
         let incoming = session.incoming().ok_or("The queue is damaged.")?;
         let _pending = self.pending.lock().unwrap();
         *self.incoming.lock().unwrap() = Some(incoming);
@@ -225,7 +226,10 @@ impl Playback {
     }
 
     /// Goes on with the expected session, if nothing newer was played.
-    pub async fn take_over(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
+    pub async fn take_over(
+        &self,
+        client: Option<Arc<LiveClient>>,
+    ) -> Result<PlayOutcome, UserMessage> {
         let mut backend = self.backend.lock().await;
         let Some((left, intent)) = self.claim_incoming() else {
             return Ok(PlayOutcome::Started);

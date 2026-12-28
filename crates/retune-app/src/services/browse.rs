@@ -3,7 +3,7 @@ use super::{AppEvent, Services};
 use crate::{
     artwork::{self, authorized_local_artwork_path, Cover},
     library::BrowseSnapshot,
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     spotify_actions as actions,
     spotify_browse::{self as browse, AlbumPageView, ArtistPageView, SearchArtist},
     spotify_membership::SpotifyActionFailure,
@@ -87,19 +87,14 @@ impl Services {
             || self.saved_state(),
         )
         .await
-        .map_err(Into::into)
     }
 
     pub async fn spotify_album(&self, uri: &str) -> Result<AlbumPageView, UserMessage> {
-        browse::album_page(&self.spotify_session, uri, || self.saved_state())
-            .await
-            .map_err(Into::into)
+        browse::album_page(&self.spotify_session, uri, || self.saved_state()).await
     }
 
     pub async fn spotify_artist(&self, artist_id: &str) -> Result<ArtistPageView, UserMessage> {
-        browse::artist_page(&self.spotify_session, artist_id)
-            .await
-            .map_err(Into::into)
+        browse::artist_page(&self.spotify_session, artist_id).await
     }
 
     pub async fn spotify_artist_albums(
@@ -119,24 +114,21 @@ impl Services {
         )
         .await;
         let _ = self.emit(AppEvent::SyncStatusChanged);
-        page.map_err(Into::into)
+        page
     }
 
     pub async fn follows_artist(&self, artist_id: &str) -> Result<bool, UserMessage> {
-        browse::artist_following(&self.spotify_session, artist_id, unix_now())
-            .await
-            .map_err(Into::into)
+        browse::artist_following(&self.spotify_session, artist_id, unix_now()).await
     }
 
     /// Everyone the user follows, by name.
     pub async fn followed_artists(&self) -> Result<Arc<[SearchArtist]>, UserMessage> {
         let missing = self.connection().await?.missing_scopes;
         if missing.iter().any(|scope| scope == "user-follow-read") {
-            return Err("Connect Spotify again to see the artists you follow.".into());
+            return Err(MessageCode::SpotifyPermissionsMissing
+                .saying("Connect Spotify again to see the artists you follow."));
         }
-        browse::followed_artists(&self.spotify_session, unix_now())
-            .await
-            .map_err(Into::into)
+        browse::followed_artists(&self.spotify_session, unix_now()).await
     }
 
     pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), UserMessage> {
@@ -149,7 +141,6 @@ impl Services {
             unix_now(),
         )
         .await
-        .map_err(Into::into)
     }
 
     pub async fn save_spotify_album(

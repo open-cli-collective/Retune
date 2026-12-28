@@ -17,7 +17,6 @@ pub const MAX_PLAYLIST_NAME_BYTES: usize = 1024;
 pub const MAX_PLAYLIST_ID_BYTES: usize = 1024;
 pub const MAX_PLAYLIST_URI_BYTES: usize = 4096;
 
-pub const RECONNECT_HINT: &str = "Reconnect to Spotify to enable playlists (File → Account).";
 pub const STALE_PLAYLIST: &str = "Playlist changed elsewhere — reloaded.";
 
 pub fn validate_playlist_id(id: &str) -> Result<(), String> {

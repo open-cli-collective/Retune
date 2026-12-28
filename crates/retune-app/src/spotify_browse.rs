@@ -2,6 +2,7 @@
 use crate::{
     library::BrowseSnapshot,
     library_view::{rating_view, RatingView},
+    message::{MessageCode, UserMessage},
     spotify_sync::{SavedAlbumRecord, SpotifyLibraryState},
 };
 use retune_core::model::{AlbumKey, Library, NewTrack, Rating, SourceId};
@@ -223,7 +224,7 @@ pub async fn search_with_source<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
     offset: u32,
-) -> Result<SearchResultsWithSource, String> {
+) -> Result<SearchResultsWithSource, UserMessage> {
     let response = SpotifyClient::search_with_types_with_source(
         client,
         query,
@@ -231,8 +232,7 @@ pub async fn search_with_source<T: Transport>(
         offset,
         SEARCH_PAGE_SIZE,
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
     let results = response.results;
     Ok(SearchResultsWithSource {
         results: SearchResults {
@@ -267,11 +267,10 @@ pub async fn search_with_source<T: Transport>(
 pub async fn search_albums_with_source<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
-) -> Result<(SearchGroup<SearchAlbum>, SearchSource), String> {
+) -> Result<(SearchGroup<SearchAlbum>, SearchSource), UserMessage> {
     let response =
         SpotifyClient::search_with_types_with_source(client, query, "album", 0, SEARCH_PAGE_SIZE)
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
     Ok((
         search_group(response.results.albums, 0, search_album),
         response.source,
@@ -281,11 +280,10 @@ pub async fn search_albums_with_source<T: Transport>(
 pub async fn search_tracks_with_source<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
-) -> Result<(SearchGroup<SearchTrack>, SearchSource), String> {
+) -> Result<(SearchGroup<SearchTrack>, SearchSource), UserMessage> {
     let response =
         SpotifyClient::search_with_types_with_source(client, query, "track", 0, SEARCH_PAGE_SIZE)
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
     Ok((
         search_group(response.results.tracks, 0, |track| SearchTrack {
             uri: track.uri,
@@ -315,11 +313,14 @@ pub async fn search_tracks_with_source<T: Transport>(
 pub async fn album_tracks<T: Transport>(
     client: &SpotifyClient<T>,
     album: &str,
-) -> Result<Vec<NewTrack>, String> {
+) -> Result<Vec<NewTrack>, UserMessage> {
     album_content(client, album, None)
         .await
         .map(|(_, tracks)| tracks)
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error {
+            AlbumContentError::Spotify(error) => error.into(),
+            AlbumContentError::Other(message) => message.into(),
+        })
 }
 
 #[derive(Debug)]
@@ -391,14 +392,14 @@ pub trait ArtistCooldowns: Sync {
     fn active(
         &self,
         now: u64,
-    ) -> impl std::future::Future<Output = Result<Option<Cooldown>, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<Option<Cooldown>, UserMessage>> + Send;
     fn record(
         &self,
         endpoint: &str,
         kind: CooldownKind,
         deadline: u64,
         now: u64,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+    ) -> impl std::future::Future<Output = Result<(), UserMessage>> + Send;
 }
 
 pub async fn artist_releases<T: Transport>(
@@ -408,17 +409,17 @@ pub async fn artist_releases<T: Transport>(
     offset: u32,
     now: u64,
     format_time: impl Fn(u64) -> String,
-) -> Result<ArtistAlbumsPage, String> {
+) -> Result<ArtistAlbumsPage, UserMessage> {
     if let Some(cooldown) = cooldown_store.active(now).await? {
         let time = format_time(cooldown.deadline);
-        return Err(match cooldown.kind {
-            CooldownKind::Transient => {
+        let quota_exhausted = cooldown.kind == CooldownKind::Quota;
+        return Err(limited(quota_exhausted, Some(cooldown.deadline)).saying(
+            if quota_exhausted {
+                format!("Spotify Development Mode quota is still exhausted; try artist albums again {time}.")
+            } else {
                 format!("Spotify artist albums are rate limited; try again {time}.")
-            }
-            CooldownKind::Quota => format!(
-                "Spotify Development Mode quota is still exhausted; try artist albums again {time}."
-            ),
-        });
+            },
+        ));
     }
     match artist_albums_page(provider, artist_id, offset).await {
         Ok(page) => Ok(page),
@@ -430,10 +431,10 @@ pub async fn artist_releases<T: Transport>(
             cooldown_store
                 .record(&endpoint, CooldownKind::Transient, deadline, now)
                 .await?;
-            Err(format!(
+            Err(limited(false, Some(deadline)).saying(format!(
                 "Spotify artist albums are rate limited; try again {}.",
                 format_time(deadline)
-            ))
+            )))
         }
         Err(retune_spotify::Error::QuotaExceeded {
             endpoint,
@@ -444,15 +445,22 @@ pub async fn artist_releases<T: Transport>(
                 cooldown_store
                     .record(&endpoint, CooldownKind::Quota, deadline, now)
                     .await?;
-                Err(format!(
+                Err(limited(true, Some(deadline)).saying(format!(
                     "Spotify Development Mode quota is exhausted; try artist albums again {}.",
                     format_time(deadline)
-                ))
+                )))
             } else {
-                Err("Spotify Development Mode quota is exhausted; try artist albums again after Spotify resets it.".into())
+                Err(limited(true, None).saying("Spotify Development Mode quota is exhausted; try artist albums again after Spotify resets it."))
             }
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn limited(quota_exhausted: bool, resume_at: Option<u64>) -> MessageCode {
+    MessageCode::SpotifyLimited {
+        quota_exhausted,
+        resume_at,
     }
 }
 
@@ -519,15 +527,14 @@ pub struct ArtistPageView {
 use crate::{spotify_session::SpotifySession, spotify_sync::PublishedMembership};
 use std::sync::Arc;
 
-pub async fn search_page<F: std::future::Future<Output = Result<(), String>>>(
+pub async fn search_page<F: std::future::Future<Output = Result<(), UserMessage>>>(
     session: &SpotifySession,
     query: &str,
     offset: u32,
     network_success: impl FnOnce(SearchSource) -> F,
     snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
-) -> Result<SearchResults, String> {
-    retune_spotify::client::validate_search_input(query, offset)
-        .map_err(|error| error.to_string())?;
+) -> Result<SearchResults, UserMessage> {
+    retune_spotify::client::validate_search_input(query, offset)?;
     if query.trim().is_empty() {
         return Ok(SearchResults {
             artists: SearchGroup {
@@ -549,13 +556,8 @@ pub async fn search_page<F: std::future::Future<Output = Result<(), String>>>(
     }
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    if !provider
-        .load_tokens()
-        .await
-        .map_err(|error| error.to_string())?
-        .is_some()
-    {
-        return Err("Connect to Spotify to search.".into());
+    if !provider.load_tokens().await?.is_some() {
+        return Err(MessageCode::SpotifyNotConnected.saying("Connect to Spotify to search."));
     }
     let response = search_with_source(provider.as_ref(), query.trim(), offset).await?;
     let _grant = session.commit_revision(revision).await?;
@@ -577,13 +579,10 @@ pub async fn album_page(
     session: &SpotifySession,
     uri: &str,
     snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
-) -> Result<AlbumPageView, String> {
+) -> Result<AlbumPageView, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    let album = provider
-        .album(spotify_id(uri, "album")?)
-        .await
-        .map_err(|error| error.to_string())?;
+    let album = provider.album(spotify_id(uri, "album")?).await?;
     let _grant = session.commit_revision(revision).await?;
     let (library, membership) = snapshot();
     Ok(album_page_view(&library, membership.state(), album))
@@ -803,9 +802,11 @@ pub fn album_page_view(
 pub fn required_artist_follow_state(
     artist_id: &str,
     result: retune_spotify::Result<bool>,
-) -> Result<bool, String> {
+) -> Result<bool, UserMessage> {
     result.map_err(|error| {
-        format!("Could not read Spotify follow state for artist {artist_id}: {error}")
+        UserMessage::from(error).worded(|error| {
+            format!("Could not read Spotify follow state for artist {artist_id}: {error}")
+        })
     })
 }
 
@@ -814,13 +815,10 @@ pub fn required_artist_follow_state(
 pub async fn artist_page(
     session: &SpotifySession,
     artist_id: &str,
-) -> Result<ArtistPageView, String> {
+) -> Result<ArtistPageView, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    let artist = provider
-        .artist(spotify_id(artist_id, "artist")?)
-        .await
-        .map_err(|error| error.to_string())?;
+    let artist = provider.artist(spotify_id(artist_id, "artist")?).await?;
     let _grant = session.commit_revision(revision).await?;
     Ok(ArtistPageView {
         descriptor: artist_descriptor(&artist),
@@ -834,7 +832,7 @@ pub async fn artist_following(
     session: &SpotifySession,
     artist_id: &str,
     now: u64,
-) -> Result<bool, String> {
+) -> Result<bool, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
     let id = spotify_id(artist_id, "artist")?;
@@ -851,7 +849,7 @@ pub async fn artist_following(
 pub async fn followed_artists(
     session: &SpotifySession,
     now: u64,
-) -> Result<Arc<[SearchArtist]>, String> {
+) -> Result<Arc<[SearchArtist]>, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
     let artists = session
@@ -870,7 +868,7 @@ pub async fn follow_artist(
     artist_id: &str,
     follow: bool,
     now: u64,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let id = spotify_id(artist_id, "artist")?;
     let revision = session.revision_for(provider)?;
     session
@@ -887,7 +885,7 @@ pub async fn artist_albums(
     now: u64,
     format_time: impl Fn(u64) -> String,
     snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
-) -> Result<ArtistAlbumsPage, String> {
+) -> Result<ArtistAlbumsPage, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
     let id = spotify_id(artist_id, "artist")?;

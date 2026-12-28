@@ -27,11 +27,14 @@ pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Tran
     mode: AlbumDiscovery<'_>,
     preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
 ) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
-    let (results, source) =
-        crate::spotify_provider::search_albums_with_source(provider, query).await?;
+    let (results, source) = crate::spotify_provider::search_albums_with_source(provider, query)
+        .await
+        .map_err(|error| error.message)?;
     let candidates = mode
         .retrieve(results.items, preview, |uri| async move {
-            crate::spotify_provider::album_tracks(provider, &uri).await
+            crate::spotify_provider::album_tracks(provider, &uri)
+                .await
+                .map_err(|error| error.message)
         })
         .await?;
     Ok((candidates, source))
@@ -412,7 +415,8 @@ where
                 resolved_provider.as_ref(),
                 &term,
             )
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
             (CollectionResults::Summaries(results.items), source)
         }
     };
@@ -757,7 +761,8 @@ where
             resolved_provider.as_ref(),
             plan.term(),
         )
-        .await?;
+        .await
+        .map_err(|error| error.message)?;
         (
             results
                 .items

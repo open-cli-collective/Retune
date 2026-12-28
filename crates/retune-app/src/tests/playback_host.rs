@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use crate::{
     library::{BrowseSnapshot, LibrarySession},
+    message::{MessageCode, UserMessage},
     playback::{
         PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaybackRequests, PlaybackSources,
         QueueRequest,
@@ -24,10 +25,10 @@ impl PlaybackSources for Sources {
     fn library(&self) -> BrowseSnapshot {
         self.library.browse_snapshot(None)
     }
-    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
         Ok(self.playlists.snapshot().unwrap().into_cache())
     }
-    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, UserMessage> {
         if !self.allowed || id != "mix" {
             return Err("Access denied".into());
         }
@@ -87,7 +88,11 @@ async fn a_host_receives_reduced_file_errors_for_catalog_queues() {
     let message = tokio::time::timeout(Duration::from_secs(3), errors.recv())
         .await
         .unwrap();
-    assert_eq!(message.as_deref(), Some("Missing song is unavailable."));
+    let name = "Missing song".into();
+    assert_eq!(
+        message.map(|message| message.reason),
+        Some(MessageCode::TrackUnavailable { name })
+    );
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
 }
@@ -167,8 +172,8 @@ async fn playlist_retries_recheck_access_and_generation_and_ignore_superseded_er
             .resume(Some(claim), |_| panic!("invalid retry produced effects"))
             .await;
         match scenario {
-            "denied" => assert_eq!(result.unwrap_err(), "Access denied"),
-            "changed" => assert!(result.unwrap_err().contains("Playlist changed")),
+            "denied" => assert_eq!(result.unwrap_err().message, "Access denied"),
+            "changed" => assert_eq!(result.unwrap_err().reason, MessageCode::PlaylistChanged),
             _ => result.unwrap(),
         }
         assert!(player.pending_prompt().is_none());

@@ -1,5 +1,6 @@
 //! Exercise the settings port without a filesystem, Tauri or a window.
 use crate::{
+    message::MessageCode,
     persistence::WritePolicy,
     playback::{Playback, RepeatMode, TransportPreference},
     settings::{Settings, SettingsPatch},
@@ -226,7 +227,7 @@ async fn transport_saves_before_application_and_reports_live_failure() {
         )
         .await
         .unwrap_err();
-    assert!(error.starts_with("Volume was saved, but could not be applied:"));
+    assert!(matches!(error.reason, MessageCode::VolumeNotApplied { .. }));
     assert_eq!(prefs.shared().volume, 27);
     let error = player
         .set_preference(
@@ -241,7 +242,9 @@ async fn transport_saves_before_application_and_reports_live_failure() {
         )
         .await
         .unwrap_err();
-    assert!(error.starts_with("Shuffle was saved, but the player view could not be updated:"));
+    assert!(error
+        .message
+        .starts_with("Shuffle was saved, but the player view could not be updated:"));
 }
 
 #[tokio::test]
@@ -259,7 +262,7 @@ async fn transport_save_failure_never_publishes_or_applies() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error, "save failed");
+    assert_eq!(error.message, "save failed");
     assert!(!prefs.shared().shuffle);
     let error = player
         .set_preference(
@@ -271,7 +274,7 @@ async fn transport_save_failure_never_publishes_or_applies() {
         )
         .await
         .unwrap_err();
-    assert!(error.contains("between 0 and 100"));
+    assert!(error.message.contains("between 0 and 100"));
 }
 
 #[tokio::test]
@@ -289,9 +292,10 @@ async fn unchanged_transport_retries_device_without_saving_and_obeys_recovery() 
             |_| panic!("volume published shuffle"),
         )
         .await;
-    assert!(retry
-        .unwrap_err()
-        .starts_with("Volume was saved, but could not be applied:"));
+    let MessageCode::VolumeNotApplied { cause } = retry.unwrap_err().reason else {
+        panic!("expected why the volume was not applied");
+    };
+    assert_eq!(cause.reason, MessageCode::NothingPlaying);
     assert!(Arc::ptr_eq(&before, &prefs.shared()));
     let policy = Arc::new(Policy::default());
     policy.mark_recovery_required();
@@ -312,5 +316,5 @@ async fn unchanged_transport_retries_device_without_saving_and_obeys_recovery() 
             |_| panic!("blocked player"),
         )
         .await;
-    assert_eq!(result.unwrap_err(), "recovery required");
+    assert_eq!(result.unwrap_err().message, "recovery required");
 }

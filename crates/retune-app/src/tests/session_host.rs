@@ -1,6 +1,7 @@
 //! Exercise the public session API without a desktop runtime.
 use crate::{
     library::{LibrarySession, RowChange},
+    message::UserMessage,
     playback_resources::{resolve_playlist, PlaylistQueue, PlaylistResolution},
     playlists::{PlaylistCache, PlaylistSession, PlaylistSnapshot},
 };
@@ -46,7 +47,7 @@ fn repeated_starts_follow_current_overlays_and_pinned_catalogs() {
         else {
             panic!("expected a library queue")
         };
-        Ok::<_, String>(queue.library_positions().unwrap().to_vec())
+        Ok::<_, UserMessage>(queue.library_positions().unwrap().to_vec())
     };
     assert_eq!(plan(&session, &first, &request).unwrap(), [0, 1, 0]);
     request.positions = Some(vec![1, 1, 0]);

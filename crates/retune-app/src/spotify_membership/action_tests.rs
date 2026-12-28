@@ -9,7 +9,7 @@ use retune_spotify::{
     tokens::{InMemoryTokenStore, Tokens},
 };
 
-use super::{remove_from_library, save_tracks, SpotifyActionFailureKind, SpotifyMembership};
+use super::{remove_from_library, save_tracks, SpotifyMembership};
 use crate::store::{FsCooldownStore, FsOverlayStore, OverlayStore, SpotifyLibraryState};
 
 fn album(i: usize) -> crate::store::SavedAlbumRecord {
@@ -175,10 +175,14 @@ async fn rate_limited_removal_persists_typed_deadline_and_source() {
         .await
         .unwrap_err();
 
-    assert_eq!(failure.kind, SpotifyActionFailureKind::RateLimited);
+    assert_eq!(
+        failure.message.reason,
+        crate::message::MessageCode::SpotifyLimited {
+            quota_exhausted: false,
+            resume_at: Some(1_301),
+        }
+    );
     assert_eq!(failure.endpoint_family.as_deref(), Some("/me/library"));
-    assert_eq!(failure.retry_at, Some(1_301));
-    assert!(!failure.ambiguous_outcome);
     assert!(std::error::Error::source(&failure).is_some());
     assert_eq!(
         store.cooldowns(1_000).unwrap()["/me/library"].deadline,
@@ -661,7 +665,7 @@ fn save_tracks_rechecks_ids_after_library_transaction() {
         .unwrap()
         .unwrap_err();
     worker.join().unwrap();
-    assert!(failure.message.contains("retry the action"));
+    assert!(failure.message.message.contains("retry the action"));
     assert!(state.library.lock().unwrap().tracks().is_empty());
     let durable = FsOverlayStore::new(directory.path())
         .load()

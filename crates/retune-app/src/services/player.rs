@@ -3,7 +3,7 @@
 use super::{AppEvent, Services};
 use crate::{
     lastfm::importer::model::ImportApplyFinished,
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     playback::{PlayOutcome, PlayTicket, PlayerStateEvent},
 };
 use std::{cmp::Ordering, future::Future, sync::Arc, time::Duration};
@@ -11,7 +11,6 @@ use tokio::sync::{oneshot, watch};
 
 /// Spotify can need several seconds to connect and load a track.
 const START_LIMIT: Duration = Duration::from_secs(30);
-const REPLACED: &str = "Something else was played instead.";
 
 #[derive(Default)]
 pub(crate) struct Player {
@@ -95,18 +94,20 @@ impl Player {
 
     fn started(player: &watch::Sender<Self>, play: u64) {
         Self::judge(player, |intent| match intent.cmp(&play) {
-            Ordering::Less => Some(Err(REPLACED.into())),
+            Ordering::Less => Some(Err(MessageCode::PlaybackReplaced.into())),
             Ordering::Equal => Some(Ok(())),
             Ordering::Greater => None,
         });
     }
 
-    fn failed(player: &watch::Sender<Self>, play: u64, error: &str) {
-        player.send_modify(|player| player.problem = Some(error.into()));
-        Self::judge(player, |intent| (intent == play).then(|| Err(error.into())));
+    fn failed(player: &watch::Sender<Self>, play: u64, error: &UserMessage) {
+        player.send_modify(|player| player.problem = Some(error.clone()));
+        Self::judge(player, |intent| {
+            (intent == play).then(|| Err(error.clone()))
+        });
     }
 
-    fn abandon(player: &watch::Sender<Self>, before: u64, reason: &str) {
+    fn abandon(player: &watch::Sender<Self>, before: u64, reason: MessageCode) {
         Self::judge(player, |intent| {
             (intent < before).then(|| Err(reason.into()))
         });
@@ -129,7 +130,7 @@ impl Player {
         let ticket = PlayTicket::default();
         let mut request = 0;
         player.send_modify(|player| {
-            player.settle(Err(REPLACED.into()));
+            player.settle(Err(MessageCode::PlaybackReplaced.into()));
             player.problem = None;
             player.requests += 1;
             request = player.requests;
@@ -146,7 +147,7 @@ impl Player {
         }
         match tokio::time::timeout(START_LIMIT, started).await {
             Ok(Ok(result)) => result.map(|()| outcome),
-            _ => Err("Playback has not started.".into()),
+            _ => Err(MessageCode::PlaybackNotStarted.into()),
         }
     }
 }
@@ -185,12 +186,12 @@ impl Services {
 
     /// Playback for this intent has failed. Other problems, such as those of
     /// an import, say nothing about it.
-    pub(super) fn playback_failed(&self, play: u64, error: &str) {
+    pub(super) fn playback_failed(&self, play: u64, error: &UserMessage) {
         Player::failed(&self.player, play, error);
     }
 
     /// Nothing will play for requests from before this intent.
-    pub(super) fn abandon_start(&self, before: u64, reason: &str) {
+    pub(super) fn abandon_start(&self, before: u64, reason: MessageCode) {
         Player::abandon(&self.player, before, reason);
     }
 
@@ -269,27 +270,33 @@ mod tests {
         let soon = std::time::Duration::ZERO;
         assert!(tokio::time::timeout(soon, &mut early).await.is_err());
         Player::started(&player, 1);
-        Player::abandon(&player, 2, "stopped before it began");
+        Player::abandon(&player, 2, MessageCode::PlaybackStopped);
         assert!(waiting());
         drop(early);
 
         let request = begin(&player, 3, started()).await;
         Player::observe(&player, &report(Some("b"), true));
         Player::started(&player, 1);
-        Player::failed(&player, 1, "the track before");
+        Player::failed(&player, 1, &"the track before".into());
         // This stop was slow, and is older than the request.
-        Player::abandon(&player, 2, "stopped");
+        Player::abandon(&player, 2, MessageCode::PlaybackStopped);
         assert!(waiting());
-        Player::failed(&player, 3, "unavailable");
+        Player::failed(&player, 3, &"unavailable".into());
         assert_eq!(request.await.unwrap_err().message, "unavailable");
 
         let request = begin(&player, 4, started()).await;
-        Player::abandon(&player, 5, "stopped");
-        assert_eq!(request.await.unwrap_err().message, "stopped");
+        Player::abandon(&player, 5, MessageCode::PlaybackStopped);
+        assert_eq!(
+            request.await.unwrap_err().reason,
+            MessageCode::PlaybackStopped
+        );
 
         let request = begin(&player, 6, started()).await;
         Player::started(&player, 7);
-        assert_eq!(request.await.unwrap_err().message, REPLACED);
+        assert_eq!(
+            request.await.unwrap_err().reason,
+            MessageCode::PlaybackReplaced
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -298,7 +305,10 @@ mod tests {
         let started = || Ok(PlayOutcome::Started);
         let first = begin(&player, 1, started()).await;
         let second = begin(&player, 2, Err("no such track".into())).await;
-        assert_eq!(first.await.unwrap_err().message, REPLACED);
+        assert_eq!(
+            first.await.unwrap_err().reason,
+            MessageCode::PlaybackReplaced
+        );
         drop(second);
 
         // What becomes of the first one must not end the second one.
@@ -309,6 +319,6 @@ mod tests {
         Player::started(&player, 4);
         assert!(second.await.is_ok());
         let late = begin(&player, 5, started()).await.await;
-        assert!(late.unwrap_err().message.contains("has not started"));
+        assert_eq!(late.unwrap_err().reason, MessageCode::PlaybackNotStarted);
     }
 }

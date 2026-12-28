@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use crate::message::UserMessage;
 use crate::playlist_shadow::ShadowReader;
 pub use crate::playlist_shadow::{Candidate, Progress};
 pub use crate::playlists::Shadow;
@@ -37,7 +38,7 @@ fn missing_tracks(tracks: &[String], metadata: &HashMap<String, CachedTrack>) ->
 fn decode_batch(
     response: BatchedExtensionResponse,
     requested: &[String],
-) -> Result<HashMap<String, CachedTrack>, String> {
+) -> Result<HashMap<String, CachedTrack>, UserMessage> {
     let mut tracks = HashMap::new();
     for group in response.extended_metadata {
         if group.extension_kind.enum_value().ok() != Some(ExtensionKind::TRACK_V4) {
@@ -117,7 +118,7 @@ impl Drop for Reader {
 }
 
 impl ShadowReader for Reader {
-    async fn connect(saved: &PlaybackCredentials) -> Result<Self, String> {
+    async fn connect(saved: &PlaybackCredentials) -> Result<Self, UserMessage> {
         if saved.auth_data.is_empty() {
             return Err(
                 "Authorize built-in Spotify playback in File → Account to shadow playlists.".into(),
@@ -148,14 +149,14 @@ impl ShadowReader for Reader {
                     "Spotify account changed. Reconnect before shadowing playlists.".into(),
                 );
             }
-            Ok::<_, String>(())
+            Ok::<_, UserMessage>(())
         })
         .await
         .map_err(|_| "Spotify playlist connection timed out.".to_string())??;
         Ok(reader)
     }
 
-    async fn discover(&self, account: &str) -> Result<Vec<Candidate>, String> {
+    async fn discover(&self, account: &str) -> Result<Vec<Candidate>, UserMessage> {
         let mut result = Vec::new();
         let mut offset = 0;
         let mut revision = None;
@@ -220,7 +221,7 @@ impl ShadowReader for Reader {
         account: &str,
         cached: Option<&CachedPlaylist>,
         progress: impl Fn(Progress) + Send + Sync,
-    ) -> Result<CachedPlaylist, String> {
+    ) -> Result<CachedPlaylist, UserMessage> {
         let uri =
             SpotifyUri::from_uri(&format!("spotify:playlist:{id}")).map_err(|e| e.to_string())?;
         // shortcut: reject truncated snapshots; add revision-checked pagination if a needed playlist exceeds the native response limit.
@@ -249,8 +250,8 @@ impl ShadowReader for Reader {
             if !matches!(uri, SpotifyUri::Track { .. }) {
                 return Err("This playlist contains unsupported items; its previous shadow has been kept.".into());
             }
-            uri.to_uri().map_err(|e| e.to_string())
-        }).collect::<Result<Vec<_>, String>>()?;
+            uri.to_uri().map_err(|e| e.to_string().into())
+        }).collect::<Result<Vec<_>, UserMessage>>()?;
         let missing = missing_tracks(&tracks, &metadata);
         let report = |metadata: &HashMap<String, CachedTrack>| {
             progress(Progress {
@@ -315,7 +316,7 @@ fn validate_complete(
     position: i32,
     truncated: bool,
     returned: usize,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     if length < 0 || position != 0 || truncated || returned != length as usize || returned > 10_000
     {
         return Err(

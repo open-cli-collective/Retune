@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 use retune_core::{
     browse::BrowseIndex,
     model::{Library, TrackRecord},
+    playlist::NotPlayable,
 };
 use retune_spotify::{catalog::SpotifyCatalog, client::Track as SpotifyTrack};
 use serde::Deserialize;
 
 use crate::{
+    message::{MessageCode, UserMessage},
     playback::SnapshotTrack,
     playlists::{PlaylistCache, PlaylistSnapshot},
 };
@@ -82,32 +84,32 @@ pub fn resolve_playlist(
     view: &crate::library::BrowseSnapshot,
     start: Option<usize>,
     catalog: &Mutex<SpotifyCatalog>,
-) -> Result<PlaylistResolution, String> {
+) -> Result<PlaylistResolution, UserMessage> {
     let playlists = snapshot.cache();
     if !request.is_current(snapshot, view) {
-        return Err("Playlist changed before playback. Select the track again.".into());
+        return Err(MessageCode::PlaylistChanged.into());
     }
     let (list_index, playlist) = playlists
         .playlists
         .iter()
         .enumerate()
         .find(|(_, p)| p.id == request.id)
-        .ok_or("Unknown playlist.")?;
+        .ok_or(MessageCode::PlaylistNotFound)?;
     validate_size(playlist.tracks.len(), start.unwrap_or(0))?;
-    let positions = view
-        .playlist_positions()
-        .resolve(snapshot, list_index, || {
-            // Validate the entire playlist, including rows after a missing match.
-            for uri in playlist.tracks.iter() {
-                validate_uri(uri)?;
-            }
-            // Only playlist-only entries require synthetic identities.
-            Ok(playlist
-                .tracks
-                .iter()
-                .map(|uri| view.position_at_uri(view.library().canonical_uri(uri)))
-                .collect())
-        })?;
+    let positions =
+        view.playlist_positions()
+            .resolve::<UserMessage>(snapshot, list_index, || {
+                // Validate the entire playlist, including rows after a missing match.
+                for uri in playlist.tracks.iter() {
+                    validate_uri(uri)?;
+                }
+                // Only playlist-only entries require synthetic identities.
+                Ok(playlist
+                    .tracks
+                    .iter()
+                    .map(|uri| view.position_at_uri(view.library().canonical_uri(uri)))
+                    .collect())
+            })?;
     // Validate every supplied permutation and read enabled flags on every play.
     let order =
         retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?;
@@ -136,7 +138,7 @@ pub fn resolve_library(
     start: Option<usize>,
     library: &Library,
     index: &BrowseIndex,
-) -> Result<(Vec<usize>, usize), String> {
+) -> Result<(Vec<usize>, usize), UserMessage> {
     resolve_library_display(order, start, library, index, None)
 }
 
@@ -146,14 +148,14 @@ pub fn resolve_library_display(
     library: &Library,
     index: &BrowseIndex,
     display: Option<&crate::browse::DisplayOrder>,
-) -> Result<(Vec<usize>, usize), String> {
+) -> Result<(Vec<usize>, usize), UserMessage> {
     match order {
         LibraryOrder::Source => resolve_rows(0..index.source_len(), start, library, index),
         LibraryOrder::Positions(rows) => resolve_rows(rows.into_iter(), start, library, index),
         LibraryOrder::Display(token) => {
             let rows = display
                 .filter(|view| view.revision == token)
-                .ok_or("Library display order expired.")?
+                .ok_or(MessageCode::LibraryChanged)?
                 .positions();
             resolve_rows(rows.iter().map(|&row| row as usize), start, library, index)
         }
@@ -165,7 +167,7 @@ fn resolve_rows(
     start: Option<usize>,
     library: &Library,
     index: &BrowseIndex,
-) -> Result<(Vec<usize>, usize), String> {
+) -> Result<(Vec<usize>, usize), UserMessage> {
     validate_size(rows.len(), start.unwrap_or(0))?;
     let mut tracks = Vec::with_capacity(rows.len());
     for row in rows {
@@ -188,11 +190,11 @@ fn enabled_positions(
     tracks: Vec<usize>,
     start: Option<usize>,
     library: &Library,
-) -> Result<(Vec<usize>, usize), String> {
+) -> Result<(Vec<usize>, usize), UserMessage> {
     retune_core::playlist::retain_playable(tracks, start, |_, &position| {
         library.tracks()[position].enabled
     })
-    .map_err(str::to_owned)
+    .map_err(not_playable)
 }
 
 // A single URI only needs a string comparison per candidate. For larger
@@ -230,7 +232,7 @@ pub(crate) async fn resolve_resources<T: Transport>(
     playlists: Arc<crate::playlists::PlaylistCache>,
     catalog: Arc<Mutex<SpotifyCatalog>>,
     client: Option<&SpotifyClient<T>>,
-) -> Result<(Vec<SnapshotTrack>, usize), String> {
+) -> Result<(Vec<SnapshotTrack>, usize), UserMessage> {
     let prepared = tokio::task::spawn_blocking(move || {
         resolve_cached(
             &resources,
@@ -249,7 +251,7 @@ pub(crate) async fn finish_resources<T: Transport>(
     prepared: PreparedRows,
     start_index: Option<usize>,
     client: Option<&SpotifyClient<T>>,
-) -> Result<(Vec<SnapshotTrack>, usize), String> {
+) -> Result<(Vec<SnapshotTrack>, usize), UserMessage> {
     let PreparedRows {
         tracks: mut resolved,
         enabled,
@@ -267,10 +269,11 @@ pub(crate) async fn finish_resources<T: Transport>(
         let id = retune_spotify::spotify_id(&resource.uri, "track")
             .map_err(|_| "Spotify episode metadata is unavailable.".to_string())?;
         let fetched = client
-            .ok_or_else(|| "Connect to Spotify to play this track.".to_string())?
+            .ok_or_else(|| {
+                MessageCode::SpotifyNotConnected.saying("Connect to Spotify to play this track.")
+            })?
             .track(id)
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
         if fetched.uri != resource.uri {
             return Err("Spotify returned a different playback resource.".into());
         }
@@ -292,7 +295,7 @@ pub fn resolve_cached(
     view: &crate::library::BrowseSnapshot,
     playlists: &PlaylistCache,
     catalog: &Mutex<SpotifyCatalog>,
-) -> Result<PreparedRows, String> {
+) -> Result<PreparedRows, UserMessage> {
     validate_request(resources, start_index)?;
     let library = view.library();
     // Single requests need no temporary maps. For multiple cold lookups
@@ -330,7 +333,7 @@ fn prepare_rows<'a>(
     rows: impl ExactSizeIterator<Item = (u64, &'a str, Option<&'a TrackRecord>)>,
     playlists: &PlaylistCache,
     catalog: &Mutex<SpotifyCatalog>,
-) -> Result<PreparedRows, String> {
+) -> Result<PreparedRows, UserMessage> {
     let mut tracks = Vec::with_capacity(rows.len());
     let mut enabled = Vec::with_capacity(rows.len());
     let mut pending = Vec::new();
@@ -339,7 +342,7 @@ fn prepare_rows<'a>(
             tracks.push(Some(SnapshotTrack::from_library(id, track)));
             enabled.push(track.enabled);
         } else if uri.starts_with("file://") {
-            return Err("Local playback resource is not in the library.".into());
+            return Err(MessageCode::FileNotInLibrary.into());
         } else {
             pending.push((tracks.len(), id, uri));
             tracks.push(None);
@@ -396,12 +399,19 @@ pub fn finish(
     tracks: Vec<SnapshotTrack>,
     start_index: Option<usize>,
     enabled: &[bool],
-) -> Result<(Vec<SnapshotTrack>, usize), String> {
+) -> Result<(Vec<SnapshotTrack>, usize), UserMessage> {
     if enabled.len() != tracks.len() {
         return Err("Playback start index is out of range.".into());
     }
     retune_core::playlist::retain_playable(tracks, start_index, |index, _| enabled[index])
-        .map_err(str::to_owned)
+        .map_err(not_playable)
+}
+
+fn not_playable(reason: NotPlayable) -> UserMessage {
+    match reason {
+        NotPlayable::StartOutOfRange => "Playback start index is out of range.".into(),
+        NotPlayable::NothingEnabled => MessageCode::NoEnabledTrack.into(),
+    }
 }
 
 pub fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) -> SnapshotTrack {
@@ -426,7 +436,7 @@ pub fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) -> Snapsh
 pub(crate) fn validate_request(
     resources: &[PlaybackResource],
     start_index: usize,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     validate_size(resources.len(), start_index)?;
     for resource in resources {
         validate_uri(&resource.uri)?;
@@ -434,9 +444,9 @@ pub(crate) fn validate_request(
     Ok(())
 }
 
-pub(crate) fn validate_size(len: usize, start_index: usize) -> Result<(), String> {
+pub(crate) fn validate_size(len: usize, start_index: usize) -> Result<(), UserMessage> {
     if len == 0 {
-        return Err("Playback queue is empty.".into());
+        return Err(MessageCode::NothingToPlay.into());
     }
     if start_index >= len {
         return Err("Playback start index is out of range.".into());
@@ -444,7 +454,7 @@ pub(crate) fn validate_size(len: usize, start_index: usize) -> Result<(), String
     Ok(())
 }
 
-fn validate_uri(uri: &str) -> Result<(), String> {
+fn validate_uri(uri: &str) -> Result<(), UserMessage> {
     if uri.len() > MAX_RESOURCE_URI_BYTES {
         return Err("Playback resource URI is too long.".into());
     }
@@ -462,7 +472,7 @@ fn validate_uri(uri: &str) -> Result<(), String> {
         return Ok(());
     }
     if uri.strip_prefix("spotify:chapter:").is_some_and(valid_id) {
-        return Err("Audiobook playback isn't supported yet.".into());
+        return Err(MessageCode::AudiobooksUnsupported.into());
     }
     Err("Playback resource URI is invalid or unsupported.".into())
 }
@@ -659,7 +669,7 @@ mod tests {
             "spotify:chapter:a:",
         ] {
             assert_eq!(
-                validate_uri(uri).unwrap_err(),
+                validate_uri(uri).unwrap_err().message,
                 "Playback resource URI is invalid or unsupported."
             );
         }
@@ -687,15 +697,18 @@ mod tests {
             .len(),
             2
         );
-        assert!(resolve_cached(
-            &[resource(1, "spotify:chapter:abc")],
-            0,
-            &library,
-            &PlaylistCache::default(),
-            &Mutex::default(),
-        )
-        .unwrap_err()
-        .contains("Audiobook"));
+        assert_eq!(
+            resolve_cached(
+                &[resource(1, "spotify:chapter:abc")],
+                0,
+                &library,
+                &PlaylistCache::default(),
+                &Mutex::default(),
+            )
+            .unwrap_err()
+            .reason,
+            MessageCode::AudiobooksUnsupported
+        );
         assert!(resolve_cached(
             &[resource(1, "spotify:album:abc")],
             0,
