@@ -1,0 +1,70 @@
+import { plural, t } from '@lingui/core/macro'
+import { perLanguage } from './formats.ts'
+import type { ColumnKey, Selection, Source } from './types.ts'
+
+/** What the library stores as the genre of tracks without one. Only ever shown through `facetLabel`. */
+export const UNCATEGORIZED = 'Uncategorized'
+
+/** Looks up a text with names in it once, so that rows only have to put the names in. */
+function filledIn(make: (first: string, second: string) => string) {
+  const parts = make('\uE000', '\uE001').split(/([\uE000\uE001])/)
+  return (first: string, second = '') => parts.map((part) => part === '\uE000' ? first : part === '\uE001' ? second : part).join('')
+}
+
+/** What every row of the track list says, besides its data. */
+const row = perLanguage(() => ({
+  localFile: t`Local file`,
+  bitrate: filledIn((bitrate) => t`${bitrate} kbps`),
+  track: filledIn((name, artist) => t`${name} by ${artist}`),
+  include: filledIn((name) => t`Include ${name} in sequential playback`),
+  exclude: filledIn((name) => t`Exclude ${name} from sequential playback`),
+  includeHint: t`Check to include in sequential playback`,
+  excludeHint: t`Uncheck to skip during sequential playback`,
+}))
+
+/** The words for each kind of music. */
+export const labels = perLanguage(() => ({
+  music: {
+    row: row(),
+    name: t`Music`, icons: '♪', item: 'song' as const, itemName: t`Song`,
+    uncategorized: t`No Genre`, uncategorizedHint: t`Tracks without genre metadata`,
+    facets: [t`Genre`, t`Artist`, t`Album`],
+    all: [
+      (count: number) => t`All (${plural(count, { one: '# Genre', other: '# Genres' })})`,
+      (count: number) => t`All (${plural(count, { one: '# Artist', other: '# Artists' })})`,
+      (count: number) => t`All (${plural(count, { one: '# Album', other: '# Albums' })})`,
+    ],
+  },
+  podcasts: {
+    row: row(),
+    name: t`Podcasts`, icons: '🎙', item: 'episode' as const, itemName: t`Episode`,
+    uncategorized: t`Uncategorized`, uncategorizedHint: t`Tracks without genre metadata`,
+    facets: [t`Category`, t`Podcaster`, t`Show`],
+    all: [
+      (count: number) => t`All (${plural(count, { one: '# Category', other: '# Categories' })})`,
+      (count: number) => t`All (${plural(count, { one: '# Podcaster', other: '# Podcasters' })})`,
+      (count: number) => t`All (${plural(count, { one: '# Show', other: '# Shows' })})`,
+    ],
+  },
+  audiobooks: {
+    row: row(),
+    name: t`Audiobooks`, icons: '📖', item: 'chapter' as const, itemName: t`Chapter`,
+    uncategorized: t`Uncategorized`, uncategorizedHint: t`Tracks without genre metadata`,
+    facets: [t`Category`, t`Author`, t`Book`],
+    all: [
+      (count: number) => t`All (${plural(count, { one: '# Category', other: '# Categories' })})`,
+      (count: number) => t`All (${plural(count, { one: '# Author', other: '# Authors' })})`,
+      (count: number) => t`All (${plural(count, { one: '# Book', other: '# Books' })})`,
+    ],
+  },
+} satisfies Record<Source, unknown>))
+
+export type SourceLabels = ReturnType<typeof labels>[Source]
+
+export const facetLabel = (label: Pick<SourceLabels, 'uncategorized'>, facet: keyof Selection, value: string) =>
+  facet === 'cat' && value === UNCATEGORIZED ? label.uncategorized : value
+
+/** Once for a list, not in each of its cells. */
+export const trackColumnHeadings = (label: SourceLabels): Record<ColumnKey, string> => ({
+  disc: t`Disc`, track: '#', name: label.itemName, time: t`Time`, artist: label.facets[1], album: label.facets[2], genre: label.facets[0], rating: t`Rating`, plays: t`Plays`, kind: t`Kind`, bitrate: t`Bit Rate`, lastPlayed: t`Last Played`, added: t`Date Added`, releaseDate: t`Release Date`,
+})

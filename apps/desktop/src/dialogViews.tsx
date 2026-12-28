@@ -1,10 +1,13 @@
-import { useLingui } from '@lingui/react/macro'
+import { plural, t } from '@lingui/core/macro'
+import { Trans, useLingui } from '@lingui/react/macro'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
 import { diagnosticLevels, formatDiagnosticReport, reportWindow, type DiagnosticLevel, type DiagnosticReport } from './diagnostics.ts'
 import type { AudioCacheUsage, LastFmImportState, LastFmState, MetadataValues, PlaybackAuthorizationPrompt, PlayThresholdPercent, PlaylistTrack, Settings, Theme, TrackInfo } from './types.ts'
-import { clearedTrackRating, completePrefix, overlayEditTargets, prepareCompletion, UNCATEGORIZED } from './ui.ts'
+import { clearedTrackRating, completePrefix, overlayEditTargets, prepareCompletion } from './ui.ts'
+import { formatDate, formatList, formatMoment, formatNumber, formatPercent, formatTenths, perLanguage } from './formats.ts'
+import { UNCATEGORIZED } from './labels.ts'
 import { ModalDialog, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -13,11 +16,11 @@ import { openExternalDestination } from './ipc.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
 import { RemovedTracksManager, SourcesList } from './trackDecisionDialogs.tsx'
 
-const streamingQualities = [
-  ['Normal', 96],
-  ['High', 160],
-  ['Very High', 320],
-] as const
+const streamingQualities = perLanguage(() => [
+  [t({ message: 'Normal', comment: 'Streaming quality' }), 96],
+  [t({ message: 'High', comment: 'Streaming quality' }), 160],
+  [t({ message: 'Very High', comment: 'Streaming quality' }), 320],
+] as const)
 const audioCacheSizes = [1, 2, 5, 10, 25]
 const maxAudioCacheGb = 500
 const bytesPerGb = 1024 ** 3
@@ -48,15 +51,16 @@ export function AutocompleteInput({ suggestions, value, onValue, placeholder, di
 }
 
 export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInfo; onCancel: () => void; onSaved: () => void; onError: (error: string) => void }) {
+  const { t } = useLingui()
   const [draft, setDraft] = useState({ name: track.name, artist: track.artist, album: track.album, genre: track.genre === UNCATEGORIZED ? '' : track.genre })
   const [suggestions, setSuggestions] = useState<MetadataValues>({ artists: [], albums: [], genres: [] })
   const [rating, setRating] = useState(track.rating)
   const [enabled, setEnabled] = useState(track.enabled)
   const [busy, setBusy] = useState(false)
   const [decisionError, setDecisionError] = useState('')
-  const reportError = useEffectEvent(onError)
+  const reportSuggestionsError = useEffectEvent(() => onError(t`Couldn’t load metadata suggestions. Existing values are unchanged. Try again.`))
   useEffect(() => {
-    libraryGateway.metadataValues().then(setSuggestions).catch(() => reportError('Couldn’t load metadata suggestions. Existing values are unchanged. Try again.'))
+    libraryGateway.metadataValues().then(setSuggestions).catch(() => reportSuggestionsError())
   }, [])
   const genres = useMemo(() => [...new Map([...suggestions.genres, ...(suggestions.sourceGenres?.[track.source] ?? [])].filter((genre) => genre && genre !== UNCATEGORIZED).map((genre) => [genre.toLowerCase(), genre] as const)).values()]
     .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase())), [suggestions, track.source])
@@ -72,7 +76,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
       await libraryGateway.editTrack(track.id, { ...edit, ratingChange })
       onSaved()
     } catch {
-      onError('Couldn’t confirm this save. Check the track before trying again.')
+      onError(t`Couldn’t confirm this save. Check the track before trying again.`)
     } finally {
       setBusy(false)
     }
@@ -80,13 +84,13 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
   const toggleEnabled = async (next: boolean) => {
     setBusy(true); setDecisionError('')
     try { await libraryGateway.setTrackEnabled(track.id, next); setEnabled(next) }
-    catch { setDecisionError('Couldn’t update playback inclusion. Your library is unchanged. Try again.') }
+    catch { setDecisionError(t`Couldn’t update playback inclusion. Your library is unchanged. Try again.`) }
     finally { setBusy(false) }
   }
   const undoMerge = async () => {
     setBusy(true); setDecisionError('')
     try { await libraryGateway.undoMerge(track.id); onSaved() }
-    catch { setDecisionError('Couldn’t undo this merge. Your library is unchanged. Try again.'); setBusy(false) }
+    catch { setDecisionError(t`Couldn’t undo this merge. Your library is unchanged. Try again.`); setBusy(false) }
   }
   const dirty = draft.name !== track.name || draft.artist !== track.artist || draft.album !== track.album || draft.genre !== (track.genre === UNCATEGORIZED ? '' : track.genre) || rating?.stars !== track.rating?.stars || rating?.explicit !== track.rating?.explicit
   const field = (key: keyof typeof draft) => ({
@@ -94,39 +98,46 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
     disabled: busy,
     onChange: (event: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, [key]: event.target.value }),
   })
+  const { originalGenre } = track
+  const unknown = t({ message: 'Unknown', comment: 'In place of a date' })
+  const added = track.addedAt === null ? unknown : formatDate(track.addedAt)
+  const lastPlayed = track.lastPlayedAt === null ? unknown : formatMoment(track.lastPlayedAt)
+  const mergedCount = formatNumber(track.mergedSources.length)
+  const lastMerged = track.latestMergeAt !== null && formatDate(track.latestMergeAt)
   return <ModalDialog className="get-info track-info-details" labelledBy="get-info-title" onCancel={busy ? undefined : onCancel} onSubmit={save}>
-      <h2 id="get-info-title">Get Info</h2>
-      {track.localPath ? <label>File<input className="file-path" value={track.localPath} title={track.localPath} readOnly /></label> : <label>Spotify ID<input value={track.uri} readOnly /></label>}
-      <label>Name<input {...field('name')} /></label>
-      <label>Artist<AutocompleteInput disabled={busy} suggestions={suggestions.artists} value={draft.artist} onValue={(artist) => setDraft({ ...draft, artist })} /></label>
-      <label>Album<AutocompleteInput disabled={busy} suggestions={suggestions.albums} value={draft.album} onValue={(album) => setDraft({ ...draft, album })} /></label>
-      <label>Genre<AutocompleteInput disabled={busy} suggestions={genres} value={draft.genre} onValue={(genre) => setDraft({ ...draft, genre })} placeholder={track.genre === UNCATEGORIZED ? 'Uncategorized' : undefined} /></label>
-      <div className="genre-hint">normalize freely, e.g. “Operatic Rock” → “Rock”</div>
-      <div className="info-rating"><span>Track Rating</span><RatingStars rating={rating?.stars ?? null} explicit={rating?.explicit} onRate={busy ? undefined : rate} /><button type="button" disabled={busy || !rating?.explicit} onClick={() => setRating(clearedTrackRating(track.inheritedRating))}>Clear rating</button></div>
-      {track.originalGenre && draft.genre !== track.originalGenre && <div className="override-banner">Spotify reports this as “{track.originalGenre}”. Your overlay wins in Retune.</div>}
-      <section className="info-lineage"><h3>Library sources</h3><SourcesList sources={track.sources} />
-        <div className="info-history">Play history · {track.playCount.toLocaleString()} plays (including imported history)<br />First added: {track.addedAt === null ? 'Unknown' : new Date(track.addedAt * 1000).toLocaleDateString()}<br />Last played: {track.lastPlayedAt === null ? 'Unknown' : new Date(track.lastPlayedAt * 1000).toLocaleString()}</div>
-        <label className="info-enabled"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => void toggleEnabled(event.target.checked)} />Include in sequential playback</label>
-        {track.mergedSources.length > 0 && <details><summary>Merged recordings ({track.mergedSources.length})</summary>{track.mergedSources.map((original) => <div className="decision-track" key={original.uri}><strong>{original.name}</strong><span>{original.artist} · {original.album} · {original.playCount.toLocaleString()} plays before merge</span><small>{original.uri}</small><SourcesList sources={original.sources} /></div>)}</details>}
-        {track.latestMergeAt !== null && <><p className="info-history">Last merged {new Date(track.latestMergeAt * 1000).toLocaleDateString()}. Undo restores originals and keeps later saved edits and plays.</p><button type="button" disabled={busy || dirty} onClick={() => void undoMerge()}>Undo last merge</button>{dirty && <p className="info-history">Save or revert your field edits before undoing the merge.</p>}</>}
+      <h2 id="get-info-title"><Trans>Get Info</Trans></h2>
+      {track.localPath ? <label><Trans comment="Label of a path">File</Trans><input className="file-path" value={track.localPath} title={track.localPath} readOnly /></label> : <label><Trans>Spotify ID</Trans><input value={track.uri} readOnly /></label>}
+      <label><Trans comment="The title of a track">Name</Trans><input {...field('name')} /></label>
+      <label><Trans>Artist</Trans><AutocompleteInput disabled={busy} suggestions={suggestions.artists} value={draft.artist} onValue={(artist) => setDraft({ ...draft, artist })} /></label>
+      <label><Trans>Album</Trans><AutocompleteInput disabled={busy} suggestions={suggestions.albums} value={draft.album} onValue={(album) => setDraft({ ...draft, album })} /></label>
+      <label><Trans>Genre</Trans><AutocompleteInput disabled={busy} suggestions={genres} value={draft.genre} onValue={(genre) => setDraft({ ...draft, genre })} placeholder={track.genre === UNCATEGORIZED ? t`Uncategorized` : undefined} /></label>
+      <div className="genre-hint"><Trans>normalize freely, e.g. “Operatic Rock” → “Rock”</Trans></div>
+      <div className="info-rating"><span><Trans>Track Rating</Trans></span><RatingStars rating={rating?.stars ?? null} explicit={rating?.explicit} onRate={busy ? undefined : rate} /><button type="button" disabled={busy || !rating?.explicit} onClick={() => setRating(clearedTrackRating(track.inheritedRating))}><Trans>Clear rating</Trans></button></div>
+      {track.originalGenre && draft.genre !== track.originalGenre && <div className="override-banner"><Trans>Spotify reports this as “{originalGenre}”. Your overlay wins in Retune.</Trans></div>}
+      <section className="info-lineage"><h3><Trans>Library sources</Trans></h3><SourcesList sources={track.sources} />
+        <div className="info-history"><Trans>Play history</Trans> · {plural(track.playCount, { one: '# play (including imported history)', other: '# plays (including imported history)' })}<br /><Trans>First added: {added}</Trans><br /><Trans>Last played: {lastPlayed}</Trans></div>
+        <label className="info-enabled"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => void toggleEnabled(event.target.checked)} /><Trans>Include in sequential playback</Trans></label>
+        {track.mergedSources.length > 0 && <details><summary><Trans>Merged recordings ({mergedCount})</Trans></summary>{track.mergedSources.map((original) => <div className="decision-track" key={original.uri}><strong>{original.name}</strong><span>{original.artist} · {original.album} · {plural(original.playCount, { one: '# play before merge', other: '# plays before merge' })}</span><small>{original.uri}</small><SourcesList sources={original.sources} /></div>)}</details>}
+        {lastMerged && <><p className="info-history"><Trans>Last merged {lastMerged}. Undo restores originals and keeps later saved edits and plays.</Trans></p><button type="button" disabled={busy || dirty} onClick={() => void undoMerge()}><Trans>Undo last merge</Trans></button>{dirty && <p className="info-history"><Trans>Save or revert your field edits before undoing the merge.</Trans></p>}</>}
         {decisionError && <p className="decision-error" role="alert">{decisionError}</p>}
       </section>
-      <div className="modal-actions"><button type="button" disabled={busy} onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save Overlay'}</button></div>
+      <div className="modal-actions"><button type="button" disabled={busy} onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" className="primary" disabled={busy}>{busy ? t`Saving…` : t`Save Overlay`}</button></div>
   </ModalDialog>
 }
 
 export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: { tracks: PlaylistTrack[]; onCancel: () => void; onSaved: () => void; onError: (error: string) => void }) {
+  const { t } = useLingui()
   type Field = 'artist' | 'album' | 'genre'
   const [draft, setDraft] = useState<Partial<Record<Field, string>>>({})
   const [suggestions, setSuggestions] = useState<MetadataValues>({ artists: [], albums: [], genres: [] })
   const [rating, setRating] = useState<number | null | undefined>(undefined)
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
-  const reportError = useEffectEvent(onError)
+  const reportSuggestionsError = useEffectEvent(() => onError(t`Couldn’t load metadata suggestions. Existing values are unchanged. Try again.`))
   useEffect(() => {
-    libraryGateway.metadataValues().then(setSuggestions).catch(() => reportError('Couldn’t load metadata suggestions. Existing values are unchanged. Try again.'))
+    libraryGateway.metadataValues().then(setSuggestions).catch(() => reportSuggestionsError())
   }, [])
-  const placeholder = (key: Field) => tracks.every((track) => track[key] === tracks[0][key]) ? tracks[0][key] : 'Mixed'
+  const placeholder = (key: Field) => tracks.every((track) => track[key] === tracks[0][key]) ? tracks[0][key] : t`Mixed`
   const { ids, missingUris } = overlayEditTargets(tracks)
   const save = async (addMissing: boolean) => {
     setSaving(true)
@@ -139,8 +150,8 @@ export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: 
       onSaved()
     } catch {
       onError(adding
-        ? 'Couldn’t finish adding the selected tracks to Retune. Refresh your library and try again.'
-        : 'Couldn’t confirm this save. Check the selected tracks before trying again.')
+        ? t`Couldn’t finish adding the selected tracks to Retune. Refresh your library and try again.`
+        : t`Couldn’t confirm this save. Check the selected tracks before trying again.`)
     } finally {
       setSaving(false)
     }
@@ -157,17 +168,20 @@ export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: 
     }),
   })
   if (confirming) return <ModalDialog key="confirm" className="get-info playlist-confirm" labelledBy="add-missing-tracks-title" onCancel={saving ? undefined : () => setConfirming(false)} onSubmit={saving ? undefined : () => save(true)}>
-      <h2 id="add-missing-tracks-title">Add missing tracks?</h2>
-      <p>{missingUris.length} of the {tracks.length} selected {tracks.length === 1 ? 'track is' : 'tracks are'} not in your Library. Add {missingUris.length === 1 ? 'it' : 'them'} before applying this overlay?</p>
-      <div className="modal-actions"><button type="button" disabled={saving} onClick={() => setConfirming(false)}>Cancel</button><button type="button" disabled={saving} onClick={() => void save(false)}>No</button><button type="submit" className="primary" autoFocus disabled={saving}>{saving ? 'Working…' : 'Yes'}</button></div>
+      <h2 id="add-missing-tracks-title"><Trans>Add missing tracks?</Trans></h2>
+      <p>{plural(missingUris.length, {
+        one: `# of the ${plural(tracks.length, { one: '# selected track is', other: '# selected tracks are' })} not in your Library. Add it before applying this overlay?`,
+        other: `# of the ${plural(tracks.length, { one: '# selected track is', other: '# selected tracks are' })} not in your Library. Add them before applying this overlay?`,
+      })}</p>
+      <div className="modal-actions"><button type="button" disabled={saving} onClick={() => setConfirming(false)}><Trans>Cancel</Trans></button><button type="button" disabled={saving} onClick={() => void save(false)}><Trans>No</Trans></button><button type="submit" className="primary" autoFocus disabled={saving}>{saving ? t`Working…` : t`Yes`}</button></div>
   </ModalDialog>
   return <ModalDialog key="edit" className="get-info" labelledBy="multiple-item-information-title" onCancel={onCancel} onSubmit={() => missingUris.length ? setConfirming(true) : save(false)}>
-      <h2 id="multiple-item-information-title">Editing {tracks.length} items</h2>
-      <label>Artist<AutocompleteInput {...field('artist', suggestions.artists)} /></label>
-      <label>Album<AutocompleteInput {...field('album', suggestions.albums)} /></label>
-      <label>Genre<AutocompleteInput {...field('genre', suggestions.genres)} /></label>
-      <div className="info-rating bulk-rating"><span>Rating</span><RatingStars rating={rating ?? null} explicit={rating !== undefined && rating !== null} onRate={setRating} /><button type="button" className={rating === undefined ? 'active' : ''} onClick={() => setRating(undefined)}>No Change</button><button type="button" className={rating === null ? 'active' : ''} onClick={() => setRating(null)}>Clear</button></div>
-      <div className="modal-actions"><button type="button" onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={saving}>Save Overlay</button></div>
+      <h2 id="multiple-item-information-title">{plural(tracks.length, { one: 'Editing # item', other: 'Editing # items' })}</h2>
+      <label><Trans>Artist</Trans><AutocompleteInput {...field('artist', suggestions.artists)} /></label>
+      <label><Trans>Album</Trans><AutocompleteInput {...field('album', suggestions.albums)} /></label>
+      <label><Trans>Genre</Trans><AutocompleteInput {...field('genre', suggestions.genres)} /></label>
+      <div className="info-rating bulk-rating"><span><Trans>Rating</Trans></span><RatingStars rating={rating ?? null} explicit={rating !== undefined && rating !== null} onRate={setRating} /><button type="button" className={rating === undefined ? 'active' : ''} onClick={() => setRating(undefined)}><Trans>No Change</Trans></button><button type="button" className={rating === null ? 'active' : ''} onClick={() => setRating(null)}><Trans comment="Button: remove the rating">Clear</Trans></button></div>
+      <div className="modal-actions"><button type="button" onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" className="primary" disabled={saving}><Trans>Save Overlay</Trans></button></div>
   </ModalDialog>
 }
 
@@ -180,19 +194,20 @@ export function SetupLibrary({ settings, saving, connected, connectionHydrated, 
   onConnect: (clientId: string) => void
   onSync: (clientId: string) => void
 }) {
+  const { t } = useLingui()
   const [clientId, setClientId] = useState(settings.spotifyClientId)
   const [webApi, setWebApi] = useState(true)
   const trimmedClientId = clientId.trim()
   const canSync = Boolean(trimmedClientId && webApi && connected && !saving)
   return <ModalDialog className="get-info preferences setup-library" labelledBy="setup-library-title" onCancel={saving ? undefined : onCancel} onSubmit={canSync ? () => onSync(trimmedClientId) : undefined}>
-      <h2 id="setup-library-title">Set Up Your Library</h2>
+      <h2 id="setup-library-title"><Trans>Set Up Your Library</Trans></h2>
       <div className="setup-content">
-        <p>Retune reads your Spotify library through the Web API and builds a local overlay. Confirm three things, then sync.</p>
-        <div className="setup-step"><span className="step-number">1</span><label><strong>Spotify app Client ID</strong><input value={clientId} disabled={saving} onChange={(event) => setClientId(event.target.value)} /><small>Create one at developer.spotify.com → Dashboard → your app.</small></label></div>
-        <div className="setup-step"><span className="step-number">2</span><div><label className="setup-check"><input type="checkbox" checked={webApi} disabled={saving} onChange={(event) => setWebApi(event.target.checked)} /><strong>Web API enabled</strong></label><small>The app must have the Web API scope turned on in its dashboard settings.</small></div></div>
-        <div className="setup-step"><span className="step-number">3</span><div><strong>Spotify connection</strong><div className={`setup-status ${connected ? 'connected' : ''}`}><span className="connection-dot" /><span>{!connectionHydrated ? 'Checking connection…' : connected ? 'Connected' : 'Not connected'}</span>{connected ? <span className="detected">✓ auto-detected</span> : connectionHydrated ? <button type="button" disabled={saving} onClick={() => onConnect(trimmedClientId)}>Connect…</button> : null}</div></div></div>
+        <p><Trans>Retune reads your Spotify library through the Web API and builds a local overlay. Confirm three things, then sync.</Trans></p>
+        <div className="setup-step"><span className="step-number">1</span><label><strong><Trans>Spotify app Client ID</Trans></strong><input value={clientId} disabled={saving} onChange={(event) => setClientId(event.target.value)} /><small><Trans>Create one at developer.spotify.com → Dashboard → your app.</Trans></small></label></div>
+        <div className="setup-step"><span className="step-number">2</span><div><label className="setup-check"><input type="checkbox" checked={webApi} disabled={saving} onChange={(event) => setWebApi(event.target.checked)} /><strong><Trans>Web API enabled</Trans></strong></label><small><Trans>The app must have the Web API scope turned on in its dashboard settings.</Trans></small></div></div>
+        <div className="setup-step"><span className="step-number">3</span><div><strong><Trans>Spotify connection</Trans></strong><div className={`setup-status ${connected ? 'connected' : ''}`}><span className="connection-dot" /><span>{!connectionHydrated ? t`Checking connection…` : connected ? t`Connected` : t`Not connected`}</span>{connected ? <span className="detected"><Trans>✓ auto-detected</Trans></span> : connectionHydrated ? <button type="button" disabled={saving} onClick={() => onConnect(trimmedClientId)}><Trans>Connect…</Trans></button> : null}</div></div></div>
       </div>
-      <div className="modal-actions"><button type="button" disabled={saving} onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={!canSync}>Sync</button></div>
+      <div className="modal-actions"><button type="button" disabled={saving} onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" className="primary" disabled={!canSync}><Trans comment="Button: start syncing">Sync</Trans></button></div>
   </ModalDialog>
 }
 
@@ -201,6 +216,7 @@ export function PlaybackAuthorization({ prompt, onCancel, onAuthorize }: {
   onCancel: () => void
   onAuthorize: () => void | Promise<void>
 }) {
+  const { t } = useLingui()
   const [authorizing, setAuthorizing] = useState(false)
   const [error, setError] = useState<string>()
   const authorize = async () => {
@@ -209,33 +225,32 @@ export function PlaybackAuthorization({ prompt, onCancel, onAuthorize }: {
     try {
       await onAuthorize()
     } catch {
-      setError('Couldn’t authorize Spotify playback. Your library connection is unchanged. Try again.')
+      setError(t`Couldn’t authorize Spotify playback. Your library connection is unchanged. Try again.`)
     } finally {
       setAuthorizing(false)
     }
   }
   return <ModalDialog className="get-info playback-authorization" labelledBy="playback-authorization-title" onCancel={authorizing ? undefined : onCancel} onSubmit={authorizing ? undefined : authorize}>
-    <h2 id="playback-authorization-title">Authorize Spotify playback</h2>
+    <h2 id="playback-authorization-title"><Trans>Authorize Spotify playback</Trans></h2>
     <p>{prompt.message}</p>
-    <p>Your Spotify library access remains connected.</p>
+    <p><Trans>Your Spotify library access remains connected.</Trans></p>
     {error && <p className="dialog-error" role="alert">{error}</p>}
-    <div className="modal-actions"><button type="button" disabled={authorizing} onClick={onCancel}>Cancel</button><button type="submit" className="primary" autoFocus disabled={authorizing}>{authorizing ? 'Opening Spotify…' : 'Open Spotify'}</button></div>
+    <div className="modal-actions"><button type="button" disabled={authorizing} onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" className="primary" autoFocus disabled={authorizing}>{authorizing ? t`Opening Spotify…` : t`Open Spotify`}</button></div>
   </ModalDialog>
 }
 
-const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
-
 function BugPreferences() {
+  const { t } = useLingui()
   const [report, setReport] = useState<DiagnosticReport>({ entries: [], emailAvailable: false })
   const [levels, setLevels] = useState<Set<DiagnosticLevel>>(() => new Set(diagnosticLevels))
   const [error, setError] = useState<string>()
-  const [loadError, setLoadError] = useState<string>()
+  const [loadFailed, setLoadFailed] = useState(false)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     let active = true
     const refresh = () => appGateway.diagnostics()
-      .then((next) => { if (active) { setReport(next); setLoadError(undefined) } })
-      .catch(() => { if (active) setLoadError('Couldn’t load diagnostics. Try again.') })
+      .then((next) => { if (active) { setReport(next); setLoadFailed(false) } })
+      .catch(() => { if (active) setLoadFailed(true) })
     void refresh()
     const timer = window.setInterval(() => void refresh(), 3000)
     return () => { active = false; window.clearInterval(timer) }
@@ -250,14 +265,14 @@ function BugPreferences() {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      setError('Couldn’t copy diagnostics. Try again.')
+      setError(t`Couldn’t copy diagnostics. Try again.`)
     }
   }
   const email = async () => {
     try {
       await appGateway.emailDiagnostics(body)
     } catch {
-      setError('Couldn’t email diagnostics. Copy Logs and share the report instead.')
+      setError(t`Couldn’t email diagnostics. Copy Logs and share the report instead.`)
     }
   }
   const toggleLevel = (level: DiagnosticLevel) => setLevels((current) => {
@@ -269,23 +284,23 @@ function BugPreferences() {
   const problemCount = counts.WARN + counts.ERROR
   return <>
     <section className="preference-group diagnostic-group">
-      <h3>Log <small>{counted(report.entries.length, 'entry', 'entries')} this session · {counted(counts.WARN, 'warning', 'warnings')} · {counted(counts.ERROR, 'error', 'errors')}</small></h3>
+      <h3><Trans comment="Heading: the diagnostic log">Log</Trans> <small>{plural(report.entries.length, { one: '# entry this session', other: '# entries this session' })} · {plural(counts.WARN, { one: '# warning', other: '# warnings' })} · {plural(counts.ERROR, { one: '# error', other: '# errors' })}</small></h3>
       <div className="preference-inset diagnostic-card">
         <div className="diagnostic-filters">
-          {diagnosticLevels.map((level) => <label className="preference-choice" key={level}><input type="checkbox" checked={levels.has(level)} onChange={() => toggleLevel(level)} /><span>{level} <small>{counts[level]}</small></span></label>)}
-          <button type="button" onClick={() => setLevels(new Set(['WARN', 'ERROR']))}>Problems only</button>
+          {diagnosticLevels.map((level) => <label className="preference-choice" key={level}><input type="checkbox" checked={levels.has(level)} onChange={() => toggleLevel(level)} /><span>{level} <small>{formatNumber(counts[level])}</small></span></label>)}
+          <button type="button" onClick={() => setLevels(new Set(['WARN', 'ERROR']))}><Trans>Problems only</Trans></button>
         </div>
-        <div className="diagnostic-log" role="log" aria-label="Retune diagnostics">
-          {visible.length ? visible.map((entry, index) => <div className={`diagnostic-entry ${entry.level.toLowerCase()}`} key={`${entry.date}-${entry.time}-${index}`}><span>{entry.date} {entry.time}</span><strong>{entry.level}</strong><span>{entry.target}</span><span>{entry.message}</span></div>) : <div className="diagnostic-empty">No entries at these levels.</div>}
+        <div className="diagnostic-log" role="log" aria-label={t`Retune diagnostics`}>
+          {visible.length ? visible.map((entry, index) => <div className={`diagnostic-entry ${entry.level.toLowerCase()}`} key={`${entry.date}-${entry.time}-${index}`}><span>{entry.date} {entry.time}</span><strong>{entry.level}</strong><span>{entry.target}</span><span>{entry.message}</span></div>) : <div className="diagnostic-empty"><Trans>No entries at these levels.</Trans></div>}
         </div>
       </div>
     </section>
-    <section className="preference-group"><h3>Report a problem</h3><div className="preference-inset diagnostic-report">
-      <div><strong>{problemCount ? `Copies ${counted(reportEntries.length, 'entry', 'entries')} — the session run-up through the last problem.` : 'No warnings or errors this session.'}</strong><small>Filters change the view only. Reports always include the full diagnostic window.</small></div>
-      <div className="diagnostic-actions"><button type="button" disabled={!body} onClick={() => void copy()}>{copied ? '✓ Copied' : 'Copy Logs'}</button><button type="button" className="primary" disabled={!body || !report.emailAvailable} title={report.emailAvailable ? undefined : 'Email support is unavailable in this build.'} onClick={() => void email()}>Email…</button></div>
-      {loadError && <small className="error-text" role="alert">{loadError}</small>}
+    <section className="preference-group"><h3><Trans>Report a problem</Trans></h3><div className="preference-inset diagnostic-report">
+      <div><strong>{problemCount ? plural(reportEntries.length, { one: 'Copies # entry — the session run-up through the last problem.', other: 'Copies # entries — the session run-up through the last problem.' }) : t`No warnings or errors this session.`}</strong><small><Trans>Filters change the view only. Reports always include the full diagnostic window.</Trans></small></div>
+      <div className="diagnostic-actions"><button type="button" disabled={!body} onClick={() => void copy()}>{copied ? t`✓ Copied` : t`Copy Logs`}</button><button type="button" className="primary" disabled={!body || !report.emailAvailable} title={report.emailAvailable ? undefined : t`Email support is unavailable in this build.`} onClick={() => void email()}><Trans comment="Button: write an email">Email…</Trans></button></div>
+      {loadFailed && <small className="error-text" role="alert"><Trans>Couldn’t load diagnostics. Try again.</Trans></small>}
       {error && <small className="error-text" role="alert">{error}</small>}
-      {!report.emailAvailable && <small>Email support is unavailable in this build. Copy Logs and share the report instead.</small>}
+      {!report.emailAvailable && <small><Trans>Email support is unavailable in this build. Copy Logs and share the report instead.</Trans></small>}
     </div></section>
   </>
 }
@@ -329,7 +344,7 @@ function useAudioCacheUsage(bitrate: number) {
       if (request !== latest.current) return
       // An old value could wrongly say “Empty” and disable clearing.
       setUsage(undefined)
-      setMeasureError('Couldn’t measure the audio cache.')
+      setMeasureError(t`Couldn’t measure the audio cache.`)
     }
   }, [bitrate])
   const latestMeasure = useRef(measure)
@@ -344,7 +359,7 @@ function useAudioCacheUsage(bitrate: number) {
     try {
       setUsage({ ...await appGateway.clearAudioCache(bitrate, target === 'other'), bitrate })
     } catch {
-      setClearError('Couldn’t clear the audio cache. Try again.')
+      setClearError(t`Couldn’t clear the audio cache. Try again.`)
     } finally {
       isClearing.current = false
       setClearing(undefined)
@@ -353,10 +368,6 @@ function useAudioCacheUsage(bitrate: number) {
     }
   }
   return { usage, clearing, error: clearError ?? measureError, measure, clear }
-}
-
-function formatCacheGb(bytes: number) {
-  return bytes < bytesPerGb / 10 ? 'less than 0.1' : (bytes / bytesPerGb).toFixed(1)
 }
 
 function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate, savedBitrate, builtIn }: {
@@ -370,29 +381,43 @@ function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate,
   savedBitrate: number
   builtIn: boolean
 }) {
+  const { t } = useLingui()
   const { usage, clearing, error, measure, clear } = cache
   useEffect(() => { void measure() }, [measure])
   const size = audioCacheGb(draft)
   // Until OK, this would clear the files of the newly picked quality.
   const otherBytes = usage?.bitrate === savedBitrate && bitrate === savedBitrate ? usage.otherQualityBytes : 0
-  const hint = !builtIn ? 'Only used by built-in playback.'
-    : size !== undefined && usage !== undefined && usage.bytes > size * bytesPerGb ? 'Least recently played tracks are removed when you click OK.'
-      : size !== undefined && `About ${Math.round(size * bytesPerGb / (bitrate * 125 * 3600)).toLocaleString()} hours at this quality.`
-  return <PreferenceLine label="Audio cache">
+  const smallest = formatTenths(0.1)
+  const tiny = (bytes: number) => bytes < bytesPerGb / 10
+  const usageText = () => {
+    if (!usage?.bytes) return t({ message: 'Empty', comment: 'The audio cache has no files' })
+    const used = formatTenths(usage.bytes / bytesPerGb)
+    const maximum = formatNumber(limit)
+    return tiny(usage.bytes) ? t`less than ${smallest} of ${maximum} GB used` : t`${used} of ${maximum} GB used`
+  }
+  const otherText = () => {
+    const other = formatTenths(otherBytes / bytesPerGb)
+    return tiny(otherBytes) ? t`less than ${smallest} GB at other qualities` : t`${other} GB at other qualities`
+  }
+  const highest = formatNumber(maxAudioCacheGb)
+  const hint = !builtIn ? t`Only used by built-in playback.`
+    : size !== undefined && usage !== undefined && usage.bytes > size * bytesPerGb ? t`Least recently played tracks are removed when you click OK.`
+      : size !== undefined && plural(Math.round(size * bytesPerGb / (bitrate * 125 * 3600)), { one: 'About # hour at this quality.', other: 'About # hours at this quality.' })
+  return <PreferenceLine label={t`Audio cache`}>
     <div className={`preference-row audio-cache-sizes ${builtIn ? '' : 'dimmed'}`}>
-      {audioCacheSizes.map((gb) => <label className="preference-choice" key={gb}><input type="radio" name="audio-cache" checked={!draft.custom && draft.size === gb} onChange={() => onDraft({ ...draft, custom: false, size: gb })} /><span>{gb} GB</span></label>)}
+      {audioCacheSizes.map((gb) => <label className="preference-choice" key={gb}><input type="radio" name="audio-cache" checked={!draft.custom && draft.size === gb} onChange={() => onDraft({ ...draft, custom: false, size: gb })} /><span><Trans>{gb} GB</Trans></span></label>)}
       <span className="audio-cache-other">
-        <label className="preference-choice"><input type="radio" name="audio-cache" checked={draft.custom} onChange={() => onDraft({ ...draft, custom: true })} /><span>Other:</span></label>
-        <input ref={inputRef} className="preference-text" inputMode="numeric" aria-label="Other audio cache size in GB" aria-invalid={size === undefined} value={draft.text} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> GB
+        <label className="preference-choice"><input type="radio" name="audio-cache" checked={draft.custom} onChange={() => onDraft({ ...draft, custom: true })} /><span><Trans comment="Another size, typed into the field after it">Other:</Trans></span></label>
+        <input ref={inputRef} className="preference-text" inputMode="numeric" aria-label={t`Other audio cache size in GB`} aria-invalid={size === undefined} value={draft.text} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> <Trans comment="Gigabytes, after the field for the size">GB</Trans>
       </span>
     </div>
-    {size === undefined ? <small className="error-text" role="alert">Enter a whole number from 1 to {maxAudioCacheGb}.</small> : <small>{hint}</small>}
+    {size === undefined ? <small className="error-text" role="alert"><Trans>Enter a whole number from 1 to {highest}.</Trans></small> : <small>{hint}</small>}
     <div className="preference-row">
-      {usage !== undefined && <span className="audio-cache-usage">{usage.bytes === 0 ? 'Empty' : `${formatCacheGb(usage.bytes)} of ${limit} GB used`}{otherBytes > 0 && `, ${formatCacheGb(otherBytes)} GB at other qualities`}</span>}
+      {usage !== undefined && <span className="audio-cache-usage">{formatList([usageText(), ...(otherBytes > 0 ? [otherText()] : [])])}</span>}
     </div>
     <div className="preference-row">
-      <button type="button" className="preference-pill" disabled={clearing !== undefined || otherBytes === 0} onClick={() => void clear('other')}>{clearing === 'other' ? 'Clearing…' : 'Clear other qualities'}</button>
-      <button type="button" className="preference-pill" disabled={clearing !== undefined || usage?.bytes === 0} onClick={() => void clear('all')}>{clearing === 'all' ? 'Clearing…' : 'Clear all'}</button>
+      <button type="button" className="preference-pill" disabled={clearing !== undefined || otherBytes === 0} onClick={() => void clear('other')}>{clearing === 'other' ? t`Clearing…` : t`Clear other qualities`}</button>
+      <button type="button" className="preference-pill" disabled={clearing !== undefined || usage?.bytes === 0} onClick={() => void clear('all')}>{clearing === 'all' ? t`Clearing…` : t`Clear all`}</button>
     </div>
     {error && <small className="error-text" role="alert">{error}</small>}
   </PreferenceLine>
@@ -423,6 +448,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   onLibraryChanged?: () => void
   onSave: (settings: Pick<Settings, 'theme' | 'browserVisible' | 'browserPanes' | 'autoAddSpotifyLibrary' | 'autoConnect' | 'spotifyClientId' | 'playbackBackend' | 'streamingBitrate' | 'normalizeVolume' | 'gapless' | 'audioCacheGb' | 'playThresholdPercent' | 'lastfmScrobbling' | 'ignoreLeadingThe'>) => void
 }) {
+  const { t } = useLingui()
   type PreferenceTab = 'appearance' | 'library' | 'audio' | 'bug'
   const [tab, setTab] = useState<PreferenceTab>('appearance')
   const [theme, setTheme] = useState(settings.theme)
@@ -448,12 +474,12 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   const [lastfmError, setLastfmError] = useState<string>()
   const [removedTracksOpen, setRemovedTracksOpen] = useState(false)
   const tabs: [PreferenceTab, string, string][] = [
-    ['appearance', '◑', 'Appearance'],
-    ['library', '♫', 'Library'],
-    ['audio', '◉', 'Audio'],
-    ['bug', '⚠', 'Bug'],
+    ['appearance', '◑', t`Appearance`],
+    ['library', '♫', t`Library`],
+    ['audio', '◉', t`Audio`],
+    ['bug', '⚠', t({ message: 'Bug', comment: 'Tab with the log, to report a problem' })],
   ]
-  const themeOptions: [Theme, string][] = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]
+  const themeOptions: [Theme, string][] = [['system', t({ message: 'System', comment: 'Theme: the same as the system' })], ['light', t({ message: 'Light', comment: 'Theme' })], ['dark', t({ message: 'Dark', comment: 'Theme' })]]
   const save = () => {
     const cacheGb = audioCacheGb(audioCache)
     if (cacheGb === undefined) {
@@ -478,13 +504,17 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
         setLastfmScrobbling(true)
       }
     } catch {
-      setLastfmError(`Couldn’t ${action} Last.fm. Your account connection is unchanged. Try again.`)
+      setLastfmError(action === 'connect' ? t`Couldn’t connect Last.fm. Your account connection is unchanged. Try again.`
+        : action === 'finish' ? t`Couldn’t finish Last.fm. Your account connection is unchanged. Try again.`
+        : t`Couldn’t disconnect Last.fm. Your account connection is unchanged. Try again.`)
     } finally {
       setLastfmBusy(false)
     }
   }
+  const username = lastfm.username ?? 'Last.fm'
+  const lastSynced = lastfmImport.lastSyncedAt && formatMoment(lastfmImport.lastSyncedAt)
   return <ModalDialog className="get-info preferences" labelledBy="preferences-title" onCancel={onCancel} onSubmit={save}>
-      <h2 id="preferences-title">Preferences</h2>
+      <h2 id="preferences-title"><Trans>Preferences</Trans></h2>
       <div className="preference-toolbar" role="tablist">
         {tabs.map(([value, glyph, label]) => <button type="button" key={value} id={`preferences-${value}-tab`} className={tab === value ? 'active' : ''} role="tab" aria-selected={tab === value} aria-controls={`preferences-${value}`} onClick={() => setTab(value)}><span aria-hidden="true">{glyph}</span>{label}</button>)}
       </div>
@@ -494,86 +524,86 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
             <LanguagePreference language={settings.language} onChange={onLanguage} />
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Theme"><div className="preference-row">
+            <PreferenceLine label={t`Theme`}><div className="preference-row">
               {themeOptions.map(([value, label]) => <label className="preference-choice" key={value}><input type="radio" name="theme" value={value} checked={theme === value} onChange={() => setTheme(value)} /><span>{label}</span></label>)}
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Text size" labelled><div className="preference-row preference-size">
-              <input className="preference-range" type="range" aria-label="Text size" min="0.7" max="1.8" step="0.1" value={settings.zoom} onChange={(event) => onZoom(Number(event.target.value))} />
-              <output>{Math.round(settings.zoom * 100)}%</output><small>⌘+ · ⌘− · ⌘0</small>
+            <PreferenceLine label={t`Text size`} labelled><div className="preference-row preference-size">
+              <input className="preference-range" type="range" aria-label={t`Text size`} min="0.7" max="1.8" step="0.1" value={settings.zoom} onChange={(event) => onZoom(Number(event.target.value))} />
+              <output>{formatPercent(settings.zoom)}</output><small>⌘+ · ⌘− · ⌘0</small>
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Column browser">
-              <div className="preference-row">{([['Show', true], ['Hide', false]] as const).map(([label, visible]) => <label className="preference-choice" key={label}><input type="radio" name="browser-visible" checked={browserVisible === visible} onChange={() => setBrowserVisible(visible)} /><span>{label}</span></label>)}<small>⌘B</small></div>
-              <div className={`preference-row browser-checks ${browserVisible ? '' : 'dimmed'}`}>{([['cat', 'Genre'], ['art', 'Artist'], ['alb', 'Album']] as const).map(([pane, label]) => <label className="preference-choice" key={pane}><input type="checkbox" checked={browserPanes[pane]} onChange={() => setBrowserPanes({ ...browserPanes, [pane]: !browserPanes[pane] })} /><span>{label}</span></label>)}</div>
+            <PreferenceLine label={t`Column browser`}>
+              <div className="preference-row">{([[t`Show`, true], [t`Hide`, false]] as const).map(([label, visible]) => <label className="preference-choice" key={String(visible)}><input type="radio" name="browser-visible" checked={browserVisible === visible} onChange={() => setBrowserVisible(visible)} /><span>{label}</span></label>)}<small>⌘B</small></div>
+              <div className={`preference-row browser-checks ${browserVisible ? '' : 'dimmed'}`}>{([['cat', t`Genre`], ['art', t`Artist`], ['alb', t`Album`]] as const).map(([pane, label]) => <label className="preference-choice" key={pane}><input type="checkbox" checked={browserPanes[pane]} onChange={() => setBrowserPanes({ ...browserPanes, [pane]: !browserPanes[pane] })} /><span>{label}</span></label>)}</div>
             </PreferenceLine>
           </PreferenceSection>
         </>}
         {tab === 'library' && (removedTracksOpen ? <RemovedTracksManager onBack={() => { setRemovedTracksOpen(false); setTab('library') }} onChanged={onLibraryChanged} /> : <>
           <PreferenceSection>
-            <PreferenceLine label="Sorting">
-              <label className="preference-choice"><input type="checkbox" checked={ignoreLeadingThe} onChange={(event) => setIgnoreLeadingThe(event.target.checked)} /><span>Ignore leading “The”<small>Sort The Beatles under B. Names and playlist order stay unchanged.</small></span></label>
+            <PreferenceLine label={t`Sorting`}>
+              <label className="preference-choice"><input type="checkbox" checked={ignoreLeadingThe} onChange={(event) => setIgnoreLeadingThe(event.target.checked)} /><span><Trans>Ignore leading “The”</Trans><small><Trans>Sort The Beatles under B. Names and playlist order stay unchanged.</Trans></small></span></label>
             </PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Spotify client ID" labelled>
-              <input className="preference-text" aria-label="Spotify client ID" value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="From developer.spotify.com" />
-              <small>{clientId.trim() && clientId.trim() !== settings.spotifyClientId ? 'OK opens Spotify in your browser, so you can sign in.' : 'From your Spotify Developer dashboard. Stored on this Mac only.'}</small>
+            <PreferenceLine label={t`Spotify client ID`} labelled>
+              <input className="preference-text" aria-label={t`Spotify client ID`} value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder={t`From developer.spotify.com`} />
+              <small>{clientId.trim() && clientId.trim() !== settings.spotifyClientId ? t`OK opens Spotify in your browser, so you can sign in.` : t`From your Spotify Developer dashboard. Stored on this Mac only.`}</small>
             </PreferenceLine>
-            <PreferenceLine label="Syncing">
-              <label className="preference-choice"><input type="checkbox" checked={autoAdd} onChange={(event) => setAutoAdd(event.target.checked)} /><span>Automatically add my entire Spotify library</span></label>
-              <label className="preference-choice"><input type="checkbox" checked={autoConnect} onChange={(event) => setAutoConnect(event.target.checked)} /><span>Connect to Spotify automatically at launch</span></label>
+            <PreferenceLine label={t`Syncing`}>
+              <label className="preference-choice"><input type="checkbox" checked={autoAdd} onChange={(event) => setAutoAdd(event.target.checked)} /><span><Trans>Automatically add my entire Spotify library</Trans></span></label>
+              <label className="preference-choice"><input type="checkbox" checked={autoConnect} onChange={(event) => setAutoConnect(event.target.checked)} /><span><Trans>Connect to Spotify automatically at launch</Trans></span></label>
             </PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
             <PreferenceLine label="Last.fm">
-              {!lastfm.available ? <p className="lastfm-unavailable">{lastfm.problem ?? 'Last.fm scrobbling is unavailable in this build.'}</p> : lastfm.connected ? <>
+              {!lastfm.available ? <p className="lastfm-unavailable">{lastfm.problem ?? t`Last.fm scrobbling is unavailable in this build.`}</p> : lastfm.connected ? <>
                 <div className="preference-split">
-                  <span className="lastfm-status-label"><span className="lastfm-status-dot connected" aria-hidden="true" />Connected as <strong>{lastfm.username ?? 'Last.fm'}</strong></span>
-                  <button type="button" className="preference-pill" onClick={() => void lastfmAction('disconnect')} disabled={lastfmBusy}>Disconnect</button>
+                  <span className="lastfm-status-label"><span className="lastfm-status-dot connected" aria-hidden="true" /><Trans>Connected as <strong>{username}</strong></Trans></span>
+                  <button type="button" className="preference-pill" onClick={() => void lastfmAction('disconnect')} disabled={lastfmBusy}><Trans>Disconnect</Trans></button>
                 </div>
-                <label className="preference-choice"><input type="checkbox" checked={lastfmScrobbling} onChange={(event) => setLastfmScrobbling(event.target.checked)} /><span>Scrobble tracks to Last.fm<small>
-                  {lastfmImport.syncProblem ?? (lastfmImport.pendingReview ? `${lastfmImport.pendingReview.toLocaleString()} plays need review.` : lastfmImport.lastSyncedAt ? `Last synced ${new Date(lastfmImport.lastSyncedAt * 1000).toLocaleString()}.` : 'Exact play reconciliation starts with the next sync.')}
+                <label className="preference-choice"><input type="checkbox" checked={lastfmScrobbling} onChange={(event) => setLastfmScrobbling(event.target.checked)} /><span><Trans>Scrobble tracks to Last.fm</Trans><small>
+                  {lastfmImport.syncProblem ?? (lastfmImport.pendingReview ? plural(lastfmImport.pendingReview, { one: '# play needs review.', other: '# plays need review.' }) : lastSynced ? t`Last synced ${lastSynced}.` : t`Exact play reconciliation starts with the next sync.`)}
                 </small></span></label>
               </> : <div className="preference-split">
-                <span className="lastfm-status-label"><span className={`lastfm-status-dot${lastfm.pending ? ' pending' : ''}`} aria-hidden="true" />{lastfm.pending ? 'Authorization pending' : 'No Last.fm account'}</span>
-                {lastfm.pending ? <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('finish')} disabled={lastfmBusy}>{lastfmBusy ? 'Finishing…' : 'Finish…'}</button> : <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('connect')} disabled={lastfmBusy}>{lastfmBusy ? 'Opening…' : 'Connect…'}</button>}
+                <span className="lastfm-status-label"><span className={`lastfm-status-dot${lastfm.pending ? ' pending' : ''}`} aria-hidden="true" />{lastfm.pending ? t`Authorization pending` : t`No Last.fm account`}</span>
+                {lastfm.pending ? <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('finish')} disabled={lastfmBusy}>{lastfmBusy ? t`Finishing…` : t`Finish…`}</button> : <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('connect')} disabled={lastfmBusy}>{lastfmBusy ? t`Opening…` : t`Connect…`}</button>}
               </div>}
               {lastfm.problem && lastfm.available && <small className="error-text" role="alert">{lastfm.problem}</small>}
               {lastfmError && lastfmError !== lastfm.problem && <small className="error-text" role="alert">{lastfmError}</small>}
               <div className="preference-split">
-                <button type="button" className="preference-pill" onClick={onImport}>Open Last.fm importer</button>
-                <small className="lastfm-attribution">Powered by <a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(() => setLastfmError('Couldn’t open Last.fm. Try again.')) }}>Last.fm</a>.</small>
+                <button type="button" className="preference-pill" onClick={onImport}><Trans>Open Last.fm importer</Trans></button>
+                <small className="lastfm-attribution"><Trans>Powered by <a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(() => setLastfmError(t`Couldn’t open Last.fm. Try again.`)) }}>Last.fm</a>.</Trans></small>
               </div>
             </PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Removed tracks"><div className="preference-split"><small>Recover tracks removed from Retune</small><button type="button" className="preference-pill" onClick={() => setRemovedTracksOpen(true)}>Manage…</button></div></PreferenceLine>
+            <PreferenceLine label={t`Removed tracks`}><div className="preference-split"><small><Trans>Recover tracks removed from Retune</Trans></small><button type="button" className="preference-pill" onClick={() => setRemovedTracksOpen(true)}><Trans>Manage…</Trans></button></div></PreferenceLine>
           </PreferenceSection>
         </>)}
         {tab === 'audio' && <>
           <PreferenceSection>
-            <PreferenceLine label="Streaming quality"><div className="preference-row">
-              {streamingQualities.map(([label, bitrate]) => <label className="preference-choice" key={label}><input type="radio" name="streaming-quality" aria-label={`${label}, ${bitrate} kbps`} checked={streamingBitrate === bitrate} onChange={() => setStreamingBitrate(bitrate)} /><span>{label}</span></label>)}
-              <small>{streamingBitrate} kbps</small>
+            <PreferenceLine label={t`Streaming quality`}><div className="preference-row">
+              {streamingQualities().map(([label, bitrate]) => <label className="preference-choice" key={bitrate}><input type="radio" name="streaming-quality" aria-label={t`${label}, ${bitrate} kbps`} checked={streamingBitrate === bitrate} onChange={() => setStreamingBitrate(bitrate)} /><span>{label}</span></label>)}
+              <small><Trans>{streamingBitrate} kbps</Trans></small>
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Play through">
+            <PreferenceLine label={t({ message: 'Play through', comment: 'Which player Retune uses: “Play through: Built-in (librespot)”' })}>
               <div className="preference-row">
-                <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'local'} onChange={() => setPlaybackBackend('local')} /><span>Built-in (librespot)</span></label>
-                <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'connect'} onChange={() => setPlaybackBackend('connect')} /><span>Spotify app (Connect)</span></label>
+                <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'local'} onChange={() => setPlaybackBackend('local')} /><span><Trans>Built-in (librespot)</Trans></span></label>
+                <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'connect'} onChange={() => setPlaybackBackend('connect')} /><span><Trans>Spotify app (Connect)</Trans></span></label>
               </div>
-              <small>{playbackBackend === 'local' ? 'Plays inside Retune. No Spotify window needed.' : 'Uses the running Spotify desktop app.'}</small>
-              <label className="preference-choice"><input type="checkbox" checked={normalizeVolume} onChange={(event) => setNormalizeVolume(event.target.checked)} /><span>Normalize volume across tracks</span></label>
-              <label className="preference-choice"><input type="checkbox" checked={gapless} onChange={(event) => setGapless(event.target.checked)} /><span>Gapless album playback</span></label>
+              <small>{playbackBackend === 'local' ? t`Plays inside Retune. No Spotify window needed.` : t`Uses the running Spotify desktop app.`}</small>
+              <label className="preference-choice"><input type="checkbox" checked={normalizeVolume} onChange={(event) => setNormalizeVolume(event.target.checked)} /><span><Trans>Normalize volume across tracks</Trans></span></label>
+              <label className="preference-choice"><input type="checkbox" checked={gapless} onChange={(event) => setGapless(event.target.checked)} /><span><Trans>Gapless album playback</Trans></span></label>
             </PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <PreferenceLine label="Count as played"><div className="preference-row">
-              {playThresholds.map((percent) => <label className="preference-choice" key={percent}><input type="radio" name="play-threshold" checked={playThresholdPercent === percent} onChange={() => setPlayThresholdPercent(percent)} /><span>{percent === 100 ? 'When finished' : `${percent}%`}</span></label>)}
+            <PreferenceLine label={t`Count as played`}><div className="preference-row">
+              {playThresholds.map((percent) => <label className="preference-choice" key={percent}><input type="radio" name="play-threshold" checked={playThresholdPercent === percent} onChange={() => setPlayThresholdPercent(percent)} /><span>{percent === 100 ? t`When finished` : formatPercent(percent / 100)}</span></label>)}
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
@@ -582,6 +612,6 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
         </>}
         {tab === 'bug' && <BugPreferences />}
       </div>
-      <div className="modal-actions"><button type="button" disabled={saving} onClick={onCancel}>Cancel</button><button type="submit" disabled={saving} className="primary">{saving ? 'Saving…' : 'OK'}</button></div>
+      <div className="modal-actions"><button type="button" disabled={saving} onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" disabled={saving} className="primary">{saving ? t`Saving…` : t`OK`}</button></div>
   </ModalDialog>
 }

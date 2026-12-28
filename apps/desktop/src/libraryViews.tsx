@@ -1,8 +1,12 @@
+import { t as now } from '@lingui/core/macro'
+import { Trans, useLingui } from '@lingui/react/macro'
 import type { TrackProjection } from './libraryData.ts'
 import { positionOf, type TrackSelection } from './trackSelection.ts'
 import { memo, useCallback, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
-import { browseFacetValues, COLUMN_SPECS, facetLabel, formatTime, isCurrentTrack, labels, moveBefore, playlistSubjectOf, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder, type SourceLabels } from './ui.ts'
+import { browseFacetValues, COLUMN_SPECS, formatTime, isCurrentTrack, moveBefore, playlistSubjectOf, resizedColumnWidth, resizedPaneHeight, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { formatDate, formatShortTime } from './formats.ts'
+import { facetLabel, labels, trackColumnHeadings, type SourceLabels } from './labels.ts'
 import { beginPlaylistDrag } from './playlistDrag.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
 import { useTrackWindow } from './useTrackWindow.ts'
@@ -18,11 +22,12 @@ export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onTo
   onPlaylist: (albums: string[]) => void
   onPrefix: (event: React.KeyboardEvent, facet: keyof Selection) => boolean
 }) {
+  const { t } = useLingui()
   const [menu, setMenu] = useState<{ x: number; y: number; target?: { facet: 'art' | 'alb'; value: string } }>()
   const [height, setHeight] = useState(200)
   const pane = useRef<HTMLDivElement>(null)
   const resize = useRef<{ pointerId: number; startY: number; startHeight: number; maxHeight: number; zoom: number } | undefined>(undefined)
-  const sourceLabels = labels[state.source].facets
+  const label = labels()[state.source]
   const values = (['cat', 'art', 'alb'] as const).map((facet) => browseFacetValues(state.view, state.viewKey, state.browseKey, facet))
   const facets: (keyof Selection)[] = ['cat', 'art', 'alb']
   const visible = facets.filter((facet) => state.settings.browserPanes[facet])
@@ -31,22 +36,22 @@ export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onTo
   const adjustHeight = (delta: number) => setHeight((current) => resizedPaneHeight(current, 0, delta, maxHeight(), 1))
   return <div ref={pane} className="browser-pane" style={{ height, flexBasis: height }}>
     <div className="browser-scroll"><div className="browser-columns" style={{ minWidth: `${visible.length * 200}px`, gridTemplateColumns: `repeat(${visible.length}, minmax(200px, 1fr))` }}>
-      {facets.map((facet, index) => state.settings.browserPanes[facet] && <FacetColumn key={facet} label={labels[state.source]} facet={facet} title={sourceLabels[index]} values={values[index]} selected={state.sel[facet]} anchor={anchors.current[facet]} onActivate={() => onActivate(facet)} onSelect={(selected, anchor) => onSelect(facet, selected, anchor)} onPlay={(selected, anchor) => onPlay(facet, selected, anchor)} onPrefix={(event) => onPrefix(event, facet)} onContextMenu={(event, value) => {
+      {facets.map((facet, index) => state.settings.browserPanes[facet] && <FacetColumn key={facet} label={label} facet={facet} title={label.facets[index]} all={label.all[index]} values={values[index]} selected={state.sel[facet]} anchor={anchors.current[facet]} onActivate={() => onActivate(facet)} onSelect={(selected, anchor) => onSelect(facet, selected, anchor)} onPlay={(selected, anchor) => onPlay(facet, selected, anchor)} onPrefix={(event) => onPrefix(event, facet)} onContextMenu={(event, value) => {
         event.preventDefault()
         event.stopPropagation()
         setMenu({ x: event.clientX, y: event.clientY, target: state.source === 'music' && facet !== 'cat' && value !== undefined ? { facet, value } : undefined })
       }} />)}
     </div></div>
-    {menu && <CheckboxMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)} items={facets.map((facet, index) => ({ key: facet, label: sourceLabels[index], checked: state.settings.browserPanes[facet], onChange: () => onToggle(facet) }))}>{menu.target && [
+    {menu && <CheckboxMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)} items={facets.map((facet, index) => ({ key: facet, label: label.facets[index], checked: state.settings.browserPanes[facet], onChange: () => onToggle(facet) }))}>{menu.target && [
       menu.target.facet === 'alb' && <button key="playlist" onClick={() => {
         const { value } = menu.target!
         const selected = state.sel.alb
         setMenu(undefined)
         onPlaylist(selected?.includes(value) ? selected : [value])
-      }}>Add to Playlist…</button>,
-      <button key="navigate" onClick={() => { setMenu(undefined); if (menu.target) onNavigate(menu.target.facet, menu.target.value) }}>{menu.target.facet === 'alb' ? 'View album in Spotify' : 'View artist albums in Spotify'}</button>,
+      }}><Trans>Add to Playlist…</Trans></button>,
+      <button key="navigate" onClick={() => { setMenu(undefined); if (menu.target) onNavigate(menu.target.facet, menu.target.value) }}>{menu.target.facet === 'alb' ? t`View album in Spotify` : t`View artist albums in Spotify`}</button>,
     ]}</CheckboxMenu>}
-    <span className="browser-resize-handle" role="separator" aria-label="Resize column browser" aria-orientation="horizontal" tabIndex={0} onPointerDown={(event) => {
+    <span className="browser-resize-handle" role="separator" aria-label={t`Resize column browser`} aria-orientation="horizontal" tabIndex={0} onPointerDown={(event) => {
       if (event.button !== 0 || !pane.current) return
       event.preventDefault()
       event.currentTarget.setPointerCapture(event.pointerId)
@@ -72,10 +77,11 @@ export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onTo
 
 const facetRowHeight = 17
 
-function FacetColumn({ label: sourceLabel, facet, title, values, selected, anchor, onActivate, onSelect, onPlay, onPrefix, onContextMenu }: {
+function FacetColumn({ label: sourceLabel, facet, title, all, values, selected, anchor, onActivate, onSelect, onPlay, onPrefix, onContextMenu }: {
   label: SourceLabels
   facet: keyof Selection
   title: string
+  all: (count: number) => string
   values: string[]
   selected?: string[]
   anchor?: string
@@ -118,11 +124,11 @@ function FacetColumn({ label: sourceLabel, facet, title, values, selected, ancho
             onFocus: () => setFocused(index),
             onKeyDown: onPrefix,
           }
-          if (index === 0) return <button key="all" {...props} className={!selected?.length ? 'active' : ''} onClick={() => onSelect([], undefined)} onDoubleClick={() => onPlay([], undefined)}>All ({values.length} {title}s)</button>
+          if (index === 0) return <button key="all" {...props} className={!selected?.length ? 'active' : ''} onClick={() => onSelect([], undefined)} onDoubleClick={() => onPlay([], undefined)}>{all(values.length)}</button>
           const value = values[index - 1]
           const label = facetLabel(sourceLabel, facet, value)
           const meta = label !== value
-          return <button key={`value:${value}`} {...props} className={`${selected?.includes(value) ? 'active' : ''} ${meta ? 'meta' : ''} ${index % 2 ? 'alternate' : ''}`} onClick={(event) => select(value, event)} onDoubleClick={() => onPlay([value], value)} onContextMenu={(event) => { event.currentTarget.focus(); onContextMenu(event, value) }} title={meta ? 'Tracks without genre metadata' : value}>{label}</button>
+          return <button key={`value:${value}`} {...props} className={`${selected?.includes(value) ? 'active' : ''} ${meta ? 'meta' : ''} ${index % 2 ? 'alternate' : ''}`} onClick={(event) => select(value, event)} onDoubleClick={() => onPlay([value], value)} onContextMenu={(event) => { event.currentTarget.focus(); onContextMenu(event, value) }} title={meta ? sourceLabel.uncategorizedHint : value}>{label}</button>
         })}
       </div>
     </div>
@@ -135,6 +141,7 @@ export function AlbumRatingStrip({ album, rating, onRate }: { album: string; rat
 
 type TrackCellData = Omit<Track, 'id'> & { id: number | null }
 
+/** Drawn for every cell of every row, so its texts are in `label`, which stays the same until the language changes. */
 export function TrackCell({ track, column, label: sourceLabel, playing, selected, onInfo, onRate }: {
   track: TrackCellData
   column: ColumnKey
@@ -146,20 +153,23 @@ export function TrackCell({ track, column, label: sourceLabel, playing, selected
 }) {
   if (column === 'disc') return <span className="track-number">{track.discNo ?? 1}</span>
   if (column === 'track') return <span className="track-number">{track.trackNo ?? ''}</span>
-  if (column === 'name') return <span className="track-name" title={track.name}>{playing && <span className="playing-marker">{playing === 'playing' ? '▶' : '❚❚'}</span>}{track.isLocal && <span className="local-glyph" aria-label="Local file">⌂</span>}<span className="track-title">{track.name}</span>{selected && onInfo && <button className="info-button" aria-label={`Get info for ${track.name}`} onClick={(event) => { event.stopPropagation(); onInfo() }}>ⓘ</button>}</span>
+  if (column === 'name') {
+    const { name } = track
+    return <span className="track-name" title={name}>{playing && <span className="playing-marker">{playing === 'playing' ? '▶' : '❚❚'}</span>}{track.isLocal && <span className="local-glyph" aria-label={sourceLabel.row.localFile}>⌂</span>}<span className="track-title">{name}</span>{selected && onInfo && <button className="info-button" aria-label={now`Get info for ${name}`} onClick={(event) => { event.stopPropagation(); onInfo() }}>ⓘ</button>}</span>
+  }
   if (column === 'time') return <span className="track-number">{formatTime(track.durationSecs)}</span>
   if (column === 'artist') return <span title={track.artist}>{track.artist}</span>
   if (column === 'album') return <span title={track.album}>{track.album}</span>
   if (column === 'genre') {
     const label = facetLabel(sourceLabel, 'cat', track.genre)
     const meta = label !== track.genre
-    return <span className={meta && !selected ? 'meta' : undefined} title={meta ? 'Tracks without genre metadata' : track.genre}>{label}</span>
+    return <span className={meta && !selected ? 'meta' : undefined} title={meta ? sourceLabel.uncategorizedHint : track.genre}>{label}</span>
   }
   if (column === 'plays') return <span className="track-number">{track.playCount || ''}</span>
   if (column === 'kind') return <span title={track.kind ?? undefined}>{track.kind ?? ''}</span>
-  if (column === 'bitrate') return <span className="track-number">{track.bitrateKbps === null ? '' : `${track.bitrateKbps} kbps`}</span>
-  if (column === 'lastPlayed') return <span className="track-number">{track.lastPlayedAt === null ? '' : new Date(track.lastPlayedAt * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>
-  if (column === 'added') return <span className="track-number">{track.addedAt === null ? '' : new Date(track.addedAt * 1000).toLocaleDateString()}</span>
+  if (column === 'bitrate') return <span className="track-number">{track.bitrateKbps === null ? '' : sourceLabel.row.bitrate(String(track.bitrateKbps))}</span>
+  if (column === 'lastPlayed') return <span className="track-number">{track.lastPlayedAt === null ? '' : formatShortTime(track.lastPlayedAt)}</span>
+  if (column === 'added') return <span className="track-number">{track.addedAt === null ? '' : formatDate(track.addedAt)}</span>
   if (column === 'releaseDate') return <span className="track-number">{track.releaseDate ?? ''}</span>
   return <RatingStars rating={track.rating?.stars ?? null} explicit={track.rating?.explicit} onRate={onRate} />
 }
@@ -170,14 +180,14 @@ export function TrackContextMenu({ x, y, onClose, onPlaylist, onLibrary, onGoToA
   onMerge?: () => void; onRemoveRetune?: () => void; onRemoveSpotify?: () => void
 }) {
   return <ContextMenu x={x} y={y} onClose={onClose}>
-    {onLibrary && <button onClick={() => { onClose(); onLibrary() }}>Add to Library</button>}
-    <button onClick={() => { onClose(); onPlaylist() }}>Add to Playlist…</button>
-    <button disabled={!onGoToAlbum} onClick={() => { onClose(); onGoToAlbum?.() }}>View album in Spotify</button>
-    <button disabled={!onGoToArtist} onClick={() => { onClose(); onGoToArtist?.() }}>View artist albums in Spotify</button>
-    <button disabled={!onInfo} onClick={() => { onClose(); onInfo?.() }}>Get Info</button>
-    {onMerge && <button onClick={() => { onClose(); onMerge() }}>Merge tracks…</button>}
-    {onRemoveRetune && <button onClick={() => { onClose(); onRemoveRetune() }}>Remove from Retune…</button>}
-    {onRemoveSpotify && <button className="danger" onClick={() => { onClose(); onRemoveSpotify() }}>Remove from Spotify…</button>}
+    {onLibrary && <button onClick={() => { onClose(); onLibrary() }}><Trans>Add to Library</Trans></button>}
+    <button onClick={() => { onClose(); onPlaylist() }}><Trans>Add to Playlist…</Trans></button>
+    <button disabled={!onGoToAlbum} onClick={() => { onClose(); onGoToAlbum?.() }}><Trans>View album in Spotify</Trans></button>
+    <button disabled={!onGoToArtist} onClick={() => { onClose(); onGoToArtist?.() }}><Trans>View artist albums in Spotify</Trans></button>
+    <button disabled={!onInfo} onClick={() => { onClose(); onInfo?.() }}><Trans>Get Info</Trans></button>
+    {onMerge && <button onClick={() => { onClose(); onMerge() }}><Trans>Merge tracks…</Trans></button>}
+    {onRemoveRetune && <button onClick={() => { onClose(); onRemoveRetune() }}><Trans>Remove from Retune…</Trans></button>}
+    {onRemoveSpotify && <button className="danger" onClick={() => { onClose(); onRemoveSpotify() }}><Trans>Remove from Spotify…</Trans></button>}
   </ContextMenu>
 }
 
@@ -200,7 +210,7 @@ const LibraryCells = memo(function LibraryCells({ track: initial, projection, in
   const track = useSyncExternalStore(subscribe,
     () => projection?.getSnapshot()[index] ?? initial)
   return <>
-    <span className="track-enabled-cell"><input type="checkbox" checked={track.enabled} aria-label={`${track.enabled ? 'Exclude' : 'Include'} ${track.name} from sequential playback`} title={track.enabled ? 'Uncheck to skip during sequential playback' : 'Check to include in sequential playback'} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onChange={(event) => onEnabled(track.id, event.target.checked)} /></span>
+    <span className="track-enabled-cell"><input type="checkbox" checked={track.enabled} aria-label={(track.enabled ? label.row.exclude : label.row.include)(track.name)} title={track.enabled ? label.row.excludeHint : label.row.includeHint} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onChange={(event) => onEnabled(track.id, event.target.checked)} /></span>
     {columns.map(column => <TrackCell key={column} track={track} column={column} label={label}
       playing={playing} selected={selected} onInfo={onInfo && (() => onInfo(track.id))}
       onRate={stars => onRate(track.id, stars)} />)}
@@ -231,6 +241,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
   onPrefix?: (event: React.KeyboardEvent) => boolean
   onMerge?: (tracks: Track[]) => void; onRemoveRetune?: (tracks: Track[]) => void; onRemoveSpotify?: (track: Track) => void
 }) {
+  const { t } = useLingui()
   const [liveWidths, setLiveWidths] = useState(columnWidths)
   const [menu, setMenu] = useState<{ x: number; y: number; trackId?: number }>()
   const [focusedTrackId, setFocusedTrackId] = useState<number>()
@@ -304,7 +315,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
   const menuIndex = menu?.trackId === undefined ? -1 : positionOf(tracks, menu.trackId) ?? -1
   const menuTrack = tracks[menuIndex]
   return <div className="track-list" style={{ '--track-row-height': `${rowHeight}px` } as React.CSSProperties} onMouseDown={onActivate}>
-    <div ref={scroll} onScroll={readViewport} className={`track-scroll ${empty ? 'empty-library' : ''}`} aria-label="Library tracks" onClick={(event) => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('track-window')) onClearSelection() }}><div className="track-table"><div className="track-row track-header" style={{ gridTemplateColumns: columns }} onContextMenu={(event) => {
+    <div ref={scroll} onScroll={readViewport} className={`track-scroll ${empty ? 'empty-library' : ''}`} aria-label={t`Library tracks`} onClick={(event) => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('track-window')) onClearSelection() }}><div className="track-table"><div className="track-row track-header" style={{ gridTemplateColumns: columns }} onContextMenu={(event) => {
       event.preventDefault()
       setMenu({ x: event.clientX, y: event.clientY })
     }}><span className="track-enabled-cell" />{visibleColumns.map((column) => <span key={column} data-column={column} className={COLUMN_SPECS[column].numeric ? 'track-number' : ''} onPointerDown={(event) => {
@@ -325,10 +336,10 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
       event.preventDefault()
       event.stopPropagation()
     }} /></span>)}</div>
-      {empty ? <div className="empty-prompt"><span className="empty-glyph" aria-hidden="true">♪</span><strong>Your library is empty</strong><span>Connect Spotify and sync to pull your saved music into a local overlay.</span><button onClick={onSetup}>Set Up Library…</button></div> : <div className="track-window" role="list" aria-label="Tracks" style={{ height: tracks.length * rowHeight }}>{rowIndices.map((index) => {
+      {empty ? <div className="empty-prompt"><span className="empty-glyph" aria-hidden="true">♪</span><strong><Trans>Your library is empty</Trans></strong><span><Trans>Connect Spotify and sync to pull your saved music into a local overlay.</Trans></span><button onClick={onSetup}><Trans>Set Up Library…</Trans></button></div> : <div className="track-window" role="list" aria-label={t`Tracks`} style={{ height: tracks.length * rowHeight }}>{rowIndices.map((index) => {
         const track = tracks[index]
         const isPlaying = isCurrentTrack(playing, track)
-        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.artist}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
+        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={label.row.track(track.name, track.artist)} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
           if (shouldPreparePlay(event, track)) onPreparePlay?.(track.id)
         }} onClick={(event) => { setFocusedTrackId(track.id); onSelect(track.id, event) }} onDoubleClick={() => onPlay(track.id)} onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return

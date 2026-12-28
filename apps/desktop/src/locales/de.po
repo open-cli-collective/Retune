@@ -7,6 +7,163 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: de\n"
 
+#. The number is not known yet
+#: src/trackDecisionDialogs.tsx
+msgid "— plays"
+msgstr ""
+
+#. {label} is Music, Podcasts or Audiobooks
+#: src/spotifyViews.tsx
+msgid "‹ Back to {label}"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to album"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to artist"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to library"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to results"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "‹ Library preferences"
+msgstr ""
+
+#. placeholder {0}: discography.total
+#: src/spotifyViews.tsx
+msgid "{0, plural, one {# album or single} other {# albums and singles}}"
+msgstr ""
+
+#. placeholder {0}: report.entries.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# entry this session} other {# entries this session}}"
+msgstr ""
+
+#. placeholder {0}: counts.ERROR
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# error} other {# errors}}"
+msgstr ""
+
+#. placeholder {0}: missingUris.length
+#. placeholder {1}: tracks.length
+#. placeholder {2}: tracks.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# of the {1, plural, one {# selected track is} other {# selected tracks are}} not in your Library. Add it before applying this overlay?} other {# of the {2, plural, one {# selected track is} other {# selected tracks are}} not in your Library. Add them before applying this overlay?}}"
+msgstr ""
+
+#. placeholder {0}: track.playCount
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# play (including imported history)} other {# plays (including imported history)}}"
+msgstr ""
+
+#. placeholder {0}: original.playCount
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# play before merge} other {# plays before merge}}"
+msgstr ""
+
+#. placeholder {0}: lastfmImport.pendingReview
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# play needs review.} other {# plays need review.}}"
+msgstr ""
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {# selected track} other {# selected tracks}}"
+msgstr ""
+
+#. placeholder {0}: counts.WARN
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# warning} other {# warnings}}"
+msgstr ""
+
+#. placeholder {0}: Math.round(size * bytesPerGb / (bitrate * 125 * 3600))
+#: src/dialogViews.tsx
+msgid "{0, plural, one {About # hour at this quality.} other {About # hours at this quality.}}"
+msgstr ""
+
+#. placeholder {0}: reportEntries.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {Copies # entry — the session run-up through the last problem.} other {Copies # entries — the session run-up through the last problem.}}"
+msgstr ""
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Couldn’t remove this track from Retune. Your library is unchanged. Try again.} other {Couldn’t remove these tracks from Retune. Your library is unchanged. Try again.}}"
+msgstr ""
+
+#. placeholder {0}: tracks.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {Editing # item} other {Editing # items}}"
+msgstr ""
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Hide this entry from Retune and keep metadata and play history. Sync will keep them hidden. Restore them from Removed tracks. Spotify and local files stay unchanged.} other {Hide these entries from Retune and keep metadata and play history. Sync will keep them hidden. Restore them from Removed tracks. Spotify and local files stay unchanged.}}"
+msgstr ""
+
+#. placeholder {0}: ids.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Merge # track} other {Merge # tracks}}"
+msgstr ""
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Remove track from Retune?} other {Remove # tracks from Retune?}}"
+msgstr ""
+
+#. placeholder {0}: track.matchState
+#: src/spotifyViews.tsx
+msgid "{0, select, matched {matched} ambiguous {ambiguous} other {unmatched}}"
+msgstr ""
+
+#: src/App.tsx
+msgid "{albumCount, plural, one {# album} other {# albums}}"
+msgstr ""
+
+#: src/labels.ts
+msgid "{bitrate} kbps"
+msgstr ""
+
+#: src/App.tsx
+msgid "{count, plural, one {# chapter} other {# chapters}}, {time} hours"
+msgstr ""
+
+#: src/App.tsx
+msgid "{count, plural, one {# episode} other {# episodes}}, {time} hours"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "{count, plural, one {# play} other {# plays}}"
+msgstr ""
+
+#: src/App.tsx
+msgid "{count, plural, one {# song} other {# songs}}, {time} hours"
+msgstr ""
+
+#: src/App.tsx
+msgid "{count, plural, one {# track synced} other {# tracks synced}}"
+msgstr ""
+
+#: src/ui.ts
+msgid "{count, plural, one {# track} other {# tracks}}"
+msgstr ""
+
+#: src/App.tsx
+msgid "{count, plural, one {# track} other {# tracks}}, {time} hours"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "{counts} summed"
+msgstr ""
+
 #: src/messages.ts
 msgid "{done} of {total, plural, one {# album} other {# albums}}"
 msgstr "{done} von {total, plural, one {# Album} other {# Alben}}"
@@ -31,6 +188,56 @@ msgstr "{done} von {total, plural, one {# Podcast} other {# Podcasts}}"
 msgid "{done} of {total, plural, one {# track} other {# tracks}}"
 msgstr "{done} von {total, plural, one {# Titel} other {# Titeln}}"
 
+#: src/dialogViews.tsx
+msgid "{gb} GB"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "{label}, {bitrate} kbps"
+msgstr ""
+
+#. How long an album plays, in minutes
+#: src/spotifyViews.tsx
+msgid "{minutes} min"
+msgstr ""
+
+#: src/spotifySearch.ts
+msgid "{more, plural, one {View # more album} other {View # more albums}}"
+msgstr ""
+
+#: src/spotifySearch.ts
+msgid "{more, plural, one {View # more artist} other {View # more artists}}"
+msgstr ""
+
+#: src/spotifySearch.ts
+msgid "{more, plural, one {View # more track} other {View # more tracks}}"
+msgstr ""
+
+#: src/App.tsx
+#: src/viewShared.tsx
+msgid "{name} album artwork"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "{name} album preview"
+msgstr ""
+
+#: src/labels.ts
+msgid "{name} by {artist}"
+msgstr ""
+
+#: src/App.tsx
+msgid "{name} tracks"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "{other} GB at other qualities"
+msgstr ""
+
+#: src/App.tsx
+msgid "{plays, plural, one {# play} other {# plays}} <0>matched</0> from Last.fm"
+msgstr ""
+
 #: src/messages.ts
 msgid "{section, select, tracks {Syncing saved tracks…} albums {Syncing saved albums…} shows {Syncing saved shows…} episodes {Syncing saved episodes…} audiobooks {Syncing saved audiobooks…} other {Syncing your Spotify library…}}"
 msgstr "{section, select, tracks {Gespeicherte Titel werden synchronisiert …} albums {Gespeicherte Alben werden synchronisiert …} shows {Gespeicherte Podcasts werden synchronisiert …} episodes {Gespeicherte Folgen werden synchronisiert …} audiobooks {Gespeicherte Hörbücher werden synchronisiert …} other {Spotify-Bibliothek wird synchronisiert …}}"
@@ -39,17 +246,773 @@ msgstr "{section, select, tracks {Gespeicherte Titel werden synchronisiert …}
 msgid "{section, select, tracks {tracks pending} albums {albums pending} shows {podcasts pending} episodes {episodes pending} audiobooks {audiobooks pending} other {more pending}}"
 msgstr "{section, select, tracks {Titel ausstehend} albums {Alben ausstehend} shows {Podcasts ausstehend} episodes {Folgen ausstehend} audiobooks {Hörbücher ausstehend} other {weitere ausstehend}}"
 
+#: src/spotifySearch.ts
+#: src/spotifyViews.tsx
+msgid "{shown} of {total}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+#: src/viewShared.tsx
+msgid "{stars, plural, one {# star} other {# stars}}"
+msgstr ""
+
+#: src/viewShared.tsx
+msgid "{stars} out of 5 stars"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "{streamingBitrate} kbps"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "{total, plural, one {# play} other {# plays}}"
+msgstr ""
+
+#: src/App.tsx
+#: src/spotifyViews.tsx
+msgid "{trackCount, plural, one {# track} other {# tracks}}"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "{used} of {maximum} GB used"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "+ Add"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "+ Add to Library"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "+ Follow"
+msgstr ""
+
+#. Button: start playback
+#. Button: start playback
+#: src/spotifyViews.tsx
+msgid "▶ Play"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "✓ Added"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "✓ auto-detected"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "✓ Copied"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "✓ Following"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "✓ In Library"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "✓ In Library — Remove"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "A saved album first, then the entry with the most plays."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Add {name} to Library"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Add missing tracks?"
+msgstr ""
+
+#: src/App.tsx
+#: src/libraryViews.tsx
+#: src/spotifyViews.tsx
+msgid "Add to Library"
+msgstr ""
+
+#: src/App.tsx
+msgid "Add to Playlist"
+msgstr ""
+
+#: src/App.tsx
+#: src/libraryViews.tsx
+#: src/spotifyViews.tsx
+msgid "Add to Playlist…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Add to Retune"
+msgstr ""
+
+#: src/App.tsx
+msgid "Adding {addingToLibrary, plural, one {# song} other {# songs}} to your library…"
+msgstr ""
+
+#: src/App.tsx
+msgid "Adding songs to library"
+msgstr ""
+
+#: src/App.tsx
+#: src/spotifyViews.tsx
+msgid "Adding…"
+msgstr ""
+
+#. Kind of release
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/spotifyViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Album"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "ALBUM"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Album · {albumName}"
+msgstr ""
+
+#: src/App.tsx
+#: src/spotifyViews.tsx
+msgid "Album · {name}"
+msgstr ""
+
+#: src/spotifySearch.ts
+msgid "Albums"
+msgstr ""
+
+#. Tab: results of every kind
+#: src/spotifyViews.tsx
+msgid "All"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Album} other {# Albums}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Artist} other {# Artists}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Author} other {# Authors}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Book} other {# Books}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Category} other {# Categories}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Genre} other {# Genres}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Podcaster} other {# Podcasters}})"
+msgstr ""
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Show} other {# Shows}})"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Appearance"
+msgstr ""
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Artist"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "ARTIST"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Artist details are unavailable."
+msgstr ""
+
+#: src/spotifySearch.ts
+msgid "Artists"
+msgstr ""
+
+#: src/viewShared.tsx
+msgid "Artwork for {name}"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Audio"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Audio cache"
+msgstr ""
+
+#: src/App.tsx
+msgid "Audio files and folders"
+msgstr ""
+
+#: src/labels.ts
+msgid "Audiobooks"
+msgstr ""
+
+#: src/labels.ts
+msgid "Author"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Authorization pending"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Authorize Spotify playback"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Automatically add my entire Spotify library"
+msgstr ""
+
+#: src/labels.ts
+msgid "Bit Rate"
+msgstr ""
+
+#: src/labels.ts
+msgid "Book"
+msgstr ""
+
+#. Tab with the log, to report a problem
+#: src/dialogViews.tsx
+msgid "Bug"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Built-in (librespot)"
+msgstr ""
+
+#: src/App.tsx
 #: src/ShadowDiscovery.tsx
 msgid "by {owner}"
 msgstr "von {owner}"
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Cancel"
+msgstr ""
+
+#: src/labels.ts
+msgid "Category"
+msgstr ""
+
+#: src/labels.ts
+msgid "Chapter"
+msgstr ""
+
+#: src/labels.ts
+msgid "Check to include in sequential playback"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Checking connection…"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Checking follow status…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Checking library sources…"
+msgstr ""
+
+#: src/App.tsx
+msgid "Checking Spotify connection…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Choose a different Spotify recording"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Choose a genre"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Choose a rating"
+msgstr ""
+
+#. Button: remove the rating
+#: src/dialogViews.tsx
+msgid "Clear"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Clear all"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Clear other qualities"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Clear rating"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Clearing…"
+msgstr ""
+
+#: src/viewShared.tsx
+msgid "Close artwork"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Column browser"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Combine library entries into one recording."
+msgstr ""
+
+#. Kind of release
+#: src/spotifyViews.tsx
+msgid "Compilation"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Connect Spotify and sync to pull your saved music into a local overlay."
+msgstr ""
+
+#: src/App.tsx
+msgid "Connect to Spotify"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Connect to Spotify automatically at launch"
+msgstr ""
+
+#: src/App.tsx
+msgid "Connect to Spotify to search artists and albums."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Connect…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Connected"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Connected as <0>{username}</0>"
+msgstr ""
 
 #: src/ShadowProgress.tsx
 msgid "Connecting to Spotify and reading playlist…"
 msgstr "Playlist wird von Spotify gelesen …"
 
+#: src/dialogViews.tsx
+msgid "Copy Logs"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Could not load removed tracks."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t authorize Spotify playback. Your library connection is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t cancel pending playback. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t change playback. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t change repeat mode. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t change shuffle. Playback is unchanged. Try again."
+msgstr ""
+
 #: src/PreferencesWindow.tsx
 msgid "Couldn’t change the language. Try again."
 msgstr "Die Sprache konnte nicht geändert werden. Versuche es noch einmal."
+
+#: src/App.tsx
+msgid "Couldn’t change the volume. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t check playback authorization. Try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t check Spotify membership. Your track is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t clear the audio cache. Try again."
+msgstr ""
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t close Preferences. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding this album to Retune. Refresh your library and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding this selection to the playlist. Refresh Spotify and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding this track to Retune. Refresh your library and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm creating the playlist or adding this selection. Refresh Spotify and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm playlist creation. Refresh Spotify playlists and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm playlist order. Refresh Spotify playlists and try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t confirm removing this album from Retune. Refresh your library and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm removing this track from Retune. Refresh your library and try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t confirm removing this track from Spotify. Refresh Spotify and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t confirm the artist follow state. Refresh Spotify and try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t confirm this save. Check the selected tracks before trying again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t confirm this save. Check the track before trying again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm track order in this playlist. Refresh Spotify and try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t confirm unfollowing this playlist. Refresh Spotify playlists and try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t connect Last.fm. Your account connection is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t connect to Spotify. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t copy diagnostics. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t disconnect Last.fm. Your account connection is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t email diagnostics. Copy Logs and share the report instead."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t exclude this track from playback. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t finish adding the selected tracks to Retune. Refresh your library and try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t finish Last.fm. Your account connection is unchanged. Try again."
+msgstr ""
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t finish saving preferences. Check your settings and try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t load diagnostics. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t load metadata suggestions. Existing values are unchanged. Try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more albums. Cached albums results are unchanged. Try another network or VPN, then retry."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more albums. Cached releases are unchanged. Try another network or VPN, then retry."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more artists. Cached artists results are unchanged. Try another network or VPN, then retry."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more tracks. Cached tracks results are unchanged. Try another network or VPN, then retry."
+msgstr ""
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t load preferences. Close this window and try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t load removed tracks. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t load Spotify playlists. Existing playlists are unchanged. Try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t load the selected tracks. Your library is unchanged. Try Reload preview."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t load this playlist for playback. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t load this playlist. Existing tracks are unchanged. Try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load this Spotify album."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t load track details. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t load your library. Existing rows are unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t load your playlists. Existing playlists are unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t measure the audio cache."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t merge these tracks. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t open Last.fm. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t open Preferences. Try again."
+msgstr ""
+
+#: src/App.tsx
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t open the Last.fm importer. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t open this playlist in Spotify. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t open this Spotify album. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t open this Spotify artist. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t play this Spotify album. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t read these album tracks. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t read whether you follow this artist."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t reconnect Spotify. Try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t reload the merge preview. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t restore this track. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t save settings. Try again."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t search Spotify recordings. Existing matches are unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t seek in this track. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t skip to the next track. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t skip to the previous track. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t sort this playlist. Its order is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t start playback. Playback is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t undo this merge. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Couldn’t update playback inclusion. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t update the album rating. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t update the rating. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t update the track rating. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
+msgid "Couldn’t update track playback inclusion. Your library is unchanged. Try again."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Count as played"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Create one at developer.spotify.com → Dashboard → your app."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Custom play count"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Custom total"
+msgstr ""
+
+#. Theme
+#: src/dialogViews.tsx
+msgid "Dark"
+msgstr ""
+
+#: src/labels.ts
+msgid "Date Added"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Date Added: {dateAdded}"
+msgstr ""
+
+#. Button: delete the playlist
+#: src/App.tsx
+msgid "Delete"
+msgstr ""
+
+#: src/App.tsx
+msgid "Delete “{confirmingName}” from Spotify?"
+msgstr ""
+
+#: src/App.tsx
+msgid "Delete Playlist?"
+msgstr ""
+
+#: src/App.tsx
+msgid "Delete Playlist…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Different recording selected"
+msgstr ""
+
+#: src/labels.ts
+msgid "Disc"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Discography"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Disconnect"
+msgstr ""
 
 #: src/ShadowDiscovery.tsx
 msgid "Discover again"
@@ -63,17 +1026,225 @@ msgstr "„Dein Mix der Woche“ und „Release Radar“ erscheinen hier, wenn s
 msgid "Discovering your saved playlists…"
 msgstr "Gespeicherte Playlists werden gesucht …"
 
+#: src/viewShared.tsx
+msgid "Dismiss error"
+msgstr ""
+
+#: src/App.tsx
+msgid "Dismiss notice"
+msgstr ""
+
+#: src/App.tsx
 #: src/ShadowDiscovery.tsx
+#: src/trackDecisionDialogs.tsx
 msgid "Done"
 msgstr "Fertig"
+
+#: src/spotifyViews.tsx
+msgid "Double-click a track to preview. Adding the album pulls every track into your local overlay."
+msgstr ""
+
+#: src/App.tsx
+msgid "Drop to add to Library"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Email support is unavailable in this build."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Email support is unavailable in this build. Copy Logs and share the report instead."
+msgstr ""
+
+#. Button: write an email
+#: src/dialogViews.tsx
+msgid "Email…"
+msgstr ""
+
+#. The audio cache has no files
+#: src/dialogViews.tsx
+msgid "Empty"
+msgstr ""
+
+#: src/App.tsx
+#: src/spotifyViews.tsx
+msgid "Enlarge artwork for {name}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Enter a title"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Enter a whole number from 1 to {highest}."
+msgstr ""
+
+#: src/labels.ts
+msgid "Episode"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Exact play reconciliation starts with the next sync."
+msgstr ""
+
+#: src/labels.ts
+msgid "Exclude {name} from sequential playback"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Exclude from playback"
+msgstr ""
+
+#. Label of a path
+#: src/dialogViews.tsx
+msgid "File"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Filter by track, artist or album"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Filter removed tracks"
+msgstr ""
+
+#: src/App.tsx
+msgid "Filtering library…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Filters change the view only. Reports always include the full diagnostic window."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Finish…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Finishing…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "first added {firstAdded}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "first added Unknown"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "First added: {added}"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "From developer.spotify.com"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "From your Spotify Developer dashboard. Stored on this Mac only."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Gapless album playback"
+msgstr ""
+
+#. Gigabytes, after the field for the size
+#: src/dialogViews.tsx
+msgid "GB"
+msgstr ""
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Genre"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Genres differ: {differingGenres}. Choose one or enter your own."
+msgstr ""
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+#: src/libraryViews.tsx
+msgid "Get Info"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Get info for {name}"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Go to Album"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Hide"
+msgstr ""
+
+#: src/App.tsx
+msgid "Hide album artwork"
+msgstr ""
+
+#. Streaming quality
+#: src/dialogViews.tsx
+msgid "High"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Highest count kept"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Ignore leading “The”"
+msgstr ""
+
+#: src/App.tsx
+msgid "Imported {added, plural, one {# track} other {# tracks}} ({duplicates, plural, one {# duplicate skipped} other {# duplicates skipped}}, {failed} failed)"
+msgstr ""
 
 #: src/messages.ts
 msgid "Imported without genres (Spotify rate limit) — genres will fill in on a later sync."
 msgstr "Ohne Genres importiert (Anfragelimit von Spotify) – die Genres werden bei einer späteren Synchronisierung ergänzt."
 
+#: src/App.tsx
+msgid "Importing local files…"
+msgstr ""
+
+#: src/labels.ts
+msgid "Include {name} in sequential playback"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Include in sequential playback"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Individually saved in Spotify"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "It comes from a saved album. You can exclude it from sequential playback without removing the album."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Its existing history is included above."
+msgstr ""
+
 #: src/ShadowDiscovery.tsx
 msgid "Keep a read-only copy of a saved Spotify playlist in Retune. Shadows refresh automatically and keep their last successful tracks if refresh fails."
 msgstr "Retune hält eine schreibgeschützte Kopie einer gespeicherten Spotify-Playlist bereit. Gespiegelte Playlists werden automatisch aktualisiert und behalten ihre zuletzt geladenen Titel, wenn eine Aktualisierung fehlschlägt."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Keep highest"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Kept in Retune"
+msgstr ""
+
+#: src/labels.ts
+msgid "Kind"
+msgstr ""
 
 #: src/dialogViews.tsx
 msgid "Language"
@@ -83,14 +1254,341 @@ msgstr "Sprache"
 msgid "Large playlists may take a little longer."
 msgstr "Große Playlists brauchen etwas länger."
 
+#: src/dialogViews.tsx
+msgid "Last merged {lastMerged}. Undo restores originals and keeps later saved edits and plays."
+msgstr ""
+
+#: src/labels.ts
+msgid "Last Played"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "last played {lastPlayed}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "last played Unknown"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Last played: {lastPlayed}"
+msgstr ""
+
+#: src/App.tsx
+msgid "Last sync: {sinceSync}"
+msgstr ""
+
+#: src/App.tsx
+msgid "Last sync: never"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Last synced {lastSynced}."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Last.fm scrobbling is unavailable in this build."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Least recently played tracks are removed when you click OK."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "less than {smallest} GB at other qualities"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "less than {smallest} of {maximum} GB used"
+msgstr ""
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+msgid "Library"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Library sources"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Library tracks"
+msgstr ""
+
+#. Theme
+#: src/dialogViews.tsx
+msgid "Light"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Load more"
+msgstr ""
+
 #. placeholder {0}: progress.total
 #: src/ShadowProgress.tsx
 msgid "Loaded details for {completed} of {0, plural, one {# song} other {# songs}}"
 msgstr "Details für {completed} von {0, plural, one {# Titel} other {# Titeln}} geladen"
 
+#: src/spotifyViews.tsx
+msgid "Loading album…"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Loading albums…"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Loading artist…"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Loading artists…"
+msgstr ""
+
+#: src/App.tsx
+msgid "Loading Last.fm…"
+msgstr ""
+
+#: src/PreferencesWindow.tsx
+msgid "Loading preferences…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Loading removed tracks…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Loading selected tracks…"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Loading tracks…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Local audio file"
+msgstr ""
+
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Local file"
+msgstr ""
+
+#. Heading: the diagnostic log
+#: src/dialogViews.tsx
+msgid "Log"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Manage…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Membership unknown"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Merge changes only Retune. Undo restores the originals and keeps later edits and plays."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Merge preview"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Merge tracks"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Merge tracks…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Merged recordings ({mergedCount})"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Mixed"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "More results"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Most plays"
+msgstr ""
+
+#: src/labels.ts
+msgid "Music"
+msgstr ""
+
+#. The title of a track
+#: src/dialogViews.tsx
+msgid "Name"
+msgstr ""
+
+#: src/App.tsx
+msgid "New playlist"
+msgstr ""
+
+#: src/App.tsx
+msgid "New Playlist"
+msgstr ""
+
+#: src/App.tsx
+msgid "Next sync: {untilSync}"
+msgstr ""
+
+#: src/App.tsx
+msgid "Next sync: not scheduled"
+msgstr ""
+
+#: src/App.tsx
+msgid "Next track"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "No"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "No album"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "No albums found."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "No albums or singles found."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "No artists found."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "No Change"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "No entries at these levels."
+msgstr ""
+
+#: src/labels.ts
+msgid "No Genre"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "No Last.fm account"
+msgstr ""
+
+#: src/App.tsx
+msgid "No library — set up to begin"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "No removed tracks."
+msgstr ""
+
 #: src/ShadowDiscovery.tsx
 msgid "No saved playlists from other creators were found."
 msgstr "Keine gespeicherten Playlists anderer Ersteller gefunden."
+
+#: src/trackDecisionDialogs.tsx
+msgid "No track override"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "No track rating override"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "No tracks found."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "No warnings or errors this session."
+msgstr ""
+
+#. Streaming quality
+#: src/dialogViews.tsx
+msgid "Normal"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "normalize freely, e.g. “Operatic Rock” → “Rock”"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Normalize volume across tracks"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Not connected"
+msgstr ""
+
+#: src/App.tsx
+msgid "Not Playing"
+msgstr ""
+
+#: src/App.tsx
+msgid "Now Playing"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "OK"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "OK opens Spotify in your browser, so you can sign in."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "One Retune entry"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Only used by built-in playback."
+msgstr ""
+
+#: src/App.tsx
+msgid "Open in Spotify"
+msgstr ""
+
+#: src/App.tsx
+msgid "Open in Spotify app"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Open Last.fm importer"
+msgstr ""
+
+#: src/App.tsx
+msgid "Open on Spotify Web"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Open Spotify"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Opening Spotify…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Opening…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Other audio cache size in GB"
+msgstr ""
+
+#. Another size, typed into the field after it
+#: src/dialogViews.tsx
+msgid "Other:"
+msgstr ""
 
 #: src/messages.ts
 msgid "Partial import — {detail} — will finish automatically after {time}."
@@ -124,6 +1622,216 @@ msgstr "Teilweise importiert (Development-Mode-Kontingent von Spotify) – der R
 msgid "Partial import (Spotify rate limit) — choose “{command}” in the menu later to finish."
 msgstr "Teilweise importiert (Anfragelimit von Spotify) – zum Abschließen später im Menü „{command}“ wählen."
 
+#. Button: pause playback
+#: src/App.tsx
+msgid "Pause"
+msgstr ""
+
+#. Button: start playback
+#: src/App.tsx
+msgid "Play"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Play {name}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Play count"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Play history"
+msgstr ""
+
+#. Which player Retune uses: “Play through: Built-in (librespot)”
+#: src/dialogViews.tsx
+msgid "Play through"
+msgstr ""
+
+#: src/App.tsx
+msgid "Playback position"
+msgstr ""
+
+#: src/App.tsx
+msgid "Playlist name"
+msgstr ""
+
+#: src/App.tsx
+msgid "Playlist tracks"
+msgstr ""
+
+#: src/App.tsx
+msgid "Playlists"
+msgstr ""
+
+#: src/labels.ts
+msgid "Plays"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Plays inside Retune. No Spotify window needed."
+msgstr ""
+
+#: src/labels.ts
+msgid "Podcaster"
+msgstr ""
+
+#: src/labels.ts
+msgid "Podcasts"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Powered by <0>Last.fm</0>."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Preferences"
+msgstr ""
+
+#: src/App.tsx
+msgid "Previous track"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Problems only"
+msgstr ""
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Rating"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Ratings differ: {differingRatings} stars. Choose the resulting rating."
+msgstr ""
+
+#: src/App.tsx
+msgid "Reconnect"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Recording Retune plays"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Recover tracks removed from Retune"
+msgstr ""
+
+#: src/App.tsx
+msgid "Refresh failed: {refreshError} Cached tracks kept."
+msgstr ""
+
+#. Button: update Retune’s copy of the playlist
+#. Button: update Retune’s copy of the playlist
+#: src/App.tsx
+msgid "Refresh shadow"
+msgstr ""
+
+#: src/App.tsx
+msgid "Refreshing…"
+msgstr ""
+
+#: src/labels.ts
+msgid "Release Date"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Reload preview"
+msgstr ""
+
+#. Button: remove the selected tracks from the playlist
+#: src/App.tsx
+msgid "Remove"
+msgstr ""
+
+#: src/App.tsx
+msgid "Remove {count, plural, one {# selected track} other {# selected tracks}} from “{name}”?"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Remove {name} from Library"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Remove from Library"
+msgstr ""
+
+#: src/App.tsx
+msgid "Remove from Playlist…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Remove from Retune"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Remove from Retune…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Remove from Spotify"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Remove from Spotify?"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Remove from Spotify…"
+msgstr ""
+
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Removed tracks"
+msgstr ""
+
+#: src/spotifyViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Removing…"
+msgstr ""
+
+#: src/App.tsx
+msgid "Repeat: all"
+msgstr ""
+
+#: src/App.tsx
+msgid "Repeat: off"
+msgstr ""
+
+#: src/App.tsx
+msgid "Repeat: one"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Report a problem"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Resize column browser"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Restore entries with their metadata and history. Restoring here does not save anything in Spotify."
+msgstr ""
+
+#: src/App.tsx
+msgid "Restore Spotify playlist order"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Restoring…"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Retry"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Retry follow status"
+msgstr ""
+
 #: src/App.tsx
 msgid "Retune — Audiobooks"
 msgstr "Retune – Hörbücher"
@@ -136,13 +1844,54 @@ msgstr "Retune – Mediathek"
 msgid "Retune — Podcasts"
 msgstr "Retune – Podcasts"
 
+#: src/trackDecisionDialogs.tsx
+msgid "Retune can’t tell whether these histories overlap."
+msgstr ""
+
+#: src/App.tsx
+msgid "Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences."
+msgstr ""
+
+#: src/App.tsx
+msgid "Retune couldn’t refresh the app state. Your current view is unchanged. Try again."
+msgstr ""
+
+#: src/App.tsx
 #: src/messages.ts
 msgid "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again."
 msgstr "Retune konnte Spotify nicht synchronisieren; die Mediathek bleibt unverändert. Möglicherweise blockiert das Netzwerk Spotify. Versuche es in einem anderen Netzwerk oder mit VPN und synchronisiere dann erneut."
 
 #: src/dialogViews.tsx
+msgid "Retune diagnostics"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Retune reads your Spotify library through the Web API and builds a local overlay. Confirm three things, then sync."
+msgstr ""
+
+#: src/dialogViews.tsx
 msgid "Same as the system"
 msgstr "Systemsprache"
+
+#: src/dialogViews.tsx
+msgid "Save or revert your field edits before undoing the merge."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Save Overlay"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Saved album"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Saved individually"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Saved Spotify album"
+msgstr ""
 
 #: src/messages.ts
 msgid "Saving library…"
@@ -152,34 +1901,517 @@ msgstr "Mediathek wird gespeichert …"
 msgid "Saving shadow…"
 msgstr "Gespiegelte Playlist wird gespeichert …"
 
+#: src/dialogViews.tsx
+msgid "Saving…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Scrobble tracks to Last.fm"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Search"
+msgstr ""
+
+#: src/App.tsx
+msgid "Search Library"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Search recordings"
+msgstr ""
+
+#: src/App.tsx
+msgid "Search scope"
+msgstr ""
+
+#: src/App.tsx
+msgid "Search Spotify"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Searching Spotify…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Searching…"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Seeded from “{trackName}”. Edit anything here."
+msgstr ""
+
+#: src/App.tsx
+msgid "Select a contiguous block of tracks to reorder."
+msgstr ""
+
+#: src/App.tsx
+msgid "Select All"
+msgstr ""
+
+#: src/App.tsx
+msgid "Selection includes local files — Spotify playlists can't contain them."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Set a custom total"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Set Up Library…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Set Up Your Library"
+msgstr ""
+
 #: src/ShadowDiscovery.tsx
 msgid "Shadow"
 msgstr "Spiegeln"
+
+#: src/App.tsx
+msgid "Shadow · read-only"
+msgstr ""
 
 #: src/ShadowDiscovery.tsx
 msgid "Shadow {name}"
 msgstr "{name} spiegeln"
 
+#: src/App.tsx
+msgid "Shadow failed. {shadowError}"
+msgstr ""
+
+#. Button: keep a copy of this playlist in Retune
+#. Button: keep a copy of this playlist in Retune
+#: src/App.tsx
+msgid "Shadow playlist"
+msgstr ""
+
 #: src/ShadowDiscovery.tsx
 msgid "Shadow playlists"
 msgstr "Playlists spiegeln"
+
+#. Button: choose Spotify playlists to keep a copy of in Retune
+#: src/App.tsx
+msgid "Shadow playlists…"
+msgstr ""
+
+#: src/App.tsx
+msgid "Shadow this playlist to cache and play its tracks in Retune. The original stays read-only."
+msgstr ""
 
 #: src/ShadowDiscovery.tsx
 msgid "Shadowed"
 msgstr "Gespiegelt"
 
+#: src/App.tsx
+msgid "Shadowed playlists"
+msgstr ""
+
+#: src/App.tsx
+msgid "Shadowing keeps a read-only copy of a Spotify playlist’s track list in Retune, so you can browse and play it here. It refreshes automatically as the original changes. The Spotify playlist is never changed, and music still streams from Spotify."
+msgstr ""
+
+#: src/App.tsx
 #: src/ShadowDiscovery.tsx
 msgid "Shadowing…"
 msgstr "Spiegelt …"
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+msgid "Show"
+msgstr ""
+
+#: src/App.tsx
+msgid "Show album artwork"
+msgstr ""
+
+#: src/App.tsx
+msgid "Show playing source"
+msgstr ""
+
+#: src/App.tsx
+msgid "Shuffle: off"
+msgstr ""
+
+#: src/App.tsx
+msgid "Shuffle: on"
+msgstr ""
+
+#. Kind of release
+#: src/spotifyViews.tsx
+msgid "Single"
+msgstr ""
+
+#: src/App.tsx
+msgid "Some Spotify features need new permissions. Reconnect to allow them."
+msgstr ""
+
+#: src/labels.ts
+msgid "Song"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Sort The Beatles under B. Names and playlist order stay unchanged."
+msgstr ""
+
+#: src/App.tsx
+msgid "sorted by {columnName}"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Sorting"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Spotify · \"{query}\""
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Spotify app (Connect)"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Spotify app Client ID"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Spotify client ID"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Spotify connection"
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify disconnected"
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify does not make this playlist’s tracks available to Retune."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Spotify ID"
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify is connected and your library still syncs. Reconnect to allow following artists."
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify is connected and your library still syncs. Reconnect to allow playlists and following artists."
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify is connected and your library still syncs. Reconnect to allow playlists."
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify is limiting requests until {pauseEnd}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Spotify membership incomplete · sync to check all sources"
+msgstr ""
+
+#: src/App.tsx
+msgid "Spotify order · click to restore"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Spotify reports this as “{originalGenre}”. Your overlay wins in Retune."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Spotify result filters"
+msgstr ""
+
+#: src/App.tsx
+msgid "Stop following “{confirmingName}”?"
+msgstr ""
+
+#: src/App.tsx
+msgid "Stop shadowing"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Streaming quality"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Sum (recommended)"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Surviving details"
+msgstr ""
+
+#. Button: start syncing
+#: src/dialogViews.tsx
+msgid "Sync"
+msgstr ""
+
+#: src/App.tsx
+msgid "Sync available in {pause}"
+msgstr ""
 
 #: src/messages.ts
 msgid "Sync from Spotify"
 msgstr "Von Spotify synchronisieren"
 
+#: src/App.tsx
+msgid "Sync now"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Sync Spotify to check membership before removing this track."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Syncing"
+msgstr ""
+
+#: src/App.tsx
+msgid "Syncing from Spotify…"
+msgstr ""
+
+#: src/App.tsx
+msgid "Syncing Last.fm plays…"
+msgstr ""
+
+#. Theme: the same as the system
+#: src/dialogViews.tsx
+msgid "System"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Text size"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "The app must have the Web API scope turned on in its dashboard settings."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "The selected entries now share one Retune recording. Your Spotify library and local files are unchanged."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "The selected tracks could not be loaded."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Theme"
+msgstr ""
+
 #: src/messages.ts
 msgid "There is nothing to review."
 msgstr "Es gibt nichts zu prüfen."
 
+#: src/trackDecisionDialogs.tsx
+msgid "This action applies to the chosen recording only. Other merged Spotify recordings keep their current saved status."
+msgstr ""
+
+#: src/App.tsx
+msgid "This album has no Spotify tracks to open."
+msgstr ""
+
+#: src/App.tsx
+msgid "This artist has no Spotify tracks to open."
+msgstr ""
+
+#: src/App.tsx
+msgid "This playlist has no enabled, playable tracks."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "This recording is not individually saved in Spotify."
+msgstr ""
+
 #: src/messages.ts
 msgid "This revision of the review list has expired."
 msgstr "Die Prüfliste hat sich inzwischen geändert. Öffne sie erneut."
+
+#: src/App.tsx
+msgid "This track can’t be played because its source isn’t supported."
+msgstr ""
+
+#: src/labels.ts
+msgid "Time"
+msgstr ""
+
+#. The name of a track
+#: src/trackDecisionDialogs.tsx
+msgid "Title"
+msgstr ""
+
+#. Column heading: number of the track on its album
+#: src/App.tsx
+msgid "Track"
+msgstr ""
+
+#: src/spotifyViews.tsx
+#: src/ui.ts
+msgid "Track · {name}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Track and artist"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Track Rating"
+msgstr ""
+
+#: src/App.tsx
+msgid "Track totals unavailable"
+msgstr ""
+
+#: src/libraryViews.tsx
+#: src/spotifySearch.ts
+msgid "Tracks"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Tracks merged"
+msgstr ""
+
+#: src/App.tsx
+msgid "Tracks unavailable in Retune"
+msgstr ""
+
+#: src/labels.ts
+msgid "Tracks without genre metadata"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Try again"
+msgstr ""
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Uncategorized"
+msgstr ""
+
+#: src/labels.ts
+msgid "Uncheck to skip during sequential playback"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Undo last merge"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Undo merge"
+msgstr ""
+
+#. Button: stop following the playlist
+#: src/App.tsx
+msgid "Unfollow"
+msgstr ""
+
+#: src/App.tsx
+msgid "Unfollow Playlist?"
+msgstr ""
+
+#: src/App.tsx
+msgid "Unfollow Playlist…"
+msgstr ""
+
+#. In place of a date
+#: src/dialogViews.tsx
+msgid "Unknown"
+msgstr ""
+
+#: src/App.tsx
+msgid "Unknown Track"
+msgstr ""
+
+#: src/viewShared.tsx
+msgid "Unrated"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Unsave this individual recording in Spotify and move its Retune entry to Removed tracks. Its metadata and history are preserved."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Unsave this individual recording in Spotify. Other saved sources still supply the Retune entry, so it will remain in the library and be excluded from sequential playback."
+msgstr ""
+
+#: src/App.tsx
+msgid "Updated {updated}"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "Use {name} from {album}"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Uses the running Spotify desktop app."
+msgstr ""
+
+#. Streaming quality
+#: src/dialogViews.tsx
+msgid "Very High"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "View {name}"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "View album in Spotify"
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "View artist albums in Spotify"
+msgstr ""
+
+#: src/App.tsx
+msgid "Volume"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Web API enabled"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "When finished"
+msgstr ""
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Working…"
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Yes"
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "You can also undo this merge later from Get Info."
+msgstr ""
+
+#: src/trackDecisionDialogs.tsx
+msgid "You chose a different recording. Playback will use “{trackName}” ({duration})."
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Your cached library is unchanged. Try another network or VPN, then retry."
+msgstr ""
+
+#: src/libraryViews.tsx
+msgid "Your library is empty"
+msgstr ""
+
+#: src/spotifyViews.tsx
+msgid "Your search results are unchanged. Try another network or VPN, then retry."
+msgstr ""
+
+#: src/dialogViews.tsx
+msgid "Your Spotify library access remains connected."
+msgstr ""
