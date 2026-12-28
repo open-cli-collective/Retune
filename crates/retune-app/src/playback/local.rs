@@ -255,9 +255,8 @@ impl LocalBackend {
             .runtime
             .as_ref()
             .ok_or("Local playback is unavailable")?;
-        if start_playing {
-            runtime.output.release();
-        }
+        // Only resume may release held samples on the caller thread.
+        // A new selection starts the sink after the player applies its cut.
         match cause {
             super::LoadCause::Manual => {
                 runtime
@@ -881,6 +880,24 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), "pause");
         assert!(rx.try_recv().is_err());
 
+        // A gapless device can still be running while the next track
+        // is opening. Even a failed open must honor a subsequent pause.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_directory, player, mut events) = player_for_fixture(FullSink(tx));
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        let missing = SpotifyUri::from_uri("spotify:local:::missing:60").unwrap();
+        player.load_replacing(missing, true, 0);
+        wait_for(&mut events, |e| {
+            matches!(e, PlayerEvent::Unavailable { .. })
+        })
+        .await;
+        player.pause();
+        player.stop();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "discard");
+        assert_eq!(rx.try_recv().unwrap(), "pause");
+        assert!(rx.try_recv().is_err());
+
         // The ordinary stop used at natural completion still drains.
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (_directory, player, mut events) = player_for_fixture(FullSink(tx));
@@ -976,6 +993,10 @@ mod tests {
             move || Box::new(sink),
         );
         let mut events = player.get_player_event_channel();
+        let control = Control::default();
+        let mut held = Output::for_test(control.clone(), Duration::from_millis(500), (2, 44_100));
+        held.write(&[0.5; 64], (2, 44_100)).unwrap();
+        control.hold();
         let playback = Arc::new(Playback::default());
         playback.set_requested_backend(PlaybackBackend::Local);
         *playback.backend.lock().await = PlayerBackend::Local(LocalBackend {
@@ -983,7 +1004,7 @@ mod tests {
                 player,
                 session,
                 credentials: attempted("test", &[]),
-                output: Control::default(),
+                output: control,
                 offline: true,
             }),
             generation: 1,
@@ -1011,6 +1032,9 @@ mod tests {
             .play(Some(client.clone()), tracks.clone(), 0)
             .await
             .unwrap();
+        // A new selection must not unmute the tail of the previous track
+        // from the caller thread while the decoder processes the command.
+        assert_eq!(held.take_for_test(4), [0.0; 4]);
         for (i, expected) in [1, 2, 3, 3, 3].into_iter().enumerate() {
             let request_id = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {

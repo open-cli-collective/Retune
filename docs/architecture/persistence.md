@@ -628,14 +628,32 @@ override instead of storing redundant defaults.
 
 The audio cache contains complete encrypted Spotify audio files keyed by
 Spotify `FileId`. A cache miss downloads ranges into a sparse temporary file;
-only a completed download is copied into `audio-cache`. Interrupted and abandoned
-downloads therefore do not become persistent cache entries.
+the completed file moves into `audio-cache` by atomic rename. If the move fails
+(for example, across volumes), the player stages a copy beside the destination
+before replacing it. Readers opening a file ID cannot see a partial copy.
+Publication and eviction run on a blocking worker. A bounded cache and its
+clones serialize final renames, removals and eviction accounting. Downloading,
+copying to a staging file and reading a cache hit stay outside that writer
+lock. The player store keeps a weak reference to the shared index. If a
+publication outlives its session, reopening rebuilds that same index under
+the writer lock with the new limit. A clear also uses this index when the
+writer is the last owner. Active staging paths are registered under the
+lock and excluded from inventory and deletion until the copy is published
+or discarded. Once the last cache handle drops, the index is freed.
+
+Each path has one eviction record containing access time and size.
+Equal timestamps favor reclaiming the larger file first. A missing file
+releases its budget. Other deletion failures keep the record for a later
+retry and report the error.
 
 The cache limit is the `audioCacheGb` setting. When a completed file pushes it over the
 limit, the least-recently-used entries are removed until it fits. Hits update the
 in-process access order. After relaunch, that order is reconstructed from
-filesystem access time, with modification or creation time as fallbacks, so
-eviction is LRU-like rather than a durable exact playback history.
+filesystem access time, with modification or creation time as fallbacks.
+The scan reads metadata from each directory entry and moves its path into
+the eviction index. A symlink or unexpected change to a non-file at the
+metadata check aborts inventory before eviction. Access times give an
+approximation of playback history.
 
 Cache identity is independent of Retune's library and search projections. Both
 reuse the same entry when Spotify resolves them to the same `FileId`; a different
@@ -646,8 +664,20 @@ Cached files are named by `FileId` alone, so `audio-cache-qualities` beside the
 cache records which quality settings play each file, taken from the format list
 of every played track. A format that several settings fall back to belongs to all
 of them. Files without a record are never counted or cleared as another quality.
+Quality-specific operations recognize cache IDs only when the directory contains
+two hex digits and the filename contains the remaining 38. Other names still
+count toward total usage.
 Records for files no longer cached are dropped when a session opens the cache.
-Losing the file only leaves cached audio unidentified until it is played again.
+A snapshot starts with a generation identifier. Older snapshots without one
+are read as before and upgraded on the next change. New IDs accumulate in
+`audio-cache-qualities.delta`, an atomically replaced file of up to 128 rows.
+Only a matching generation is applied. The next addition beyond that limit,
+pruning, or expanding the quality mask of a snapshot entry writes a new full
+snapshot. This makes the old delta harmless even after interruption. Losing
+a delta can leave new IDs unidentified until playback, but cannot hide an
+additional quality for a shared snapshot entry. Failed writes trigger a full
+snapshot retry on the next record or prune. Both files use the same file and
+parent synchronization as other atomic app-data writes.
 
 ## OAuth token security
 
