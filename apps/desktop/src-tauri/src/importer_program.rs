@@ -6,6 +6,7 @@ use crate::{
     external_links, language,
     lastfm_import::commands::build_importer_window,
     main_events::{ImporterPlayback, SpotifyPlayRequest},
+    menu::install_importer_menu,
 };
 use retune_app::api::PlayerStateEvent;
 use serde::Deserialize;
@@ -194,9 +195,8 @@ impl Frontend {
         let (this, window) = (Arc::clone(self), window.clone());
         tauri::async_runtime::spawn(async move {
             if let Ok(appearance) = this.appearance().await {
-                language::show(appearance["language"].as_str());
-                if let Some(window) = window.get_webview_window(WINDOW) {
-                    let _ = window.set_title(&text!("title-importer"));
+                if language::show(appearance["language"].as_str()) {
+                    translate_shell(&window);
                 }
                 tell(&window, "appearance-changed", appearance);
             }
@@ -264,6 +264,16 @@ impl Frontend {
 
 fn null() -> Box<RawValue> {
     RawValue::from_string("null".into()).expect("null is JSON")
+}
+
+/// The window translates what is in it. The menu and the title are ours.
+fn translate_shell(app: &tauri::AppHandle) {
+    if let Err(error) = install_importer_menu(app) {
+        log::warn!("Could not translate the menu: {error}");
+    }
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.set_title(&text!("title-importer"));
+    }
 }
 
 fn tell(app: &tauri::AppHandle, event: &str, payload: impl serde::Serialize + Clone) {
@@ -459,6 +469,7 @@ pub(crate) fn run(mut context: tauri::Context) {
         .setup(move |app| {
             let chosen = language::passed_on();
             language::show(chosen.as_deref());
+            install_importer_menu(app.handle())?;
             build_importer_window(app.handle(), chosen.as_deref())?;
             show(app.handle());
             let app = app.handle().clone();

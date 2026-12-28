@@ -12,6 +12,7 @@ mod lastfm_import;
 mod library_commands;
 mod library_track_commands;
 mod main_events;
+mod menu;
 mod playback_commands;
 mod playlist_commands;
 mod settings_commands;
@@ -339,21 +340,6 @@ fn install_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Resul
     let preferences = MenuItemBuilder::with_id("preferences", text!("menu-preferences"))
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
-    let app_menu = SubmenuBuilder::new(app, "Retune")
-        .item(&preferences)
-        .separator()
-        .hide_with_text(text!("menu-hide"))
-        .hide_others_with_text(text!("menu-hide-others"))
-        .show_all_with_text(text!("menu-show-all"))
-        .separator()
-        .quit_with_text(text!("menu-quit"))
-        .build()?;
-    let window_menu = SubmenuBuilder::new(app, text!("menu-window"))
-        .minimize_with_text(text!("menu-minimize"))
-        .maximize_with_text(text!("menu-maximize"))
-        .separator()
-        .close_window_with_text(text!("menu-close-window"))
-        .build()?;
     let get_info = MenuItemBuilder::with_id("get_info", text!("menu-get-info"))
         .accelerator("CmdOrCtrl+I")
         .build(app)?;
@@ -372,15 +358,6 @@ fn install_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Resul
         .separator()
         .text("restore_library", text!("menu-restore"))
         .text("merge_library", text!("menu-merge"))
-        .build()?;
-    let edit = SubmenuBuilder::new(app, text!("menu-edit"))
-        .undo_with_text(text!("menu-undo"))
-        .redo_with_text(text!("menu-redo"))
-        .separator()
-        .cut_with_text(text!("menu-cut"))
-        .copy_with_text(text!("menu-copy"))
-        .paste_with_text(text!("menu-paste"))
-        .select_all_with_text(text!("menu-select-all"))
         .build()?;
     let zoom_in = MenuItemBuilder::with_id("zoom_in", text!("menu-zoom-in"))
         .accelerator("CmdOrCtrl+=")
@@ -455,13 +432,13 @@ fn install_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Resul
         .text("about_retune", text!("menu-about"))
         .build()?;
     let menu = MenuBuilder::new(app).items(&[
-        &app_menu,
+        &menu::app(app, Some(&preferences))?,
         &file,
-        &edit,
+        &menu::edit(app)?,
         &view,
         &controls,
         &account,
-        &window_menu,
+        &menu::window(app)?,
     ]);
     let menu = menu.item(&help).build()?;
     app.set_menu(menu)?;
