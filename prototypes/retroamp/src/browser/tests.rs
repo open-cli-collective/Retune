@@ -1065,23 +1065,15 @@ fn a_larger_library_shows_more_of_it() {
 /// In the made-up language, whatever has no brackets around it is not translated.
 fn untranslated(rig: &mut Rig) -> Vec<String> {
     // Names, and what is written on the buttons of the player.
-    const KEPT: [&str; 10] = [
-        "RETROAMP",
-        "RETUNE",
-        "SPOTIFY",
-        "Spotify",
-        "ML",
-        "FM",
-        "PL",
-        "ENGLISH",
-        "PSEUDO (EN-XA)",
-        "DEUTSCH",
-    ];
+    const KEPT: [&str; 7] = ["RETROAMP", "RETUNE", "SPOTIFY", "Spotify", "ML", "FM", "PL"];
+    let languages = crate::language::Language::all;
+    let named = |text: &str| languages().iter().any(|language| language.name() == text);
+    let kept = |text: &str| KEPT.contains(&text) || named(text);
     let mut drawn: Vec<_> = rig.drawn().into_keys().collect();
     let date = |text: &str| chrono::NaiveDate::parse_from_str(text, "%b %d, %Y").is_ok();
     drawn.retain(|text| {
         let words = text.contains(char::is_alphabetic) && !date(text);
-        words && !text.contains('[') && !KEPT.contains(&text.as_str())
+        words && !text.contains('[') && !kept(text)
     });
     drawn
 }

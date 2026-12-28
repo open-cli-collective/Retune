@@ -29,29 +29,30 @@ pub enum Language {
 }
 
 impl Language {
+    /// In the order of their own names, as the menu shows them.
     pub fn all() -> &'static [Self] {
+        const ALL: &[Language] = &[Language::German, Language::English, Language::Pseudo];
         match cfg!(debug_assertions) {
-            true => &[Self::English, Self::German, Self::Pseudo],
-            false => &[Self::English, Self::German],
+            true => ALL,
+            false => &ALL[..ALL.len() - 1],
         }
     }
 
-    /// As the setting has it.
+    /// Its tag, as the setting has it, and what it calls itself.
+    fn about(self) -> (&'static str, &'static str) {
+        match self {
+            Self::English => ("en", "ENGLISH"),
+            Self::German => ("de", "DEUTSCH"),
+            Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)"),
+        }
+    }
+
     pub fn tag(self) -> &'static str {
-        match self {
-            Self::English => "en",
-            Self::German => "de",
-            Self::Pseudo => "en-XA",
-        }
+        self.about().0
     }
 
-    /// What it calls itself.
     pub fn name(self) -> &'static str {
-        match self {
-            Self::English => "ENGLISH",
-            Self::German => "DEUTSCH",
-            Self::Pseudo => "PSEUDO (EN-XA)",
-        }
+        self.about().1
     }
 
     /// The one for this tag, such as German for `de-AT`.
@@ -283,10 +284,12 @@ mod tests {
     use fluent_syntax::{ast, parser};
     use std::collections::{BTreeMap, BTreeSet};
 
-    const FILES: [(&str, &str); 2] = [
-        ("en", include_str!("../i18n/en/retroamp.ftl")),
-        ("de", include_str!("../i18n/de/retroamp.ftl")),
-    ];
+    /// The file of every language that has one of its own.
+    fn files() -> impl Iterator<Item = (&'static str, BTreeMap<String, Text>)> {
+        let own = Language::all().iter();
+        let own = own.filter(|&&language| language != Language::Pseudo);
+        own.map(|language| (language.tag(), texts(language.tag())))
+    }
 
     struct Text {
         /// Each way to say it, without its values.
@@ -337,8 +340,12 @@ mod tests {
         said
     }
 
-    fn texts(file: &str) -> BTreeMap<String, Text> {
-        let file = parser::parse(file.to_owned()).expect("no mistakes in the file");
+    fn texts(tag: &str) -> BTreeMap<String, Text> {
+        let file = Files::get(&format!("{tag}/retroamp.ftl")).expect("a file");
+        let file = String::from_utf8(file.data.into()).unwrap();
+        let file = parser::parse(file)
+            .map_err(|(_, mistakes)| mistakes)
+            .expect(tag);
         let messages: Vec<_> = file
             .body
             .into_iter()
@@ -369,9 +376,8 @@ mod tests {
 
     #[test]
     fn every_language_says_everything_with_the_same_values() {
-        let english = texts(FILES[0].1);
-        for (tag, file) in FILES {
-            let there = texts(file);
+        let english = texts("en");
+        for (tag, there) in files() {
             let names = |texts: &BTreeMap<String, Text>| texts.keys().cloned().collect::<Vec<_>>();
             assert_eq!(names(&there), names(&english), "{tag}");
             for (id, text) in &there {
@@ -386,11 +392,11 @@ mod tests {
 
     #[test]
     fn no_text_has_more_letters_than_its_place_has_room_for() {
-        let english = texts(FILES[0].1);
+        let english = texts("en");
         let limits = english.values().filter(|text| text.most.is_some());
         assert!(limits.count() > 100, "the notes are read");
-        for (tag, file) in FILES {
-            for (id, text) in texts(file) {
+        for (tag, there) in files() {
+            for (id, text) in there {
                 let longest = text.said.iter().map(|said| said.chars().count()).max();
                 let room = english[&id].most.unwrap_or(usize::MAX);
                 assert!(
@@ -408,7 +414,7 @@ mod tests {
         assert_eq!(serving("de-AT"), Some("de"));
         assert_eq!(serving("en-GB"), Some("en"));
         assert_eq!(serving("en-XA"), Some("en-XA"));
-        assert_eq!(serving("fr"), None);
+        assert_eq!(serving("sv"), None);
         assert_eq!(serving("not a tag"), None);
     }
 
@@ -417,7 +423,7 @@ mod tests {
         assert!(choose(Some("de-AT")));
         assert!(!choose(Some("de")));
         assert!(
-            choose(Some("fr")),
+            choose(Some("sv")),
             "the system has none in tests, so English"
         );
         assert!(!choose(None));
