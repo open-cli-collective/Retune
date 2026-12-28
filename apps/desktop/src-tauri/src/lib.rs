@@ -434,7 +434,10 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         let retune = CheckMenuItemBuilder::with_id("player_retune", "Retune")
             .checked(true)
             .build(app)?;
-        let retroamp = CheckMenuItemBuilder::with_id("player_retroamp", "Retroamp").build(app)?;
+        // Items are checked unless they say otherwise.
+        let retroamp = CheckMenuItemBuilder::with_id("player_retroamp", "Retroamp")
+            .checked(false)
+            .build(app)?;
         let player = SubmenuBuilder::new(app, "Player")
             .items(&[&retune, &retroamp])
             .build()?;
