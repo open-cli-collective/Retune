@@ -11,6 +11,7 @@ tracks = { $count ->
 }
 tracks-and-length = { tracks }, { $length }
 hours-and-minutes = { $hours }:{ $minutes } h
+list-comma = { ", " }
 playlist-not-shared = Spotify gibt die Titel dieser Playlist nicht frei
 today = Heute
 yesterday = Gestern

@@ -24,6 +24,8 @@ tracks = { $count ->
 tracks-and-length = { tracks }, { $length }
 # How long a list plays when it is more than an hour, such as "2h 05m". Minutes always have two digits.
 hours-and-minutes = { $hours }h { $minutes }m
+# Between the parts of a list in a sentence or line, such as "MPEG audio file, 320 kbps".
+list-comma = { ", " }
 # A list or column of the user's own playlists cannot be opened, because Spotify keeps its tracks to itself.
 playlist-not-shared = Spotify does not share this playlist's tracks
 # In the column of when a track was played or added.

@@ -129,7 +129,7 @@ fn partial(progress: &[SectionProgress], quota_exhausted: bool, resume_at: Optio
     let progress: Vec<_> = progress.iter().map(part).collect();
     t!(
         "sync-partial-progress",
-        progress = progress.join(", "),
+        progress = progress.join(&t!("list-comma")),
         next = next
     )
 }

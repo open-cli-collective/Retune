@@ -93,7 +93,7 @@ fn sources(from: &LibrarySources) -> String {
     if !from.membership_known && !from.local_file {
         sources.push(t!("from-unknown"));
     }
-    sources.join(", ")
+    sources.join(&t!("list-comma"))
 }
 
 /// What the list knew. For a track of the library, only until that is read.
@@ -153,7 +153,10 @@ fn inside(track: Track, info: TrackInfoView) -> Shown {
         line(t!("info-genre"), genre),
         line(t!("info-time"), minutes(track.duration_secs)),
         line(t!("info-released"), track.release_date.unwrap_or_default()),
-        line(t!("info-kind"), kind.collect::<Vec<_>>().join(", ")),
+        line(
+            t!("info-kind"),
+            kind.collect::<Vec<_>>().join(&t!("list-comma")),
+        ),
         line(t!("info-plays"), info.play_count.to_string()),
         line(t!("info-last-played"), played),
         line(t!("info-added"), added),
