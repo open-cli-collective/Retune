@@ -220,6 +220,27 @@ Status line (Desktop): *Synchronisiert vor {sinceSync}*, *Nächste
 Synchronisierung in {untilSync}*, *Noch nie synchronisiert*. Durations inside
 should be German (*2 Std. 5 Min.*), not *2h 5m*.
 
+## Last.fm importer (Desktop, Dec 2026)
+
+| English | German | Notes |
+| --- | --- | --- |
+| batch (one album or group of tracks to review) | Stapel | *Stapel archivieren / ignorieren / überspringen / fortsetzen*; *Eigener Stapel* |
+| import queue | Warteschlange | |
+| accept (user approves a batch) / apply (written to the library) | annehmen / übernehmen | *Alle Importe annehmen*; *Retry Apply* → *Erneut übernehmen* (button name, quoted the same in messages) |
+| match (noun) / map, mapped / unmapped | Zuordnung / zuordnen, zugeordnet / nicht zugeordnet | *Treffer* stays reserved for search results |
+| source track / row (a Last.fm track) | Last.fm-Titel / Last.fm-Zeile | |
+| count merge (several Last.fm names → one Spotify track) | Zusammenzählung; label *ZUSAMMENGEZÄHLT* | |
+| play-count strategy: Sum / Use highest / Zero | Zählweise: *Summe* / *Höchsten Wert* / *Null* | |
+| historical play counts | frühere Wiedergabezahlen | |
+| confidence: Likely / Low / Unmatched / Multiple matches | Wahrscheinlich / Unsicher / Nicht zugeordnet / Mehrere Möglichkeiten | |
+| release kinds: Same songs / Superset / Unclassified | Gleiche Titel / Mehr Titel / Unklar | |
+| show/hide flow | Herkunft zeigen / ausblenden | |
+| control mode, native controls | Tastatursteuerung, Bedienelemente | |
+| Singles (batch of tracks without album) | Einzeltitel | |
+| additional matches (adding an album) | *Zusätzliche Zuordnungen: {change}* | Not "knapp": it counts extra matches. |
+| followers | *Follower: {count}* | Works with short numbers such as 1,2 Mio. |
+| `{label}:` | `{label}:` | |
+
 ## Avoid
 
 - *Track*, *Song*, *Wiedergabeliste*, *Künstler* (one name per thing: see table).
