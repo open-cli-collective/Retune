@@ -634,7 +634,14 @@ before replacing it. Readers opening a file ID cannot see a partial copy.
 Publication and eviction run on a blocking worker. A bounded cache and its
 clones serialize final renames, removals and eviction accounting. Downloading,
 copying to a staging file and reading a cache hit stay outside that writer
-lock. Each path has one eviction record containing access time and size.
+lock. The player store keeps a weak reference to the shared index. If a
+publication outlives its session, reopening rebuilds that same index under
+the writer lock with the new limit. A clear also uses this index when the
+writer is the last owner. Active staging paths are registered under the
+lock and excluded from inventory and deletion until the copy is published
+or discarded. Once the last cache handle drops, the index is freed.
+
+Each path has one eviction record containing access time and size.
 Equal timestamps favor reclaiming the larger file first. A missing file
 releases its budget. Other deletion failures keep the record for a later
 retry and report the error.

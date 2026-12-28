@@ -9,7 +9,10 @@ use std::{
     task::Poll,
 };
 
-use librespot_core::{cache::Cache, FileId};
+use librespot_core::{
+    cache::{AudioCacheOwner, Cache},
+    FileId,
+};
 
 use super::audio_quality::{parse_id, QualityIndex};
 
@@ -29,15 +32,15 @@ pub struct AudioCacheUsage {
 pub(super) struct AudioCacheStore {
     app_data_dir: Option<PathBuf>,
     qualities: Arc<QualityIndex>,
-    gate: Arc<tokio::sync::Mutex<()>>,
+    gate: Arc<tokio::sync::Mutex<Option<AudioCacheOwner>>>,
 }
 
 impl AudioCacheStore {
     pub(super) fn new(app_data_dir: Option<PathBuf>) -> Self {
         Self {
             qualities: Arc::new(QualityIndex::new(app_data_dir.clone())),
+            gate: Arc::new(tokio::sync::Mutex::new(app_data_dir.as_deref().map(owner))),
             app_data_dir,
-            gate: Arc::default(),
         }
     }
 
@@ -96,13 +99,13 @@ impl AudioCacheStore {
 pub(super) struct Turn {
     app_data_dir: Option<PathBuf>,
     qualities: Arc<QualityIndex>,
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: tokio::sync::OwnedMutexGuard<Option<AudioCacheOwner>>,
 }
 
 impl Turn {
     pub(super) async fn open(self, limit_gb: u16) -> Option<Cache> {
         let qualities = Arc::clone(&self.qualities);
-        self.run(move |dir| Ok(open(dir, limit_gb, &qualities)))
+        self.run(move |_, owner| Ok(open(owner, limit_gb, &qualities)))
             .await
             .unwrap_or_else(|error| {
                 log::warn!("Audio cache unavailable: {error}");
@@ -114,15 +117,14 @@ impl Turn {
     /// Returns `None` when there is no cache directory.
     pub(super) async fn run<T: Send + 'static>(
         self,
-        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+        work: impl FnOnce(&Path, &AudioCacheOwner) -> io::Result<T> + Send + 'static,
     ) -> io::Result<Option<T>> {
         let Some(dir) = self.app_data_dir else {
             return Ok(None);
         };
         tokio::task::spawn_blocking(move || {
             // Owned by the job, which outlives a cancelled caller.
-            let _guard = self.guard;
-            work(&dir)
+            work(&dir, self.guard.as_ref().expect("configured audio cache"))
         })
         .await
         .map_err(io::Error::other)?
@@ -130,21 +132,26 @@ impl Turn {
     }
 }
 
-/// Opens the cache. librespot evicts least recently used files down to the
-/// limit here and after every later save, but cannot change a live limit. The
-/// inventory scan rejects symlinks before eviction.
-pub(super) fn open(app_data_dir: &Path, limit_gb: u16, qualities: &QualityIndex) -> Option<Cache> {
-    let (cache, files) = open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)?;
+fn owner(dir: &Path) -> AudioCacheOwner {
+    AudioCacheOwner::new(dir.join(DIRECTORY))
+}
+
+/// Reuse the publication gate and index while a previous writer still exists.
+pub(super) fn open(
+    owner: &AudioCacheOwner,
+    limit_gb: u16,
+    qualities: &QualityIndex,
+) -> Option<Cache> {
+    let (cache, files) = open_with_limit(owner, u64::from(limit_gb) * GIB)?;
     // Files evicted just now are forgotten the next time.
     qualities.prune(&files);
     Some(cache)
 }
 
 /// Also returns the files that were cached before any eviction.
-fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<(Cache, HashSet<FileId>)> {
-    let audio_path = app_data_dir.join(DIRECTORY);
+fn open_with_limit(owner: &AudioCacheOwner, limit: u64) -> Option<(Cache, HashSet<FileId>)> {
     let mut files = HashSet::new();
-    match Cache::new_audio_with_inventory(&audio_path, limit, |path| {
+    match owner.open(limit, |path| {
         files.extend(file_id(path));
     }) {
         Ok(cache) => Some((cache, files)),
@@ -223,6 +230,10 @@ pub(super) fn clear(
                 };
             }
         }
+        // A fallback publication has no FileId until its final rename.
+        if live.is_some_and(|cache| cache.is_staging_file(&path)) {
+            return Ok(());
+        }
         match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -279,11 +290,11 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     fn open(dir: &Path, limit_gb: u16) -> Option<Cache> {
-        super::open(dir, limit_gb, &QualityIndex::new(None))
+        super::open(&owner(dir), limit_gb, &QualityIndex::new(None))
     }
 
     fn open_with_limit(dir: &Path, limit: u64) -> Option<Cache> {
-        super::open_with_limit(dir, limit).map(|(cache, _)| cache)
+        super::open_with_limit(&owner(dir), limit).map(|(cache, _)| cache)
     }
 
     #[test]
@@ -311,7 +322,7 @@ mod tests {
             (AudioFileFormat::OGG_VORBIS_96, 2),
         ]));
 
-        super::open(dir.path(), 1, &qualities).unwrap();
+        super::open(&owner(dir.path()), 1, &qualities).unwrap();
 
         let known = qualities.known();
         assert!(known.is_other_quality(FileId([1; 20]), 96));
@@ -362,6 +373,33 @@ mod tests {
         let empty = clear(dir.path(), None, false, is_other).unwrap();
         assert_eq!(empty, AudioCacheUsage::default());
         assert_eq!(empty, usage(dir.path(), is_other).unwrap());
+    }
+
+    #[test]
+    fn full_clear_and_reopen_preserve_a_staged_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = owner(dir.path());
+        let writer = owner.open(1000, |_| {}).unwrap();
+        let old = save(&writer, 1, 12);
+        // The second read happens with the temporary file already open.
+        let action = || {
+            let live = owner.active().unwrap();
+            clear(dir.path(), Some(&live), false, |_| false).unwrap();
+            assert!(!old.exists());
+            let (_, inventory) = super::open_with_limit(&owner, 10).unwrap();
+            assert!(inventory.is_empty());
+        };
+        struct DuringCopy<F>(Option<F>);
+        impl<F: FnOnce()> io::Read for DuringCopy<F> {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.0.take().unwrap()();
+                Ok(0)
+            }
+        }
+        use io::Read;
+        let mut contents = (&b"payload"[..]).chain(DuringCopy(Some(action)));
+        let path = writer.save_file(FileId([2; 20]), &mut contents).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"payload");
     }
 
     #[test]
@@ -449,7 +487,7 @@ mod tests {
         let store = AudioCacheStore::new(Some(dir.path().to_owned()));
         let (started, running) = tokio::sync::oneshot::channel();
         let (finish, finished) = std::sync::mpsc::channel::<()>();
-        let mut work = Box::pin(store.turn().await.run(move |_| {
+        let mut work = Box::pin(store.turn().await.run(move |_, _| {
             started.send(()).unwrap();
             finished.recv().unwrap();
             Ok(())
@@ -540,7 +578,7 @@ fn measure_audio_cache_open() {
     let mut times = Vec::new();
     for _ in 0..11 {
         let now = Instant::now();
-        let (_cache, files) = open_with_limit(dir.path(), GIB).unwrap();
+        let (_cache, files) = open_with_limit(&owner(dir.path()), GIB).unwrap();
         times.push(now.elapsed().as_micros());
         assert_eq!(files.len(), 10_000);
     }

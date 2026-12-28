@@ -922,7 +922,8 @@ impl Playback {
             return Err("The streaming quality has changed".into());
         }
         let qualities = self.audio_cache.qualities();
-        turn.run(move |dir| {
+        turn.run(move |dir, owner| {
+            let live = live.or_else(|| owner.active());
             let known = qualities.known();
             let is_other = |file| known.is_other_quality(file, bitrate);
             audio_cache::clear(dir, live.as_ref(), only_other_qualities, is_other)
@@ -949,9 +950,9 @@ impl Playback {
             .cache_gb;
         let qualities = self.audio_cache.qualities();
         if let Err(error) = turn
-            .run(move |dir| {
+            .run(move |_, owner| {
                 // Dropped here, as freeing a large index is slow.
-                drop(audio_cache::open(dir, limit_gb, &qualities));
+                drop(audio_cache::open(owner, limit_gb, &qualities));
                 Ok(())
             })
             .await
