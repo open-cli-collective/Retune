@@ -490,7 +490,7 @@ impl Sink for SpotifySink {
     }
 
     // A rapid resume can already have released the hold by the time the
-    // player processes the pause. Only a terminal stop should drain.
+    // player processes the pause. Only natural completion should drain.
     fn pause(&mut self) -> SinkResult<()> {
         self.output.pause();
         Ok(())
@@ -847,6 +847,11 @@ mod tests {
                 Ok(())
             }
 
+            fn stop(&mut self) -> SinkResult<()> {
+                let _ = self.0.send("drain");
+                Ok(())
+            }
+
             fn discard_pending(&mut self) {
                 let _ = self.0.send("discard");
             }
@@ -874,6 +879,15 @@ mod tests {
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "discard");
         assert_eq!(rx.try_recv().unwrap(), "pause");
+        assert!(rx.try_recv().is_err());
+
+        // The ordinary stop used at natural completion still drains.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_directory, player, mut events) = player_for_fixture(FullSink(tx));
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        player.stop();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "drain");
         assert!(rx.try_recv().is_err());
     }
 

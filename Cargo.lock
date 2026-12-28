@@ -2718,7 +2718,7 @@ dependencies = [
 [[package]]
 name = "librespot-audio"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?rev=a4b387e7cc55b168983bc396ddca14fe8c848406#a4b387e7cc55b168983bc396ddca14fe8c848406"
+source = "git+https://github.com/rianjs/librespot?rev=e18adbfbfba17404a72123b89124d28613f2b3e1#e18adbfbfba17404a72123b89124d28613f2b3e1"
 dependencies = [
  "aes",
  "bytes",
@@ -2737,7 +2737,7 @@ dependencies = [
 [[package]]
 name = "librespot-core"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?rev=a4b387e7cc55b168983bc396ddca14fe8c848406#a4b387e7cc55b168983bc396ddca14fe8c848406"
+source = "git+https://github.com/rianjs/librespot?rev=e18adbfbfba17404a72123b89124d28613f2b3e1#e18adbfbfba17404a72123b89124d28613f2b3e1"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2793,7 +2793,7 @@ dependencies = [
 [[package]]
 name = "librespot-metadata"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?rev=a4b387e7cc55b168983bc396ddca14fe8c848406#a4b387e7cc55b168983bc396ddca14fe8c848406"
+source = "git+https://github.com/rianjs/librespot?rev=e18adbfbfba17404a72123b89124d28613f2b3e1#e18adbfbfba17404a72123b89124d28613f2b3e1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2810,7 +2810,7 @@ dependencies = [
 [[package]]
 name = "librespot-oauth"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?rev=a4b387e7cc55b168983bc396ddca14fe8c848406#a4b387e7cc55b168983bc396ddca14fe8c848406"
+source = "git+https://github.com/rianjs/librespot?rev=e18adbfbfba17404a72123b89124d28613f2b3e1#e18adbfbfba17404a72123b89124d28613f2b3e1"
 dependencies = [
  "log",
  "oauth2",
@@ -2823,7 +2823,7 @@ dependencies = [
 [[package]]
 name = "librespot-playback"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?rev=a4b387e7cc55b168983bc396ddca14fe8c848406#a4b387e7cc55b168983bc396ddca14fe8c848406"
+source = "git+https://github.com/rianjs/librespot?rev=e18adbfbfba17404a72123b89124d28613f2b3e1#e18adbfbfba17404a72123b89124d28613f2b3e1"
 dependencies = [
  "form_urlencoded",
  "futures-util",
@@ -2844,7 +2844,7 @@ dependencies = [
 [[package]]
 name = "librespot-protocol"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?rev=a4b387e7cc55b168983bc396ddca14fe8c848406#a4b387e7cc55b168983bc396ddca14fe8c848406"
+source = "git+https://github.com/rianjs/librespot?rev=e18adbfbfba17404a72123b89124d28613f2b3e1#e18adbfbfba17404a72123b89124d28613f2b3e1"
 dependencies = [
  "protobuf",
  "protobuf-codegen",

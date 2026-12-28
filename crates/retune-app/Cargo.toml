@@ -26,11 +26,11 @@ log = "0.4"
 unicode-normalization = "0.1"
 url = "2"
 protobuf = "3.7"
-librespot-audio = { git = "https://github.com/rianjs/librespot", rev = "a4b387e7cc55b168983bc396ddca14fe8c848406", default-features = false }
-librespot-core = { git = "https://github.com/rianjs/librespot", rev = "a4b387e7cc55b168983bc396ddca14fe8c848406", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-metadata = { git = "https://github.com/rianjs/librespot", rev = "a4b387e7cc55b168983bc396ddca14fe8c848406", default-features = false }
-librespot-protocol = { git = "https://github.com/rianjs/librespot", rev = "a4b387e7cc55b168983bc396ddca14fe8c848406", default-features = false }
-librespot-playback = { git = "https://github.com/rianjs/librespot", rev = "a4b387e7cc55b168983bc396ddca14fe8c848406", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-audio = { git = "https://github.com/rianjs/librespot", rev = "e18adbfbfba17404a72123b89124d28613f2b3e1", default-features = false }
+librespot-core = { git = "https://github.com/rianjs/librespot", rev = "e18adbfbfba17404a72123b89124d28613f2b3e1", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-metadata = { git = "https://github.com/rianjs/librespot", rev = "e18adbfbfba17404a72123b89124d28613f2b3e1", default-features = false }
+librespot-protocol = { git = "https://github.com/rianjs/librespot", rev = "e18adbfbfba17404a72123b89124d28613f2b3e1", default-features = false }
+librespot-playback = { git = "https://github.com/rianjs/librespot", rev = "e18adbfbfba17404a72123b89124d28613f2b3e1", default-features = false, features = ["rustls-tls-native-roots"] }
 cpal = "0.18.2"
 rtrb = "0.4"
 rand = "0.9"

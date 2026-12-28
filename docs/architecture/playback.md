@@ -433,7 +433,7 @@ the output immediately on pause. The player passes an explicit pause to
 the sink so it keeps its queue even when a rapid resume has already released
 the hold. If Play is already next in the command queue when the player
 receives Pause during playback, it reports both transitions without stopping
-the device. It never waits for a possible resume. A terminal stop drains
+the device. It never waits for a possible resume. A natural stop drains
 the last samples. The player discards the queue on its decoder thread
 before seeking. This keeps a delayed caller from discarding the first
 samples at the new position.
@@ -449,6 +449,9 @@ read waiting for network data. Pause, resume and automatic loads preserve
 transport order. Explicit stops and manual handoffs to files discard pending
 PCM on the player thread. Natural completion still drains the final samples.
 Stopping releases speculative downloads as well as the current decoder.
+Manual replacements can supersede a replay that is still seeking. The player
+still publishes one request ID per load so the reducer can match each intent.
+A subsequent scrub applies to the selected track and keeps its load alive.
 Both frontends share this behavior through retune-app. Spotify Connect
 and local files keep their own seek paths.
 
@@ -466,7 +469,14 @@ identities without populating lazy queue metadata. Single selection and hover
 do not fetch media. A canceled double-click can
 still fetch audio, but only the normal play command can start it. Busy
 controllers drop hints. The player has one preload slot, so a current
-automatic preload suggestion reserves it until the next actual load.
+automatic preload suggestion reserves it until the next actual load or stop.
+
+A speculative decoder can fetch the ranges it needs to open the track.
+Background read-ahead starts only on selection. The opening response can
+finish while the decoder requests the final Ogg page, sharing one bounded
+writer. At playback or resume the player multiplies the measured response
+time by the prefetch factor. If that estimate reaches the startup buffer
+duration, it requests the next window immediately without waiting for it.
 
 Near the end of a track, librespot asks Retune to preload the next item. The
 controller rejects stale generation, request, or URI signals, then selects the
