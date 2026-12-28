@@ -402,6 +402,15 @@ request a new playback window. An immediately queued resume keeps the
 same download policy. A paused track may therefore take longer to become
 a complete cache hit, especially if connectivity drops before resuming.
 
+If a foreground Ogg open has already taken 80 ms when its headers arrive,
+the fork also requests the last 65,307 bytes (one maximum-size Ogg page).
+This overlaps the decoder's end probe with the prefix and any outstanding
+key request. No timer delays a fast open. Cache hits, small files whose
+ranges would overlap, passthrough, preload hints and selections replacing
+another pending load skip this optimization. A switch after the request
+starts can still waste up to one tail. The ordinary range checks, retry
+and cancellation rules apply.
+
 During preparation, the fork measures how many bytes the reader uses
 between jumps. After a probe consumes at least one minimum request, a
 new, unreserved probe can request that span plus a quarter block, up to
