@@ -323,8 +323,6 @@ impl LocalBackend {
         let position_ms = u32::try_from(seconds.min(duration).saturating_mul(1000))
             .map_err(|_| "seek position out of range".to_string())?;
         runtime.player.seek(position_ms);
-        // Do not play out what is queued from before the seek.
-        runtime.output.discard();
         Ok(())
     }
 
@@ -462,6 +460,17 @@ impl SpotifySink {
 }
 
 impl Sink for SpotifySink {
+    fn arm_drain(&mut self, waker: &std::task::Waker, remaining: Option<Duration>) -> Duration {
+        self.output
+            .arm_refill(waker, remaining)
+            .unwrap_or_else(|| self.drain_interval())
+    }
+
+    fn drain_interval(&self) -> Duration {
+        // Fallback for outputs without a registered device callback.
+        Duration::from_millis(50)
+    }
+
     fn is_full(&self) -> bool {
         self.output.is_full()
     }
@@ -477,14 +486,27 @@ impl Sink for SpotifySink {
         Ok(())
     }
 
-    /// librespot stops its sink to pause and at the end of the last track. A
-    /// pause is held first, and keeps the queue for later.
+    // A rapid resume can already have released the hold by the time the
+    // player processes the pause. Only a terminal stop should drain.
+    fn pause(&mut self) -> SinkResult<()> {
+        self.output.pause();
+        Ok(())
+    }
+
     fn stop(&mut self) -> SinkResult<()> {
         self.output.drain();
         Ok(())
     }
 
-    fn write(&mut self, packet: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+    fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
+        self.write_reusable(packet, converter).map(drop)
+    }
+
+    fn write_reusable(
+        &mut self,
+        packet: AudioPacket,
+        _: &mut Converter,
+    ) -> SinkResult<Option<Vec<f64>>> {
         if let Some(error) = self.failure.take() {
             return Err(SinkError::NotConnected(error));
         }
@@ -497,7 +519,11 @@ impl Sink for SpotifySink {
         self.output.recover().map_err(SinkError::NotConnected)?;
         self.output
             .write(&self.samples, (NUM_CHANNELS.into(), SAMPLE_RATE))
-            .map_err(SinkError::OnWrite)
+            .map_err(SinkError::OnWrite)?;
+        Ok(match packet {
+            AudioPacket::Samples(data) => Some(data),
+            AudioPacket::Raw(_) => None,
+        })
     }
 }
 
@@ -709,6 +735,28 @@ mod tests {
     }
 
     #[test]
+    fn spotify_returns_the_decoder_allocation_after_copying_to_output() {
+        let mut sink = SpotifySink {
+            output: Output::for_test(Control::default(), Duration::from_millis(500), (2, 44_100)),
+            samples: Vec::new(),
+            failure: None,
+        };
+        let mut converter = Converter::new(None);
+        let samples = vec![0.25, -0.5, 0.75, 0.0];
+        let ptr = samples.as_ptr();
+        let mut returned = sink
+            .write_reusable(AudioPacket::Samples(samples), &mut converter)
+            .unwrap()
+            .unwrap();
+        assert_eq!(returned.as_ptr(), ptr);
+        returned.fill(0.0);
+        assert_eq!(sink.output.take_for_test(4), [0.25, -0.5, 0.75, 0.0]);
+        assert!(sink
+            .write_reusable(AudioPacket::Raw(vec![1]), &mut converter)
+            .is_err());
+    }
+
+    #[test]
     fn spotify_output_keeps_its_queue_for_a_pause_and_accepts_the_next_start() {
         let control = Control::default();
         let mut sink = SpotifySink {
@@ -724,10 +772,12 @@ mod tests {
             packets += 1;
         }
         assert_eq!(packets, 28);
+        assert!(sink.drain_interval() <= sink.output.queued() / 10);
 
         control.hold();
+        control.release(); // Resume was requested before pause reached the sink.
         let start = std::time::Instant::now();
-        sink.stop().unwrap();
+        sink.pause().unwrap();
         assert!(start.elapsed() < Duration::from_millis(100));
         assert!(sink.output.queued() >= Duration::from_millis(500));
         // The player starts its sink only once the sink has room.
@@ -774,6 +824,50 @@ mod tests {
         })
         .await
         .expect("the player reported the event");
+    }
+
+    #[tokio::test]
+    async fn full_sink_keeps_a_pause_and_discards_before_reporting_a_seek() {
+        struct FullSink(mpsc::UnboundedSender<&'static str>);
+
+        impl Sink for FullSink {
+            fn is_full(&self) -> bool {
+                true
+            }
+
+            fn drain_interval(&self) -> Duration {
+                Duration::from_secs(30)
+            }
+
+            fn pause(&mut self) -> SinkResult<()> {
+                let _ = self.0.send("pause");
+                Ok(())
+            }
+
+            fn discard_pending(&mut self) {
+                let _ = self.0.send("discard");
+            }
+
+            fn write(&mut self, _: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+                panic!("a full sink cannot accept audio");
+            }
+        }
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_directory, player, mut events) = player_for_fixture(FullSink(tx));
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        player.pause();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Paused { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "pause");
+        player.seek(250);
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "discard");
+        player.play();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        player.seek(500);
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "discard");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
