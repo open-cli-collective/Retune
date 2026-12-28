@@ -52,7 +52,7 @@ async fn commit_sync_state(
     cooldown_deadline: Option<u64>,
     session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
     commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
-) -> Result<SyncCommitReceipt, String> {
+) -> Result<SyncCommitReceipt, crate::message::UserMessage> {
     crate::spotify_sync::commit_sync_state(
         membership,
         library,

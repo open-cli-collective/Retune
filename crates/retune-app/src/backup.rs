@@ -5,6 +5,7 @@ use flate2::read::GzDecoder;
 use retune_core::{io::SCHEMA_VERSION, model::Library};
 use serde::{Deserialize, Serialize};
 
+use crate::message::{MessageCode, UserMessage};
 use crate::{
     lastfm::{
         importer::{self, normalize_restored_mappings, PersistedLastFmMappings},
@@ -114,17 +115,17 @@ struct BackupV1 {
 }
 
 pub(crate) fn write_export_with(
-    serialized: Result<Vec<u8>, String>,
+    serialized: Result<Vec<u8>, UserMessage>,
     write: impl FnOnce(&[u8]) -> std::io::Result<()>,
-) -> Result<(), String> {
-    write(&serialized?).map_err(|error| error.to_string())
+) -> Result<(), UserMessage> {
+    write(&serialized?).map_err(|error| error.to_string().into())
 }
 
 pub(crate) fn snapshot_export_aggregates(
     library: &LibraryState,
     settings: &SettingsState,
     playlists: &PlaylistState,
-) -> Result<(Library, Settings, PlaylistCache), String> {
+) -> Result<(Library, Settings, PlaylistCache), UserMessage> {
     let library = library.lock().expect("library mutex poisoned").clone();
     let settings = settings.snapshot();
     let playlists = playlists.snapshot()?;
@@ -136,7 +137,7 @@ pub fn export_with_settings(
     library: &Library,
     settings: &Settings,
     playlists: &PlaylistCache,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, UserMessage> {
     export_with_settings_and_mappings(library, settings, playlists, None)
 }
 
@@ -145,7 +146,7 @@ pub fn export_with_settings_and_mappings(
     settings: &Settings,
     playlists: &PlaylistCache,
     lastfm_mappings: Option<&PersistedLastFmMappings>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, UserMessage> {
     serde_json::to_vec(&BackupV1 {
         version: SCHEMA_VERSION,
         library: library.clone(),
@@ -153,14 +154,14 @@ pub fn export_with_settings_and_mappings(
         playlists: Some(playlists.clone()),
         lastfm_mappings: lastfm_mappings.cloned(),
     })
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string().into())
 }
 
 #[cfg(test)]
 pub fn import_with_settings(
     bytes: &[u8],
     restore: bool,
-) -> Result<(Library, Option<ExportSettings>, Option<PlaylistCache>), String> {
+) -> Result<(Library, Option<ExportSettings>, Option<PlaylistCache>), UserMessage> {
     import_with_settings_and_mappings(bytes, restore)
         .map(|(library, settings, playlists, _)| (library, settings, playlists))
 }
@@ -175,14 +176,11 @@ pub type ImportedBackup = (
 pub fn import_with_settings_and_mappings(
     bytes: &[u8],
     restore: bool,
-) -> Result<ImportedBackup, String> {
+) -> Result<ImportedBackup, UserMessage> {
     let json = decode_backup(bytes)?;
     let envelope: BackupV1 = serde_json::from_slice(&json).map_err(|error| error.to_string())?;
     if envelope.version == 0 || envelope.version > SCHEMA_VERSION {
-        return Err(format!(
-            "The backup version {} is unsupported.",
-            envelope.version
-        ));
+        return Err(format!("The backup version {} is unsupported.", envelope.version).into());
     }
     let settings = envelope.settings.filter(|_| restore);
     if let Some(settings) = &settings {
@@ -205,7 +203,7 @@ pub(crate) fn read_backup(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| error.to_string())
 }
 
-fn decode_backup(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decode_backup(bytes: &[u8]) -> Result<Vec<u8>, UserMessage> {
     if !bytes.starts_with(&[0x1f, 0x8b]) {
         return Ok(bytes.to_vec());
     }
@@ -234,7 +232,7 @@ pub fn commit_restore(
     imported_playlists: Option<PlaylistCache>,
     imported_lastfm_mappings: Option<PersistedLastFmMappings>,
     after_complete: impl FnOnce(RestoreRefresh),
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let library_restore = library.begin_restore()?;
     let settings_restore = crate::tasks::block_on(settings.begin_transaction())?;
     let playlist_restore = crate::tasks::block_on(playlists.begin_restore())?;
@@ -246,7 +244,7 @@ pub fn commit_restore(
         .map(|settings| {
             let mut next = before_settings.clone();
             settings.apply_to(&mut next)?;
-            Ok::<_, String>(next)
+            Ok::<_, UserMessage>(next)
         })
         .transpose()?;
     let after_mappings = imported_lastfm_mappings
@@ -273,7 +271,9 @@ pub fn commit_restore(
     let store = restore::RestoreStore::new(app_data_dir);
     let journal = crate::transaction::commit(&store, restore_mutations, journal, |record| {
         use crate::transaction::JournalStore;
-        store.replay(record).map_err(|error| error.to_string())
+        store
+            .replay(record)
+            .map_err(|error| MessageCode::ChangeNotSaved.saying(error.to_string()))
     })?;
 
     // Publish once, from the same durable snapshots on both success paths.
@@ -1036,9 +1036,9 @@ mod tests {
         // The first component reached disk, but the incomplete restore must
         // never be published to concurrent readers.
         assert_eq!(state.library.snapshot(), Library::new());
-        assert!(error.contains("Restore failed"));
-        assert!(error.contains("immediate recovery failed"));
-        assert!(error.contains("Restart Retune"));
+        assert!(error.message.contains("Restore failed"));
+        assert!(error.message.contains("immediate recovery failed"));
+        assert!(error.message.contains("Restart Retune"));
 
         assert!(state
             .library

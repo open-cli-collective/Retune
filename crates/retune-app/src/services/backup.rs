@@ -47,7 +47,6 @@ impl Services {
         })
         .await
         .map_err(|error| error.to_string())?
-        .map_err(Into::into)
     }
 
     /// Reads a backup without changing anything. With `replace` it will
@@ -63,7 +62,6 @@ impl Services {
         .await
         .map_err(|error| error.to_string())?
         .map(|contents| BackupImport { contents, replace })
-        .map_err(Into::into)
     }
 
     pub async fn apply_backup(self: &Arc<Self>, backup: BackupImport) -> Result<(), UserMessage> {
@@ -71,10 +69,9 @@ impl Services {
         crate::tasks::spawn_blocking(move || services.apply_backup_blocking(backup))
             .await
             .map_err(|error| error.to_string())?
-            .map_err(Into::into)
     }
 
-    fn apply_backup_blocking(self: &Arc<Self>, backup: BackupImport) -> Result<(), String> {
+    fn apply_backup_blocking(self: &Arc<Self>, backup: BackupImport) -> Result<(), UserMessage> {
         let (library, settings, playlists, lastfm_mappings) = backup.contents;
         if !backup.replace {
             self.library.mutate(|current| {

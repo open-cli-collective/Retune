@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
 
+use crate::message::{MessageCode, UserMessage};
 use crate::{
     durable_file::{atomic_write, durable_remove},
     store::{
@@ -93,8 +94,11 @@ impl Store {
         &self,
         journal: Journal,
         policy: &crate::restore_latch::RestoreMutationState,
-    ) -> Result<Journal, String> {
-        transaction::commit(self, policy, journal, |record| self.roll_forward(record))
+    ) -> Result<Journal, UserMessage> {
+        transaction::commit(self, policy, journal, |record| {
+            self.roll_forward(record)
+                .map_err(|error| MessageCode::ChangeNotSaved.saying(error))
+        })
     }
 
     pub fn recover(&self) -> Result<(), String> {
@@ -245,7 +249,7 @@ impl crate::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationState> 
         self,
         changes: crate::spotify_sync::Changes,
         policy: &crate::restore_latch::RestoreMutationState,
-    ) -> Result<(SpotifyLibraryState, Library, Settings), String> {
+    ) -> Result<(SpotifyLibraryState, Library, Settings), UserMessage> {
         #[cfg(test)]
         let store = if let Some((boundary, hook)) = self.hook {
             Store::pausing_before(&self.dir, boundary, hook)
@@ -514,7 +518,7 @@ mod tests {
         let policy = crate::restore_latch::RestoreMutationState::default();
         let error = store.commit(expected, &policy).unwrap_err();
         policy.ensure_allowed().unwrap();
-        assert!(error.contains("injected atomic-write failure"));
+        assert!(error.message.contains("injected atomic-write failure"));
         assert_eq!(store.load().unwrap(), Some(unrelated));
     }
 }

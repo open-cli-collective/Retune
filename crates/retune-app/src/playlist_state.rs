@@ -1,3 +1,4 @@
+use crate::message::{MessageCode, UserMessage};
 use crate::playlists::{PlaylistSession, PlaylistSnapshot};
 use std::sync::{Arc, Mutex};
 
@@ -16,12 +17,12 @@ fn save_playlist_candidate(
     current: &Mutex<PlaylistSession>,
     next: PlaylistCache,
     restore_mutations: &impl WritePolicy,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let existed_before = match store.exists() {
         Ok(existed) => existed,
         Err(error) => {
             restore_mutations.mark_recovery_required();
-            return Err(error);
+            return Err(MessageCode::ChangeNotSaved.saying(error));
         }
     };
     match store.save(&next) {
@@ -49,7 +50,7 @@ fn save_playlist_candidate(
                 Ok(Some(actual)) if actual == *before => {}
                 _ => restore_mutations.mark_recovery_required(),
             }
-            Err(message)
+            Err(MessageCode::ChangeNotSaved.saying(message))
         }
     }
 }
@@ -120,20 +121,22 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         }
     }
 
-    pub fn snapshot(&self) -> Result<PlaylistCache, String> {
+    pub fn snapshot(&self) -> Result<PlaylistCache, UserMessage> {
         self.read_snapshot().map(|cache| cache.as_ref().clone())
     }
 
-    pub fn read_snapshot(&self) -> Result<Arc<PlaylistCache>, String> {
+    pub fn read_snapshot(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
         self.versioned_snapshot().map(PlaylistSnapshot::into_cache)
     }
-    pub fn versioned_snapshot(&self) -> Result<PlaylistSnapshot, String> {
+    pub fn versioned_snapshot(&self) -> Result<PlaylistSnapshot, UserMessage> {
         self.current
             .lock()
             .expect("playlist mutex poisoned")
             .snapshot()
             .ok_or_else(|| {
-                "Playlist data must be refreshed from Spotify before it can be used again.".into()
+                MessageCode::PlaylistsOutdated.saying(
+                    "Playlist data must be refreshed from Spotify before it can be used again.",
+                )
             })
     }
     pub fn cached_library_tracks(&self, uris: &[String]) -> Vec<retune_core::model::NewTrack> {
@@ -142,12 +145,12 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         };
         crate::playlists::cached_library_tracks(&cache, uris)
     }
-    pub async fn begin_mutation(&self) -> Result<(PlaylistOperation, PlaylistCache), String> {
+    pub async fn begin_mutation(&self) -> Result<(PlaylistOperation, PlaylistCache), UserMessage> {
         let guard = Arc::clone(&self.mutation_gate).lock_owned().await;
         self.restore_mutations.ensure_allowed()?;
         let cache = self
             .read_snapshot()
-            .map_err(|_| "Playlist data must be refreshed from Spotify before another change.")?;
+            .map_err(|_| MessageCode::PlaylistsOutdated)?;
         Ok((
             PlaylistOperation {
                 _guard: guard,
@@ -158,7 +161,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         ))
     }
 
-    pub async fn begin_sync(&self) -> Result<(PlaylistOperation, Arc<PlaylistCache>), String> {
+    pub async fn begin_sync(&self) -> Result<(PlaylistOperation, Arc<PlaylistCache>), UserMessage> {
         let guard = Arc::clone(&self.mutation_gate).lock_owned().await;
         self.restore_mutations.ensure_allowed()?;
         Ok((
@@ -191,7 +194,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         &self,
         operation: PlaylistOperation,
         next: PlaylistCache,
-    ) -> Result<PlaylistOperation, String> {
+    ) -> Result<PlaylistOperation, UserMessage> {
         self.commit_guarded(operation, next, None, || Ok(())).await
     }
     pub(crate) async fn commit_guarded(
@@ -200,7 +203,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         next: PlaylistCache,
         session: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
         changed: impl FnOnce() -> Result<(), String> + Send + 'static,
-    ) -> Result<PlaylistOperation, String> {
+    ) -> Result<PlaylistOperation, UserMessage> {
         self.restore_mutations.ensure_allowed()?;
         let store = self.store.clone();
         let current = Arc::clone(&self.current);
@@ -228,7 +231,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         .map_err(|e| e.to_string())?
     }
 
-    pub async fn begin_restore(&self) -> Result<PlaylistRestore<'_, S, P>, String> {
+    pub async fn begin_restore(&self) -> Result<PlaylistRestore<'_, S, P>, UserMessage> {
         let mutation_guard = self.mutation_gate.lock().await;
         self.restore_mutations.ensure_allowed()?;
         Ok(PlaylistRestore {

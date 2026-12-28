@@ -339,7 +339,7 @@ fn album_updates_respect_artist_source_and_explicit_overrides() {
     state
         .edit_tracks(|lib| {
             lib.set_track_rating(second, Rating::new(2))
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string().into())
         })
         .unwrap();
     state.set_album_rating(key, Rating::new(4)).unwrap();
@@ -360,7 +360,7 @@ fn toggling_inclusion_patches_the_current_value_and_skips_no_ops() {
         state
             .edit_tracks(|lib| {
                 lib.set_track_enabled(id, enabled)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string().into())
             })
             .unwrap()
     };
@@ -426,7 +426,7 @@ fn rating_only_edits_keep_searches_but_changed_text_requires_rows() {
     state
         .edit_tracks(|lib| {
             lib.click_track_star(id, Rating::new(4).unwrap())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string().into())
         })
         .unwrap();
     state.record_play("file:///one", 123).unwrap();
@@ -1097,7 +1097,7 @@ fn batch_edit_with_unknown_id_is_atomic() {
     )
     .unwrap_err();
 
-    assert!(error.contains(&u64::MAX.to_string()));
+    assert!(error.message.contains(&u64::MAX.to_string()));
     assert_eq!(library, before);
 }
 

@@ -72,7 +72,10 @@ impl FirstView {
     }
 }
 
-pub(crate) fn validate_browse_input(sel: &SelectionDto, query: Option<&str>) -> Result<(), String> {
+pub(crate) fn validate_browse_input(
+    sel: &SelectionDto,
+    query: Option<&str>,
+) -> Result<(), UserMessage> {
     for (label, values) in [
         ("Genre selection", sel.cat.as_slice()),
         ("Artist selection", sel.art.as_slice()),

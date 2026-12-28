@@ -191,6 +191,24 @@ async fn rate_limited_removal_persists_typed_deadline_and_source() {
 }
 
 #[test]
+fn a_refused_write_keeps_why_it_was_refused() {
+    use crate::message::{MessageCode, UserMessage};
+    let reason = |error: std::io::Error| {
+        let failure = super::SpotifyActionFailure::from(crate::store::StoreError::Io(error));
+        failure.into_message().reason
+    };
+    let refused = UserMessage::from(MessageCode::RecoveryRequired);
+    assert_eq!(
+        reason(std::io::Error::other(refused)),
+        MessageCode::RecoveryRequired
+    );
+    assert_eq!(
+        reason(std::io::Error::other("disk full")),
+        MessageCode::ChangeNotSaved
+    );
+}
+
+#[test]
 fn store_io_source_remains_discoverable_through_action_failure() {
     let failure = super::SpotifyActionFailure::from(crate::store::StoreError::Io(
         std::io::Error::other("disk unavailable"),

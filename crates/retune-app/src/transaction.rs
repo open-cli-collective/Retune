@@ -1,5 +1,6 @@
 //! Cross-file redo transactions. The caller holds all component gates throughout
 //! recovery. Hosts provide durable writes and the component-specific adapters.
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
@@ -93,16 +94,18 @@ pub fn commit<S: JournalStore>(
     store: &S,
     policy: &impl crate::persistence::WritePolicy,
     mut record: S::Record,
-    apply: impl FnOnce(&S::Record) -> Result<(), String>,
-) -> Result<S::Record, String> {
+    apply: impl FnOnce(&S::Record) -> Result<(), UserMessage>,
+) -> Result<S::Record, UserMessage> {
     policy.ensure_allowed()?;
     *S::phase(&mut record) = Phase::Applying;
     let (began, primary) = match store.save(&record) {
-        Err(error) => (false, error.to_string()),
+        Err(error) => (false, MessageCode::ChangeNotSaved.saying(error.to_string())),
         Ok(()) => {
             let result = apply(&record).and_then(|()| {
                 *S::phase(&mut record) = Phase::Complete;
-                store.save(&record).map_err(|error| error.to_string())
+                store
+                    .save(&record)
+                    .map_err(|error| MessageCode::ChangeNotSaved.saying(error.to_string()))
             });
             match result {
                 Ok(()) => {
@@ -126,5 +129,5 @@ pub fn commit<S: JournalStore>(
         Err(error) => error.to_string(),
     };
     policy.mark_recovery_required();
-    Err(format!("{} failed ({primary}) and immediate recovery failed ({reason}). Restart Retune to recover before making more changes.", S::NAME))
+    Err(MessageCode::RecoveryRequired.saying(format!("{} failed ({primary}) and immediate recovery failed ({reason}). Restart Retune to recover before making more changes.", S::NAME)))
 }

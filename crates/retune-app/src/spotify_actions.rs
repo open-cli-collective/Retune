@@ -1,6 +1,6 @@
 //! Explicit Spotify library edits shared by interactive and import hosts.
 use crate::{
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     persistence::{LibraryOwner, OverlayStore, WritePolicy},
     spotify_browse::{self as provider, saved_album_record, AlbumContentError},
     spotify_session::SpotifySession,
@@ -120,7 +120,7 @@ pub fn apply_track_removal(
     library: &mut Library,
     membership: &PublishedMembership,
     uri: &str,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, UserMessage> {
     let Some(track) = library.get_by_uri(uri) else {
         return Ok(None);
     };
@@ -311,7 +311,7 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     .await
 }
 
-async fn prepare_tracks<T: Transport, E: From<String>>(
+async fn prepare_tracks<T: Transport, E: From<String> + From<UserMessage>>(
     provider: &SpotifyClient<T>,
     library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
     cooldown_store: &(impl ActionErrors<E> + Sync),
@@ -427,12 +427,11 @@ async fn commit_tracks<T: Transport, G: ActionGuard>(
                             return Ok(track.id.0);
                         }
                         let track = tracks.remove(uri).ok_or_else(|| {
-                            "The local library changed while Spotify tracks were being saved; retry the action."
-                                .to_string()
+                            MessageCode::LibraryChanged.saying("The local library changed while Spotify tracks were being saved; retry the action.")
                         })?;
                         Ok(library.upsert(track).0)
                     })
-                    .collect::<Result<Vec<_>, String>>()
+                    .collect::<Result<Vec<_>, UserMessage>>()
             },
             gate,
         )
@@ -507,7 +506,7 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
 ) -> Result<Option<u64>, G::Error> {
     let id = track_id(&uri).ok_or_else(|| "Expected a Spotify track URI".to_string())?;
     if !membership.published().state().is_exact() {
-        return Err("Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.".to_string().into());
+        return Err(UserMessage::from(MessageCode::SpotifyNotSynced).into());
     }
     let needs_alias = library_owner.read(|library| {
         !library.known_tracks().any(|track| track.uri == uri)

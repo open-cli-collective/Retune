@@ -1,5 +1,6 @@
 //! Settings writes serialize through durable publication. The host owns the
 //! backing store, recovery policy and UI notifications.
+use crate::message::{MessageCode, UserMessage};
 use crate::settings::{reconcile_lastfm_scrobbling_profile, Settings, SettingsPatch};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -71,7 +72,7 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
         self.shared().as_ref().clone()
     }
 
-    pub async fn begin_transaction(&self) -> Result<SettingsTransaction<S, P>, String> {
+    pub async fn begin_transaction(&self) -> Result<SettingsTransaction<S, P>, UserMessage> {
         let guard = Arc::clone(&self.0.gate).lock_owned().await;
         self.0.policy.ensure_allowed()?;
         Ok(SettingsTransaction {
@@ -82,16 +83,16 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
 
     pub async fn mutate_private<T>(
         &self,
-        update: impl FnOnce(&mut Settings) -> Result<T, String>,
-    ) -> Result<(T, Arc<Settings>), String> {
+        update: impl FnOnce(&mut Settings) -> Result<T, UserMessage>,
+    ) -> Result<(T, Arc<Settings>), UserMessage> {
         self.mutate(update, |_, _| Ok(())).await
     }
 
     pub async fn mutate<T>(
         &self,
-        update: impl FnOnce(&mut Settings) -> Result<T, String>,
+        update: impl FnOnce(&mut Settings) -> Result<T, UserMessage>,
         committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
-    ) -> Result<(T, Arc<Settings>), String> {
+    ) -> Result<(T, Arc<Settings>), UserMessage> {
         self.begin_transaction()
             .await?
             .mutate(update, committed)
@@ -104,7 +105,7 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
         lastfm_username: Option<&str>,
         now: impl FnOnce() -> u64,
         committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
-    ) -> Result<SettingsCommit, String> {
+    ) -> Result<SettingsCommit, UserMessage> {
         patch.validate()?;
         let ((client_id_changed, audio_changed, backend_changed), settings) = self
             .mutate(
@@ -150,9 +151,9 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
 impl<S: SettingsStore, P: WritePolicy> SettingsTransaction<S, P> {
     pub(crate) async fn mutate<T>(
         self,
-        update: impl FnOnce(&mut Settings) -> Result<T, String>,
+        update: impl FnOnce(&mut Settings) -> Result<T, UserMessage>,
         committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
-    ) -> Result<(T, Arc<Settings>), String> {
+    ) -> Result<(T, Arc<Settings>), UserMessage> {
         let previous = self.session.shared();
         let transaction = self;
         let mut next = previous.as_ref().clone();
@@ -167,7 +168,7 @@ impl<S: SettingsStore, P: WritePolicy> SettingsTransaction<S, P> {
         let (_transaction, previous, next) = tokio::task::spawn_blocking(move || {
             let next = Arc::new(next);
             transaction.save(&previous, &next)?;
-            Ok::<_, String>((transaction, previous, next))
+            Ok::<_, UserMessage>((transaction, previous, next))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -186,7 +187,7 @@ impl<S: SettingsStore, P: WritePolicy> SettingsTransaction<S, P> {
         self.publish(Arc::new(next));
     }
 
-    pub fn replace(&mut self, mut next: Settings) -> Result<(), String> {
+    pub fn replace(&mut self, mut next: Settings) -> Result<(), UserMessage> {
         next.normalize();
         next.validate()?;
         self.save(&self.session.shared(), &Arc::new(next))
@@ -201,7 +202,7 @@ impl<S: SettingsStore, P: WritePolicy> SettingsTransaction<S, P> {
             .expect("settings mutex poisoned") = next;
     }
 
-    fn save(&self, previous: &Settings, next: &Arc<Settings>) -> Result<(), String> {
+    fn save(&self, previous: &Settings, next: &Arc<Settings>) -> Result<(), UserMessage> {
         let inner = &self.session.0;
         let existed = inner
             .store
@@ -214,7 +215,7 @@ impl<S: SettingsStore, P: WritePolicy> SettingsTransaction<S, P> {
                 Ok(None) if !existed => {}
                 _ => inner.policy.mark_recovery_required(),
             }
-            return Err(error);
+            return Err(MessageCode::ChangeNotSaved.saying(error));
         }
         self.publish(Arc::clone(next));
         Ok(())

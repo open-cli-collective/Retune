@@ -33,7 +33,7 @@ pub enum SpotifyNavigation {
 fn track_destination(
     track: &Track,
     destination: SpotifyDestination,
-) -> Result<SpotifyNavigation, String> {
+) -> Result<SpotifyNavigation, UserMessage> {
     match destination {
         SpotifyDestination::Album => track
             .album
@@ -42,14 +42,18 @@ fn track_destination(
                 uri: album.uri.clone(),
                 highlight: track.uri.clone(),
             })
-            .ok_or_else(|| "Spotify album is unavailable.".into()),
+            .ok_or_else(|| {
+                MessageCode::SpotifyItemUnavailable.saying("Spotify album is unavailable.")
+            }),
         SpotifyDestination::Artist => track
             .artists
             .first()
             .map(|artist| SpotifyNavigation::Artist {
                 id: artist.id.clone(),
             })
-            .ok_or_else(|| "Spotify artist is unavailable.".into()),
+            .ok_or_else(|| {
+                MessageCode::SpotifyItemUnavailable.saying("Spotify artist is unavailable.")
+            }),
     }
 }
 
@@ -230,13 +234,13 @@ impl Services {
         uri: &str,
         destination: SpotifyDestination,
     ) -> Result<SpotifyNavigation, UserMessage> {
-        let id = spotify_id(uri, "track").map_err(|_| "This track is not from Spotify.")?;
+        let id = spotify_id(uri, "track").map_err(|_| MessageCode::NotFromSpotify)?;
         let track = self
             .provider()?
             .track(id)
             .await
             .map_err(|error| error.to_string())?;
-        track_destination(&track, destination).map_err(Into::into)
+        track_destination(&track, destination)
     }
 
     /// The cover for a library or Spotify track. A smaller width may return a

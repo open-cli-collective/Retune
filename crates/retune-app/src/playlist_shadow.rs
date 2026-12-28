@@ -1,6 +1,6 @@
 //! Shadow account checks, discovery, refresh scheduling and publication.
 use crate::{
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     persistence::WritePolicy,
     playlist_lifecycle::PlaylistLifecycle,
     playlist_remote as playlists,
@@ -70,9 +70,12 @@ pub fn apply_refresh(
 async fn shadow_credentials(
     session: &SpotifySession,
 ) -> Result<retune_spotify::tokens::PlaybackCredentials, UserMessage> {
-    session.provider()?.load_tokens().await?
+    session
+        .provider()?
+        .load_tokens()
+        .await?
         .and_then(|t| t.playback_credentials)
-        .ok_or_else(|| "Connect to Spotify and authorize built-in playback in File → Account to shadow playlists.".into())
+        .ok_or_else(|| MessageCode::ShadowingNotAuthorized.into())
 }
 
 impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
@@ -111,10 +114,10 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
             .playlists
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| format!("Unknown playlist {id}"))?;
+            .ok_or(MessageCode::PlaylistNotFound)?;
         if let Some(shadow) = &playlist.shadow {
             if shadow_credentials(session).await?.username != shadow.account {
-                return Err("This shadow belongs to another Spotify account.".into());
+                return Err(MessageCode::ShadowOfOtherAccount.into());
             }
         }
         Ok(snapshot)
@@ -132,7 +135,9 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
             reader.discover(&credentials.username),
         )
         .await
-        .map_err(|_| "Playlist discovery timed out. Try again.".to_string())??;
+        .map_err(|_| {
+            MessageCode::SpotifyUnreachable.saying("Playlist discovery timed out. Try again.")
+        })??;
         let _commit = self.session.commit_revision(revision).await?;
         Ok(candidates)
     }
@@ -155,11 +160,12 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         let cache = self.settled_cache().await?;
         let credentials = shadow_credentials(self.session).await?;
         if account.as_ref().is_some_and(|a| a != &credentials.username) {
-            return Err("Spotify account changed. Discover playlists again.".into());
+            return Err(MessageCode::SpotifyConnectionChanged
+                .saying("Spotify account changed. Discover playlists again."));
         }
         let previous = cache.playlists.iter().find(|p| p.id == id);
         if previous.is_some_and(|p| p.owned) {
-            return Err("Your own playlists already sync with Retune.".into());
+            return Err(MessageCode::PlaylistAlreadySynced.into());
         }
         let reader = R::connect(&credentials).await?;
         let fetched = tokio::time::timeout(
@@ -167,11 +173,14 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
             reader.fetch(&id, &credentials.username, previous, progress),
         )
         .await
-        .map_err(|_| "Shadowing timed out. Existing tracks are unchanged.".to_string())??;
+        .map_err(|_| {
+            MessageCode::SpotifyUnreachable
+                .saying("Shadowing timed out. Existing tracks are unchanged.")
+        })??;
         let (operation, mut cache) = self.state.begin_mutation().await?;
         if let Some(previous) = cache.playlists.iter_mut().find(|p| p.id == id) {
             if previous.owned {
-                return Err("Your own playlists already sync with Retune.".into());
+                return Err(MessageCode::PlaylistAlreadySynced.into());
             }
             *previous = fetched;
         } else {
@@ -196,7 +205,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                         .is_some_and(|s| s.account == credentials.username)
             })
             .ok_or_else(|| {
-                "This shadow is unavailable for the current Spotify account.".to_string()
+                MessageCode::ShadowOfOtherAccount
+                    .saying("This shadow is unavailable for the current Spotify account.")
             })?;
         cache.playlists.remove(index);
         self.publish(operation, cache, Some(guard)).await
@@ -244,7 +254,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                     ),
                 )
                 .await
-                .map_err(|_| UserMessage::from("Playlist refresh timed out."))
+                .map_err(|_| MessageCode::SpotifyUnreachable.saying("Playlist refresh timed out."))
                 .and_then(|r| r),
                 Err(error) => Err(error.clone()),
             };
@@ -295,7 +305,7 @@ mod tests {
     #[derive(Default)]
     struct Policy;
     impl WritePolicy for Policy {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             Ok(())
         }
         fn mark_recovery_required(&self) {

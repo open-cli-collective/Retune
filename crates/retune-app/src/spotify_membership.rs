@@ -99,7 +99,13 @@ impl From<UserMessage> for SpotifyActionFailure {
 impl From<store::StoreError> for SpotifyActionFailure {
     fn from(error: store::StoreError) -> Self {
         Self {
-            message: error.to_string().into(),
+            message: match error {
+                store::StoreError::Io(ref io) => {
+                    io.get_ref().and_then(|inner| inner.downcast_ref()).cloned()
+                }
+                _ => None,
+            }
+            .unwrap_or_else(|| MessageCode::ChangeNotSaved.saying(error.to_string())),
             endpoint_family: None,
             source: Some(Box::new(error)),
         }

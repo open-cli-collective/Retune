@@ -261,7 +261,7 @@ mod tests {
     #[derive(Default)]
     struct Policy(AtomicBool);
     impl WritePolicy for Policy {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             if self.0.load(Ordering::SeqCst) {
                 Err("recovery required".into())
             } else {

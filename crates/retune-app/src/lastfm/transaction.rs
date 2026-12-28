@@ -173,7 +173,7 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
         return Err("Accounts changed while settling Last.fm submissions.".into());
     }
     let receipts = connector.receipts().await;
-    let mut library_transaction = library.begin_transaction()?;
+    let mut library_transaction = library.begin_transaction().map_err(|error| error.message)?;
     let spotify_account_id = sync_before.spotify_account_id.as_deref();
     let mappings = host.mappings(username, spotify_account_id).await?;
     // A single pass preserves receipt consumption across the boundary.
@@ -213,7 +213,8 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
         .await?;
         library_transaction = library
             .persist_history_in_transaction(library_transaction, after_library, batch)
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
     }
     host.mutate(|state| {
         let staged = match &state.journal {
@@ -284,7 +285,7 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     if connector.accounts().await != (username.clone(), account) {
         return Err("Accounts changed while settling Last.fm recovery.".into());
     }
-    let library_transaction = library.begin_transaction()?;
+    let library_transaction = library.begin_transaction().map_err(|error| error.message)?;
     let mut recovered = library.snapshot();
     let saved = Arc::clone(&state);
     let (outcome, recovered) = tokio::task::spawn_blocking(move || {
@@ -298,21 +299,17 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     .await
     .map_err(|e| e.to_string())??;
     let library_transaction = match (outcome, &journal.library) {
-        (JournalRecovery::AppliedBefore, LibraryTransition::Incremental { history }) => {
-            library
-                .persist_history_in_transaction(
-                    library_transaction,
-                    recovered,
-                    history.batch.clone(),
-                )
-                .await?
-        }
+        (JournalRecovery::AppliedBefore, LibraryTransition::Incremental { history }) => library
+            .persist_history_in_transaction(library_transaction, recovered, history.batch.clone())
+            .await
+            .map_err(|error| error.message)?,
         // The after image may be readable after a failed fsync. Establish
         // durability again before retiring the only recovery record.
         (JournalRecovery::AlreadyApplied, _) | (_, LibraryTransition::Full { .. }) => {
             library
                 .replace_in_transaction(library_transaction, recovered, ())
-                .await?
+                .await
+                .map_err(|error| error.message)?
                 .0
         }
     };
@@ -365,7 +362,7 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
     if !before.owns_backlog(username, Some(spotify_account_id)) {
         return Ok(());
     }
-    let library_transaction = library.begin_transaction()?;
+    let library_transaction = library.begin_transaction().map_err(|error| error.message)?;
     let mappings = host.mappings(username, Some(spotify_account_id)).await?;
     let result = reconcile_visible(&before.backlog, &mappings, &library.browse_snapshot(None));
     if result.unresolved == before.backlog {
@@ -393,7 +390,8 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
         .await?;
     let library_transaction = library
         .persist_history_in_transaction(library_transaction, after_library, batch)
-        .await?;
+        .await
+        .map_err(|error| error.message)?;
     host.mutate(|state| state.finish_mapping_sweep(&before, result.unresolved))
         .await?;
     let result = host.refresh(username, Some(spotify_account_id)).await;

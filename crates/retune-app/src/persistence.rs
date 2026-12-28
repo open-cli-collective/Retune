@@ -1,11 +1,12 @@
 //! Library mutations and recovery. Only the host knows how to store a checkpoint or journal entry.
 use crate::library::{BrowseSnapshot, LibrarySession, RowChange, UserEdit};
+use crate::message::{MessageCode, UserMessage};
 use crate::track_edits::{GetInfoEdit, GetInfoTargets, StructuralEdit};
 use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
 use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
 
 pub trait WritePolicy: Send + Sync + 'static {
-    fn ensure_allowed(&self) -> Result<(), String>;
+    fn ensure_allowed(&self) -> Result<(), UserMessage>;
     fn mark_recovery_required(&self);
 }
 
@@ -186,33 +187,37 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
             .subscribe()
     }
 
-    pub fn begin_transaction(&self) -> Result<LibraryTransactionGuard, String> {
+    pub fn begin_transaction(&self) -> Result<LibraryTransactionGuard, UserMessage> {
         begin_transaction(&self.transaction, self.restore_mutations.as_ref())
     }
 
     pub fn mutate<T>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<T, String>,
-    ) -> Result<T, String> {
+        mutation: impl FnOnce(&mut Library) -> Result<T, UserMessage>,
+    ) -> Result<T, UserMessage> {
         self.owner().mutate(mutation)
     }
 
-    pub fn click_track_star(&self, id: TrackId, rating: Rating) -> Result<(), String> {
+    pub fn click_track_star(&self, id: TrackId, rating: Rating) -> Result<(), UserMessage> {
         self.edit_track(id, |track| track.click_star(rating))
     }
 
-    pub fn set_track_enabled(&self, id: TrackId, enabled: bool) -> Result<(), String> {
+    pub fn set_track_enabled(&self, id: TrackId, enabled: bool) -> Result<(), UserMessage> {
         self.edit_track(id, |track| track.enabled = enabled)
     }
 
-    fn edit_track(&self, id: TrackId, update: impl FnOnce(&mut TrackState)) -> Result<(), String> {
+    fn edit_track(
+        &self,
+        id: TrackId,
+        update: impl FnOnce(&mut TrackState),
+    ) -> Result<(), UserMessage> {
         let _transaction = wait_for_transaction(&self.transaction)?;
         let _gate = self.write_gate.lock().expect("library write gate poisoned");
         self.restore_mutations.ensure_allowed()?;
         let before = self.read_snapshot();
         let position = before
             .track_position(id)
-            .ok_or_else(|| UnknownTrack(id).to_string())?;
+            .ok_or_else(|| MessageCode::TrackNotInLibrary.saying(UnknownTrack(id).to_string()))?;
         let original = TrackState::from(&before.tracks()[position]);
         let mut track = original;
         update(&mut track);
@@ -229,7 +234,11 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         )
     }
 
-    pub fn save_get_info(&self, targets: GetInfoTargets, edit: GetInfoEdit) -> Result<(), String> {
+    pub fn save_get_info(
+        &self,
+        targets: GetInfoTargets,
+        edit: GetInfoEdit,
+    ) -> Result<(), UserMessage> {
         self.owner()
             .mutate_recorded(
                 |library| {
@@ -249,8 +258,8 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
     #[cfg(test)]
     pub fn edit_tracks(
         &self,
-        edit: impl FnOnce(&mut Library) -> Result<(), String>,
-    ) -> Result<(), String> {
+        edit: impl FnOnce(&mut Library) -> Result<(), UserMessage>,
+    ) -> Result<(), UserMessage> {
         self.owner().mutate_with_change(edit, Self::overlay_change)
     }
 
@@ -274,7 +283,11 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         Some(RowChange::Overlay(positions.into()))
     }
 
-    pub fn set_album_rating(&self, key: AlbumKey, rating: Option<Rating>) -> Result<(), String> {
+    pub fn set_album_rating(
+        &self,
+        key: AlbumKey,
+        rating: Option<Rating>,
+    ) -> Result<(), UserMessage> {
         let _transaction = wait_for_transaction(&self.transaction)?;
         let _gate = self.write_gate.lock().expect("library write gate poisoned");
         self.restore_mutations.ensure_allowed()?;
@@ -305,17 +318,17 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
 
     pub async fn mutate_async<T: Send + 'static>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
+        mutation: impl FnOnce(&mut Library) -> Result<T, UserMessage> + Send + 'static,
+    ) -> Result<T, UserMessage> {
         self.owner().mutate_async(mutation).await
     }
 
     pub(crate) async fn structural_async<T: Send + 'static>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), String>
+        mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), UserMessage>
             + Send
             + 'static,
-    ) -> Result<Publication<T>, String> {
+    ) -> Result<Publication<T>, UserMessage> {
         let writer = self.owner();
         tokio::task::spawn_blocking(move || writer.mutate_recorded(mutation, |_, _| None))
             .await
@@ -327,7 +340,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         transaction: LibraryTransactionGuard,
         next: Library,
         batch: retune_core::model::PlayBatch,
-    ) -> Result<LibraryTransactionGuard, String> {
+    ) -> Result<LibraryTransactionGuard, UserMessage> {
         assert!(
             Arc::ptr_eq(&transaction.state, &self.transaction),
             "foreign library transaction"
@@ -363,7 +376,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         transaction: LibraryTransactionGuard,
         next: Library,
         owner: T,
-    ) -> Result<(LibraryTransactionGuard, T), String> {
+    ) -> Result<(LibraryTransactionGuard, T), UserMessage> {
         assert!(
             Arc::ptr_eq(&transaction.state, &self.transaction),
             "foreign library transaction"
@@ -376,7 +389,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
             let _write_gate = write_gate.lock().expect("library write gate poisoned");
             restore_mutations.ensure_allowed()?;
             save_library_candidate(store.as_ref(), &current, next, restore_mutations.as_ref())?;
-            Ok::<_, String>((transaction, owner))
+            Ok::<_, UserMessage>((transaction, owner))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -393,7 +406,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
             .replace(next);
     }
 
-    pub fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, String> {
+    pub fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, UserMessage> {
         let _transaction_state = wait_for_transaction(&self.transaction)?;
         let _write_gate = self.write_gate.lock().expect("library write gate poisoned");
         self.restore_mutations.ensure_allowed()?;
@@ -432,7 +445,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         Ok(true)
     }
 
-    pub fn begin_restore(&self) -> Result<LibraryRestore<'_, S, P>, String> {
+    pub fn begin_restore(&self) -> Result<LibraryRestore<'_, S, P>, UserMessage> {
         let transaction = self.begin_transaction()?;
         let write_gate = self.write_gate.lock().expect("library write gate poisoned");
         self.restore_mutations.ensure_allowed()?;
@@ -445,22 +458,22 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
 }
 
 impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
-    pub fn read<T>(&self, read: impl FnOnce(&Library) -> T) -> Result<T, String> {
+    pub fn read<T>(&self, read: impl FnOnce(&Library) -> T) -> Result<T, UserMessage> {
         Ok(read(&self.0.read_snapshot()))
     }
 
     pub fn mutate<T>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<T, String>,
-    ) -> Result<T, String> {
+        mutation: impl FnOnce(&mut Library) -> Result<T, UserMessage>,
+    ) -> Result<T, UserMessage> {
         self.mutate_with_change(mutation, |_, _| None)
     }
 
     fn mutate_with_change<T>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<T, String>,
+        mutation: impl FnOnce(&mut Library) -> Result<T, UserMessage>,
         classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
-    ) -> Result<T, String> {
+    ) -> Result<T, UserMessage> {
         self.mutate_recorded(
             |library| mutation(library).map(|value| (value, None)),
             classify,
@@ -470,9 +483,9 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
 
     fn mutate_recorded<T>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), String>,
+        mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), UserMessage>,
         classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
-    ) -> Result<Publication<T>, String> {
+    ) -> Result<Publication<T>, UserMessage> {
         let _transaction_state = wait_for_transaction(self.0.transaction.as_ref())?;
         let write_gate = self
             .0
@@ -514,8 +527,8 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
 
     pub async fn mutate_async<R: Send + 'static>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<R, String> + Send + 'static,
-    ) -> Result<R, String> {
+        mutation: impl FnOnce(&mut Library) -> Result<R, UserMessage> + Send + 'static,
+    ) -> Result<R, UserMessage> {
         self.mutate_async_owned(mutation, ())
             .await
             .map(|(value, ())| value)
@@ -523,9 +536,9 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
 
     pub async fn mutate_async_owned<R: Send + 'static, O: Send + 'static>(
         &self,
-        mutation: impl FnOnce(&mut Library) -> Result<R, String> + Send + 'static,
+        mutation: impl FnOnce(&mut Library) -> Result<R, UserMessage> + Send + 'static,
         owner: O,
-    ) -> Result<(R, O), String> {
+    ) -> Result<(R, O), UserMessage> {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             // Retain the caller's ownership token until publication, even if
@@ -543,7 +556,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryRestore<'_, S, P> {
     }
 
     #[cfg(test)]
-    pub fn replace(&self, next: Library) -> Result<(), String> {
+    pub fn replace(&self, next: Library) -> Result<(), UserMessage> {
         save_library_candidate(
             self.state.store.as_ref(),
             &self.state.current,
@@ -564,13 +577,13 @@ impl<S: OverlayStore, P: WritePolicy> LibraryRestore<'_, S, P> {
 fn begin_transaction(
     state: &Arc<LibraryTransactionState>,
     restore_mutations: &impl WritePolicy,
-) -> Result<LibraryTransactionGuard, String> {
+) -> Result<LibraryTransactionGuard, UserMessage> {
     let mut active = state
         .active
         .lock()
         .map_err(|_| "library transaction mutex poisoned".to_string())?;
     if *active {
-        return Err("Another library transaction is already applying.".to_string());
+        return Err(MessageCode::LibraryBusy.into());
     }
     restore_mutations.ensure_allowed()?;
     *active = true;
@@ -580,7 +593,9 @@ fn begin_transaction(
     })
 }
 
-fn wait_for_transaction(state: &LibraryTransactionState) -> Result<MutexGuard<'_, bool>, String> {
+fn wait_for_transaction(
+    state: &LibraryTransactionState,
+) -> Result<MutexGuard<'_, bool>, UserMessage> {
     let mut active = state
         .active
         .lock()
@@ -599,7 +614,7 @@ fn save_library_candidate(
     current: &Mutex<LibrarySession>,
     next: Library,
     restore_mutations: &impl WritePolicy,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     save_and_publish(
         store,
         current,
@@ -612,11 +627,11 @@ fn save_library_candidate(
 
 pub(crate) struct Publication<T> {
     pub value: T,
-    pub status: Result<(), String>,
+    pub status: Result<(), UserMessage>,
 }
 
 impl<T> Publication<T> {
-    pub fn finish(self) -> Result<T, String> {
+    pub fn finish(self) -> Result<T, UserMessage> {
         self.status.map(|()| self.value)
     }
 }
@@ -628,7 +643,7 @@ fn save_and_publish(
     restore_mutations: &impl WritePolicy,
     record: Option<&StructuralEdit>,
     publish: impl FnOnce(&mut LibrarySession, Library),
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     commit(
         store,
         current,
@@ -652,7 +667,7 @@ fn save_edit(
     before: Arc<Library>,
     edit: UserEdit,
     change: RowChange,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     commit(
         store,
         current,
@@ -672,18 +687,18 @@ fn commit<S: OverlayStore>(
     restore_mutations: &impl WritePolicy,
     save: impl FnOnce() -> Result<(), S::Error>,
     candidate: impl FnOnce() -> Library,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let existed_before = match store.exists() {
         Ok(existed) => existed,
         Err(error) => {
             restore_mutations.mark_recovery_required();
-            return Err(error.to_string());
+            return Err(MessageCode::ChangeNotSaved.saying(error.to_string()));
         }
     };
     match save() {
         Ok(()) => Ok(()),
         Err(error) => {
-            let message = error.to_string();
+            let message = MessageCode::ChangeNotSaved.saying(error.to_string());
             let before = published_library(current);
             match store.load() {
                 Ok(Some(actual)) if actual == candidate() => {
@@ -710,7 +725,7 @@ mod tests {
     #[derive(Default)]
     struct AllowWrites;
     impl WritePolicy for AllowWrites {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             Ok(())
         }
         fn mark_recovery_required(&self) {

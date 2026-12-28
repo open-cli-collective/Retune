@@ -1,7 +1,7 @@
 //! Spotify playlists and read-only copies of other people's.
 use super::Services;
 use crate::{
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     playback::PlaybackSources,
     playback_resources::PlaylistQueue,
     playlist_lifecycle::Edit,
@@ -48,25 +48,23 @@ impl Services {
             metadata: view.metadata,
         };
         match plan {
-            RowPlan::Reuse => project(PlaylistTracksReply {
+            RowPlan::Reuse => Ok(project(PlaylistTracksReply {
                 revision,
                 queue,
                 rows: None,
                 library: view.shared_library(),
-            })
-            .map_err(Into::into),
+            })?),
             RowPlan::Project(source) => crate::tasks::spawn_blocking(move || {
                 let rows = playlist_track_views(snapshot.cache(), &view, &id, source, preview)?;
-                project(PlaylistTracksReply {
+                Ok(project(PlaylistTracksReply {
                     revision,
                     queue,
                     rows: Some(rows),
                     library: view.shared_library(),
-                })
+                })?)
             })
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(Into::into),
+            .map_err(|error| error.to_string())?,
         }
     }
 
@@ -79,7 +77,7 @@ impl Services {
         let snapshot = self.authorized_playlist(&queue.id).await?;
         let view = self.library.browse_snapshot(None);
         if !queue.is_current(&snapshot, &view) {
-            return Err("The playlist changed.".into());
+            return Err(MessageCode::PlaylistChanged.saying("The playlist changed."));
         }
         crate::tasks::spawn_blocking(move || {
             let rows = playlist_track_views(snapshot.cache(), &view, &queue.id, None, |_| {})?;

@@ -17,7 +17,7 @@ use std::sync::{
 struct Policy(AtomicBool);
 
 impl WritePolicy for Policy {
-    fn ensure_allowed(&self) -> Result<(), String> {
+    fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
         if self.0.load(Ordering::Acquire) {
             Err("recovery required".into())
         } else {
@@ -93,7 +93,10 @@ async fn a_failed_write_only_publishes_a_verified_replacement() {
                 |_, _| panic!("failed save emitted events"),
             )
             .await;
-        assert_eq!(result.unwrap_err(), "save failed");
+        assert_eq!(
+            result.unwrap_err(),
+            MessageCode::ChangeNotSaved.saying("save failed")
+        );
         let replaced = matches!(outcome, Outcome::After);
         assert_eq!(session.shared().shuffle != old.shuffle, replaced);
         assert_eq!(

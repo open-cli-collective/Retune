@@ -126,7 +126,7 @@ fn invalid_or_failed_settings_patch_has_no_memory_event_or_runtime_effects() {
                 })
                 .await?;
             runtime_count.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, String>(())
+            Ok::<_, crate::message::UserMessage>(())
         });
         if let Some(release) = release {
             release.join().unwrap();

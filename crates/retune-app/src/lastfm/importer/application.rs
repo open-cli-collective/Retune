@@ -898,7 +898,7 @@ where
                 .await?;
                 if let Some(edits) = plan.local_edits() {
                     self.library
-                        .mutate_async(move |library| edits.apply(library))
+                        .mutate_async(move |library| Ok(edits.apply(library)?))
                         .await?;
                     library_changed()?;
                 }

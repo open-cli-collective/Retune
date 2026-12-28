@@ -216,10 +216,11 @@ fn local_uri_guard_accepts_spotify_and_names_local_tracks() {
         reject_local_uris(&["file:///tmp/Fallback%20name.mp3".into()], |_| {
             Some("Library name".into())
         }),
-        Err(
-            "1 local file track can't be added to Spotify: Library name. Local files stay local."
-                .into()
-        )
+        Err(MessageCode::FilesNotForSpotify {
+            count: 1,
+            names: vec!["Library name".into()],
+        }
+        .into())
     );
 }
 
@@ -232,7 +233,11 @@ fn local_uri_guard_bounds_reported_names() {
 
     assert_eq!(
         reject_local_uris(&uris, |_| None),
-        Err("5 local file tracks can't be added to Spotify: Track 1.mp3, Track 2.mp3, Track 3.mp3 + 2 more. Local files stay local.".into())
+        Err(MessageCode::FilesNotForSpotify {
+            count: 5,
+            names: [1, 2, 3].map(|index| format!("Track {index}.mp3")).into(),
+        }
+        .into())
     );
 }
 
@@ -292,7 +297,9 @@ async fn add_rejects_mixed_local_uris_before_transport_or_playlist_validation() 
     .await
     .unwrap_err();
 
-    assert!(matches!(error, PlaylistAddError::Local(message) if message.contains("Local song")));
+    assert!(
+        matches!(error, PlaylistAddError::Local(message) if message.message.contains("Local song"))
+    );
     assert!(client.transport().requests().is_empty());
 }
 
