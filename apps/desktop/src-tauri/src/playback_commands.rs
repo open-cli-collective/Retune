@@ -5,22 +5,7 @@ use retune_app::api::{
     PlaylistQueue, PreloadRequest, QueueRequest, RepeatMode, TransportPreference,
 };
 
-use crate::{media_keys::MediaControl, AppState};
-
-pub(crate) async fn handle_media_control(
-    app: &tauri::AppHandle,
-    control: MediaControl,
-) -> Result<(), String> {
-    let services = &app.state::<AppState>().services;
-    match control {
-        MediaControl::SetPlaying(playing) => services.set_playing(playing).await,
-        MediaControl::Toggle => services.toggle_playback().await,
-        MediaControl::Stop => services.stop().await,
-        MediaControl::Next => services.step(1).await,
-        MediaControl::Previous => services.step(-1).await,
-        MediaControl::Seek(seconds) => services.seek(seconds).await,
-    }
-}
+use crate::AppState;
 
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn preload_player_step(app: tauri::AppHandle, current_id: u64, direction: i8) {

@@ -63,7 +63,8 @@ supplies a `Host`: app version, credentials, a way to open a web page, and a
 callback that receives every `AppEvent`. It then calls `start`, and `shutdown`
 before it exits. None of the crates under `crates/` depends on Tauri.
 
-`Services` never holds window, menu or media-key state. A new user action
+`Services` never holds window, menu or media-key state. A frontend with a window
+owns an `api::MediaKeys`, which is the same for all of them. A new user action
 belongs there unless it only concerns one frontend, so that no other frontend
 has to repeat it. `request.rs` lists every action once, with its parameters and
 reply. The CLI, `retune serve` and the schema are made from that list, and tests

@@ -82,6 +82,11 @@ use retune_app::{
    value instead, for frontends that receive them from elsewhere.
 5. `Services::shutdown` saves everything before the program ends.
 
+With the feature `media-keys`, `api::MediaKeys` connects the media keys of the
+computer and shows the track in its Now Playing panel. Make one on the main
+thread when the window is there, and pass it every `AppEvent::Player`. It needs
+an event loop, so it is not in `retune serve`.
+
 What only your frontend needs, such as which windows are open, belongs in a file
 of its own in the data folder. `api::atomic_write` replaces that without ever
 leaving half a file.

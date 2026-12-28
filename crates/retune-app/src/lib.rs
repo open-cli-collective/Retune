@@ -19,6 +19,8 @@ mod lastfm;
 mod library;
 mod library_view;
 mod local_files;
+#[cfg(feature = "media-keys")]
+mod media_keys;
 mod persistence;
 mod playback;
 mod playback_resources;

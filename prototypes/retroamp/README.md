@@ -32,6 +32,9 @@ program can use it at a time, so quit Retune before opening its folder.
 | Last.fm | `f` |
 | Select a track, play it | up, down, page up, page down, home, end; enter |
 
+The media keys work from any app while Retroamp has something to play, and the
+Mac shows the track in Control Center.
+
 Play starts the whole music library when nothing is loaded, and opens the
 Spotify tab when there is no music yet. Click the stars to
 rate the track, and the clock to show the time left.
