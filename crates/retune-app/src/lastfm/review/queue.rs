@@ -314,9 +314,7 @@ pub fn queue_item(
         status: failed
             .map(|_| QueueStatus::Failed)
             .or_else(|| queue_status(session, rows)),
-        error: problem.as_ref().map(|problem| problem.message.clone()),
         problem,
-        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
         retry_at: failed.and_then(|job| job.retry_at),
     })
 }

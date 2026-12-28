@@ -11574,15 +11574,11 @@ async fn queued_batches_are_hidden_but_failed_batches_reappear_with_choices() {
     let queue = service.queue_page(0, 10).await.unwrap();
     assert_eq!(queue.total, 1);
     assert_eq!(queue.items[0].status, Some(QueueStatus::Failed));
-    assert_eq!(queue.items[0].error.as_deref(), Some("try again"));
+    assert_eq!(queue.items[0].problem, Some("try again".into()));
     assert!(matches!(
         service.prepare_detail_search(&key).await.unwrap(),
         Some((DetailSearch::Cached, _))
     ));
-    assert_eq!(
-        queue.items[0].error_code,
-        Some(ApplyFailureCode::SpotifyRateLimited)
-    );
     assert_eq!(queue.items[0].retry_at, Some(7_261));
     assert_eq!(
         service
@@ -12956,7 +12952,10 @@ async fn a_running_job_is_restartable_and_failure_at_each_stage_is_retryable() {
             .unwrap();
         let queue = resumed.queue_page(0, 10).await.unwrap();
         assert_eq!(queue.items[0].status, Some(QueueStatus::Failed));
-        assert_eq!(queue.items[0].error, Some(format!("failed at {stage:?}")));
+        assert_eq!(
+            queue.items[0].problem,
+            Some(format!("failed at {stage:?}").into())
+        );
 
         resumed.enqueue_apply_plan(plan, None).await.unwrap();
         let retried = resumed
@@ -13090,12 +13089,16 @@ async fn legacy_failed_job_without_known_code_restarts_as_apply_failed() {
         .mark_apply_stage(&job_id, ApplyJobStage::Mappings)
         .await
         .unwrap();
+    let limited = MessageCode::SpotifyLimited {
+        quota_exhausted: true,
+        resume_at: Some(9_999),
+    };
     service
         .fail_apply_job_with(
             &job_id,
             ApplyFailure {
                 code: ApplyFailureCode::SpotifyQuotaExhausted,
-                message: Box::new("legacy display message".into()),
+                message: Box::new(limited.saying("legacy display message")),
                 endpoint_family: Some("/me/library".into()),
                 retry_at: Some(9_999),
                 ambiguous_outcome: false,
@@ -13106,10 +13109,10 @@ async fn legacy_failed_job_without_known_code_restarts_as_apply_failed() {
 
     let path = directory.path().join("lastfm-sync.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    value["applyQueue"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("errorCode");
+    let job = value["applyQueue"][0].as_object_mut().unwrap();
+    for field in ["errorCode", "errorReason"] {
+        assert!(job.remove(field).is_some(), "{field}");
+    }
     fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
 
     let restarted = Service::new(directory.path());
@@ -13127,15 +13130,14 @@ async fn legacy_failed_job_without_known_code_restarts_as_apply_failed() {
     assert_eq!(persisted.error_code, None);
     assert_eq!(persisted.retry_at, Some(9_999));
     let projected = restarted.queue_page(0, 10).await.unwrap().items.remove(0);
-    assert_eq!(projected.error_code, Some(ApplyFailureCode::ApplyFailed));
-    assert_eq!(projected.error.as_deref(), Some("legacy display message"));
+    assert_eq!(projected.problem, Some("legacy display message".into()));
     assert_eq!(projected.retry_at, Some(9_999));
 
     value["applyQueue"][0]["errorCode"] = Value::String("future-code".into());
     fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
     let future = Service::new(directory.path());
     let projected = future.queue_page(0, 10).await.unwrap().items.remove(0);
-    assert_eq!(projected.error_code, Some(ApplyFailureCode::ApplyFailed));
+    assert_eq!(projected.problem, Some("legacy display message".into()));
     assert_eq!(projected.retry_at, Some(9_999));
 }
 
@@ -13642,11 +13644,10 @@ async fn partial_legacy_archive_restarts_at_decision_and_leaves_remaining_rows_a
     let service = Service::new(dir.path());
     let page = service.queue_page(0, 10).await.unwrap();
     assert_eq!(page.items[0].status, Some(QueueStatus::Failed));
-    assert!(page.items[0]
-        .error
-        .as_deref()
-        .unwrap()
-        .contains("only the selected"));
+    assert_eq!(
+        page.items[0].problem,
+        Some(MessageCode::ImportBatchUnverified.into())
+    );
     service
         .retry_failed_apply(
             &session.cache_id,

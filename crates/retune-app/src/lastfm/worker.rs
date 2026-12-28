@@ -106,9 +106,6 @@ pub async fn drain_apply<
 pub fn apply_failure_event(batch_id: u32, failure: &ApplyFailure) -> ImportApplyFinished {
     ImportApplyFinished::Failed {
         batch_id,
-        code: failure.code,
         problem: (*failure.message).clone(),
-        message: failure.message.message.clone(),
-        retry_at: failure.retry_at,
     }
 }

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use super::model::{ApplyFailure, ApplyPlan};
 #[cfg(test)]
-use super::model::{ApplyFailureCode, ImportQueueItem};
+use super::model::ImportQueueItem;
+use super::model::{ApplyFailure, ApplyPlan};
 use super::{
     apply::{apply_page, commit_apply_plan, run_apply_upstream_effect, save_limit},
     apply_frozen_mappings, current_account_binding, ensure_import_readable, lastfm_username,
@@ -962,7 +962,7 @@ fn project_authoritative_retry_at(
 mod tests {
     use super::*;
 
-    fn queue_item(code: ApplyFailureCode, retry_at: Option<u64>) -> ImportQueueItem {
+    fn queue_item(reason: MessageCode, retry_at: Option<u64>) -> ImportQueueItem {
         ImportQueueItem {
             source_search: "artist album".into(),
             page: 1,
@@ -982,20 +982,23 @@ mod tests {
             album_entities: 0,
             track_entities: 0,
             status: Some(super::super::model::QueueStatus::Failed),
-            problem: Some("Spotify rate limited".into()),
-            error: Some("Spotify rate limited".into()),
-            error_code: Some(code),
+            problem: Some(reason.into()),
             retry_at,
         }
     }
 
     #[test]
     fn queue_retry_at_projects_the_authoritative_effective_deadline() {
+        let limited = |quota_exhausted, resume_at| MessageCode::SpotifyLimited {
+            quota_exhausted,
+            resume_at,
+        };
+        let reason = |item: &ImportQueueItem| item.problem.clone().unwrap().reason;
         let mut page = ImportQueuePage {
             items: vec![
-                queue_item(ApplyFailureCode::SpotifyRateLimited, Some(999)),
-                queue_item(ApplyFailureCode::SpotifyQuotaExhausted, Some(888)),
-                queue_item(ApplyFailureCode::ApplyFailed, Some(777)),
+                queue_item(limited(false, Some(999)), Some(999)),
+                queue_item(limited(true, Some(888)), Some(888)),
+                queue_item(MessageCode::Other, Some(777)),
             ],
             cursor: 0,
             next_cursor: None,
@@ -1010,10 +1013,13 @@ mod tests {
         );
         assert_eq!(page.items[0].retry_at, Some(1_234));
         assert_eq!(page.items[1].retry_at, Some(1_234));
+        assert_eq!(reason(&page.items[0]), limited(false, Some(1_234)));
+        assert_eq!(reason(&page.items[1]), limited(true, Some(1_234)));
         assert_eq!(page.items[2].retry_at, Some(777));
 
         project_authoritative_retry_at(&mut page, None);
         assert_eq!(page.items[0].retry_at, None);
         assert_eq!(page.items[1].retry_at, None);
+        assert_eq!(reason(&page.items[1]), limited(true, None));
     }
 }

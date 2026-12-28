@@ -37,10 +37,7 @@
     "failed": {
       "status": "failed",
       "batchId": 4,
-      "problem": { "code": "other", "message": "try later" },
-      "code": "spotify-rate-limited",
-      "message": "try later",
-      "retryAt": 8000
+      "problem": { "code": "other", "message": "try later" }
     }
   }
 }

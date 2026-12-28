@@ -153,18 +153,8 @@ fn prepare(item: &mut ImportQueueItem) {
             },
         );
     }
-    if let Some(error) = &item.error {
-        queue::append_label(&mut item.source_search, error);
-    }
-    if let Some(code) = item.error_code {
-        queue::append_label(
-            &mut item.source_search,
-            match code {
-                ApplyFailureCode::SpotifyQuotaExhausted => "spotify-quota-exhausted",
-                ApplyFailureCode::SpotifyRateLimited => "spotify-rate-limited",
-                ApplyFailureCode::ApplyFailed => "apply-failed",
-            },
-        );
+    if let Some(problem) = &item.problem {
+        queue::append_label(&mut item.source_search, &problem.message);
     }
 }
 fn terms(query: &str) -> Vec<String> {
@@ -642,10 +632,10 @@ impl ReviewSession {
 }
 impl ImportQueueItem {
     pub(crate) fn apply_cooldown(&mut self, retry_at: Option<u64>) {
-        if matches!(
-            self.error_code,
-            Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)
-        ) {
+        if let Some(MessageCode::SpotifyLimited { resume_at, .. }) =
+            self.problem.as_mut().map(|problem| &mut problem.reason)
+        {
+            *resume_at = retry_at;
             self.retry_at = retry_at;
         }
     }

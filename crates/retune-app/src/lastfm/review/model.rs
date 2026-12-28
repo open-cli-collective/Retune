@@ -394,9 +394,8 @@ pub enum QueueStatus {
     Failed,
 }
 
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
+/// Saved with a failed batch, for older versions of Retune.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApplyFailureCode {
     SpotifyRateLimited,
@@ -417,11 +416,6 @@ pub enum ImportApplyFinished {
         #[serde(rename = "batchId")]
         batch_id: u32,
         problem: UserMessage,
-        /// Superseded by `problem`, as are the next two.
-        code: ApplyFailureCode,
-        message: String,
-        #[serde(rename = "retryAt")]
-        retry_at: Option<u64>,
     },
 }
 
@@ -453,11 +447,6 @@ pub struct ImportQueueItem {
     pub status: Option<QueueStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<UserMessage>,
-    /// Superseded by `problem`, as is the next one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<ApplyFailureCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<u64>,
 }
