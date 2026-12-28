@@ -648,6 +648,9 @@ Cached files are named by `FileId` alone, so `audio-cache-qualities` beside the
 cache records which quality settings play each file, taken from the format list
 of every played track. A format that several settings fall back to belongs to all
 of them. Files without a record are never counted or cleared as another quality.
+Quality-specific operations recognize cache IDs only when the directory contains
+two hex digits and the filename contains the remaining 38. Other names still
+count toward total usage.
 Records for files no longer cached are dropped when a session opens the cache.
 A snapshot starts with a generation identifier. Older snapshots without one
 are read as before and upgraded on the next change. New IDs accumulate in

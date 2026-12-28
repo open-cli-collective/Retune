@@ -221,8 +221,15 @@ fn is_symlink(path: &Path) -> bool {
 
 /// Reads the ID back from librespot's `ab/cdef...` cache layout.
 fn file_id(path: &Path) -> Option<FileId> {
-    let name = path.file_name()?.to_str()?;
-    parse_id(&format!("{}{name}", path.parent()?.file_name()?.to_str()?))
+    let prefix = path.parent()?.file_name()?.as_encoded_bytes();
+    let name = path.file_name()?.as_encoded_bytes();
+    if prefix.len() != 2 || name.len() != 38 {
+        return None;
+    }
+    let mut hex = [0; 40];
+    hex[..2].copy_from_slice(prefix);
+    hex[2..].copy_from_slice(name);
+    parse_id(&hex)
 }
 
 /// Visits regular files without following symlinks out of the cache.
@@ -257,6 +264,19 @@ mod tests {
 
     fn open_with_limit(dir: &Path, limit: u64) -> Option<Cache> {
         super::open_with_limit(dir, limit).map(|(cache, _)| cache)
+    }
+
+    #[test]
+    fn cache_ids_require_the_two_digit_directory_and_38_digit_name() {
+        let root = Path::new("cache");
+        let file = root.join("Ab").join("cd".repeat(19));
+        let mut expected = [0xcd; 20];
+        expected[0] = 0xab;
+        assert_eq!(file_id(&file), Some(FileId(expected)));
+        // Never classify an unrelated file as safe to clear by quality.
+        assert_eq!(file_id(&root.join("abc").join("d".repeat(37))), None);
+        assert_eq!(file_id(&root.join("ab").join("c".repeat(39))), None);
+        assert_eq!(file_id(&root.join("ab").join("é".repeat(19))), None);
     }
 
     #[test]

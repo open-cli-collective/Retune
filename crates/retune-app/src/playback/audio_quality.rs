@@ -275,16 +275,32 @@ fn parse(line: &str) -> Option<(FileId, Qualities)> {
     let qualities = qualities.parse().ok()?;
     (1..=ALL)
         .contains(&qualities)
-        .then_some((parse_id(id)?, qualities))
+        .then_some((parse_id(id.as_bytes())?, qualities))
 }
 
-pub(super) fn parse_id(hex: &str) -> Option<FileId> {
-    if hex.len() != 40 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+/// The quality file and cache paths both use 40 ASCII hex digits.
+pub(super) fn parse_id(hex: &[u8]) -> Option<FileId> {
+    const NIBBLE: [u8; 256] = {
+        let mut table = [u8::MAX; 256];
+        let mut i = 0;
+        while i < 16 {
+            table[b"0123456789abcdef"[i] as usize] = i as u8;
+            table[b"0123456789ABCDEF"[i] as usize] = i as u8;
+            i += 1;
+        }
+        table
+    };
+    if hex.len() != 40 {
         return None;
     }
     let mut id = [0; 20];
-    for (index, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
+    for (byte, pair) in id.iter_mut().zip(hex.as_chunks::<2>().0) {
+        let hi = NIBBLE[usize::from(pair[0])];
+        let lo = NIBBLE[usize::from(pair[1])];
+        if hi | lo > 15 {
+            return None;
+        }
+        *byte = (hi << 4) | lo;
     }
     Some(FileId(id))
 }
@@ -324,6 +340,22 @@ pub(super) mod tests {
             }
             assert!(!known.is_other_quality(FileId([4; 20]), bitrate));
             assert!(!known.is_other_quality(FileId([9; 20]), bitrate), "unknown");
+        }
+    }
+
+    #[test]
+    fn file_ids_decode_both_cases_and_reject_non_hex_in_either_nibble() {
+        for value in 0..=u8::MAX {
+            let id = FileId([value; 20]);
+            let hex = id.to_base16().unwrap();
+            assert_eq!(parse_id(hex.as_bytes()), Some(id));
+            assert_eq!(parse_id(hex.to_ascii_uppercase().as_bytes()), Some(id));
+        }
+        let mut damaged = [b'0'; 40];
+        for index in 0..40 {
+            damaged[index] = 0xff;
+            assert_eq!(parse_id(&damaged), None);
+            damaged[index] = b'0';
         }
     }
 
