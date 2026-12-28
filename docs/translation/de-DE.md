@@ -51,8 +51,9 @@ one language may differ.
 | Percent, units | No-break space before | *50 %*, *320 kbit/s*, *2 GB* |
 | Bitrate | *kbit/s*, not *kbps* | |
 | Dates | *30.07.2004*; short *30. Juli*; Retroamp *30.07.* | |
-| Durations | *7:33 Std.* in Retune totals; Retroamp *1:00 h* | *91 Titel, 7:33 Std.* |
+| Durations | *7:33 Std.* in Retune totals; Retroamp *2:05 h* (`{ $hours }:{ $minutes } h`) | *91 Titel, 7:33 Std.* |
 | Uppercase (Retroamp) | Labels are Menlo (monospaced), so Ä Ö Ü ß render; space is counted in characters, all equally wide. In caps write ß as SS (*GRÖSSE*), not ẞ | |
+| Fluent selectors on a kind (`$section`) | Nest a `$total` plural inside each variant when a count precedes it | `progress-of` |
 | Plurals | German needs `one` and `other` only | `{count, plural, one {# Titel} other {# Titel}}` |
 | Counts after *von* | Dative plural: *von 5 Titeln*, *Hörbüchern*, *Einträgen* (Alben, Folgen, Podcasts unchanged) | `{done} von {total, plural, one {# Titel} other {# Titeln}}` |
 | Pre-formatted time | *ab {time}* works for both *14:30* and *29. Dez., 14:30*; *nach {time}* does not | |
@@ -78,15 +79,15 @@ Same term in both players unless the Retroamp column says otherwise.
 | artist | Interpret, pl. Interpreten | INTERPRET | iTunes German, collector's term. Use it for Spotify artists too, for consistency (*Alben des Interpreten*). |
 | album artist | Albuminterpret | | |
 | genre | Genre, pl. Genres (das) | GENRE | *No Genre* → *Ohne Genre*; *All (19 Genres)* → *Alle (19 Genres)*. Genre names from data stay as they are. |
-| rating / rate | Bewertung / bewerten | WERTUNG | Stars: *Sterne*. *Top rated* → *Am besten bewertet*. Retroamp column is narrow: *WERTUNG*. |
-| play count | Wiedergaben (column), Anzahl der Wiedergaben (prose) | GESPIELT | iTunes German column. Retroamp: *GESPIELT* reads well over a number. |
-| last played / recently played | Zuletzt gespielt | ZULETZT | Same German for column and smart list. |
+| rating / rate | Bewertung / bewerten | BEWERTUNG | Stars: *Sterne*. *Top rated* → *Am besten bewertet*. *from the album* → *vom Album*. |
+| play count | Wiedergaben (column), Anzahl der Wiedergaben (prose) | GEHÖRT (column, max 7); Get Info *Wiedergaben* | iTunes German column. *GESPIELT* is 8 letters, one too many for Retroamp. |
+| last played / recently played | Zuletzt gespielt | ZULETZT (column); *Zuletzt gehört* (Get Info, max 14); view *Zuletzt gespielt* | *gehört* only where *gespielt* does not fit. |
 | recently added | Zuletzt hinzugefügt | | |
 | most played | Meistgespielt | | |
 | never played | Nie gespielt | | |
 | count as played | Als gespielt zählen | | |
 | shuffle | Zufallswiedergabe; toggle *Zufällig* | ZUFALL | User playlist names like *Shuffle Rap* are data, never translated. |
-| repeat | Wiederholen: *Aus*, *Alle*, *Einen Titel* | SCHLEIFE | *WIEDERHOLEN* does not fit the skin button; *in Schleife hören* is everyday German. |
+| repeat | Wiederholen: *Aus*, *Alle*, *Einen Titel* | SCHLEIFE; repeat one *1 TITEL* | *WIEDERHOLEN* does not fit the skin button; *in Schleife hören* is everyday German. |
 | play / pause / stop / next / previous | Wiedergabe, Pause, Stopp, Nächster Titel, Vorheriger Titel | PLAY etc. as icons; text *ABSPIELEN* | *Play* as count → *Wiedergabe(n)*; always ask which. |
 | volume | Lautstärke | VOL | *VOL* is hi-fi German. |
 | sync | synchronisieren; Synchronisierung | SYNC | Label *Syncing:* → *Synchronisierung:*. Status *Wird synchronisiert …*. |
@@ -129,6 +130,17 @@ Same term in both players unless the Retroamp column says otherwise.
 | Language / Same as the system | Sprache / Systemsprache | | |
 | Done (closes dialog) | Fertig | | |
 | Discover Weekly / Release Radar | „Dein Mix der Woche“ / „Release Radar“ | | Names German Spotify shows. |
+| backup (noun) | Backup | Backup | As in macOS German (Time Machine). Verbs: *exportieren*, *wiederherstellen*, *zusammenführen*. |
+| follow / following (artist) | Folgen / Du folgst | FOLGEN / FOLGE ICH; heading *GEFOLGT* | Spotify German. |
+| release (album, single, compilation) | Veröffentlichung | VERÖFFENTLICHUNGEN | Types: *Album*, *Single*, *Compilation*. |
+| kind (file type) | Art; *{format}-Audiodatei* | ART | iTunes German (*MPEG-Audiodatei*). |
+| skipped (plays only when chosen) | Übersprungen; *Nur bei direkter Auswahl* | | |
+| search history (Retroamp heading) | | SUCHVERLAUF | Avoids clash with the *SUCHEN* button. |
+| unknown artist / album | Ohne Interpret / Ohne Album | same | Parallel to *Ohne Genre*; *Unbekannter Interpret* is too long for Retroamp. |
+| Retroamp buttons | | SPIELEN, + DAZU, SPEICHERN, ENTFERNEN, ZUM ALBUM, ZUM INTERPRETEN, MEHR, SPALTEN, ÖFFNEN | Largest group must stay ≤ 40 letters (35 now). |
+| saved mark (narrow column) | | GESP. | Only abbreviation so far; max 8. |
+| permissions needed | neue Berechtigungen nötig | *Berechtigungen fehlen* (max 24) | |
+| Spotify developer terms | Client ID, Redirect URI, Web API | same | English on Spotify's site; quote them „…“. |
 | ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
 
 ## Menus and standard items (Desktop batch 2)
