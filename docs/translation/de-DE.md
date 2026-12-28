@@ -56,7 +56,7 @@ one language may differ.
 | Plurals | German needs `one` and `other` only | `{count, plural, one {# Titel} other {# Titel}}` |
 | Counts after *von* | Dative plural: *von 5 Titeln*, *Hörbüchern*, *Einträgen* (Alben, Folgen, Podcasts unchanged) | `{done} von {total, plural, one {# Titel} other {# Titeln}}` |
 | Pre-formatted time | *ab {time}* works for both *14:30* and *29. Dez., 14:30*; *nach {time}* does not | |
-| Menu paths | macOS *Ablage*, Windows/Linux *Datei* for File; arrow ` → ` | *Ablage → Synchronisieren* (pending, see open questions) |
+| Menu references | Quote the item only: *im Menü „{command}“* | |
 | Placeholders | Avoid articles or adjective endings that depend on an unknown placeholder; reword with a colon or apposition | *Playlist: {name}* |
 
 ## Vocabulary
@@ -131,6 +131,39 @@ Same term in both players unless the Retroamp column says otherwise.
 | Discover Weekly / Release Radar | „Dein Mix der Woche“ / „Release Radar“ | | Names German Spotify shows. |
 | ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
 
+## Menus and standard items (Desktop batch 2)
+
+Platform names follow each system's German UI; `&` marks the Windows/Linux
+access key.
+
+| English | macOS | Windows / Linux |
+| --- | --- | --- |
+| File | Ablage | Datei |
+| Edit | Bearbeiten | Bearbeiten |
+| View | Darstellung | Ansicht |
+| Controls | Steuerung | Steuerung |
+| Account | Konto | Konto |
+| Window / Help | Fenster / Hilfe | Fenster / Hilfe |
+| Quit Retune / Exit | Retune beenden | &Beenden |
+| Undo / Redo | Widerrufen / Wiederholen | Rückgängig / Wiederholen |
+| Cut / Copy / Paste | Ausschneiden / Kopieren / Einfügen | Aus&schneiden / &Kopieren / &Einfügen |
+| Select All | Alles auswählen | Alles &markieren |
+| Minimize / Zoom, Maximize | Im Dock ablegen / Zoomen | &Minimieren / Ma&ximieren |
+| Close Window | Fenster schließen | Schließen (Win), Fenster &schließen (Linux) |
+| Hide Retune / Hide Others / Show All | Retune ausblenden / Andere ausblenden / Alle einblenden | – |
+| Zoom In / Out / Actual Size | Vergrößern / Verkleinern / Originalgröße | same |
+
+App items: *Von Spotify synchronisieren* (Sync from Spotify; must equal the
+text referenced in notices), *Mediathek einrichten …*, *Last.fm-Import …*,
+*Lokale Dateien/Lokalen Ordner hinzufügen …*, *Mediathek exportieren /
+wiederherstellen / zusammenführen …*, *Spaltenbrowser ein-/ausblenden*,
+*Abwechselnde Zeilenfarben* (zebra), *Player* (the Retune/Retroamp choice),
+*Wiedergabe/Pause*, *Leertaste*, *Mit Spotify verbinden …*, *Verbindung
+trennen*, *Verbunden* / *Nicht verbunden*, *Über Retune*.
+Window titles use a spaced en dash: *Retune – Mediathek*.
+Notices name a menu item by its quoted text only (*im Menü „{command}“*), never
+by a platform-specific path.
+
 ## Avoid
 
 - *Track*, *Song*, *Wiedergabeliste*, *Künstler* (one name per thing: see table).
@@ -143,10 +176,7 @@ Same term in both players unless the Retroamp column says otherwise.
 
 ## Open questions
 
-- Menu path in notices ("File → Sync"): German File menu is *Ablage* on macOS
-  but *Datei* on Windows and Linux. Batch 1 uses *Ablage → Synchronisieren*;
-  asked Desktop to make the path platform-dependent. Revisit when the menu
-  batch fixes the name of "Sync from Spotify".
+None open.
 
 ## Settled questions
 
