@@ -1,5 +1,5 @@
 import { plural, t } from '@lingui/core/macro'
-import { formatCountdown, formatMonth, formatNumber, formatPercent, formatSigned } from './formats.ts'
+import { formatCountdown, formatMonth, formatNumber, formatPercent, formatSigned, perLanguage } from './formats.ts'
 import { isUserMessage, messageText, type UserMessage } from './messages.ts'
 
 export type ImportSort = 'plays' | 'artist' | 'batch' | 'lastPlayed'
@@ -142,11 +142,28 @@ export function archivedImportQueue(items: ImportQueueItem[]): ImportQueueItem[]
   return items.filter((item) => item.archived)
 }
 
+const stateWords = perLanguage(() => ({
+  archived: t({ message: 'archived', comment: 'State of a batch' }),
+  done: t({ message: 'done', comment: 'State of a batch' }),
+  failed: t({ message: 'failed', comment: 'State of a batch' }),
+  skipped: t({ message: 'skipped', comment: 'State of a batch' }),
+  'ignored-album': t({ message: 'ignored album', comment: 'State of a batch' }),
+  'ignored-artist': t({ message: 'ignored artist', comment: 'State of a batch' }),
+  pending: '',
+} satisfies Record<QueueStatus | 'archived', string>))
+
+/** The word that the list shows for the state of a batch, if any. */
+export const batchState = ({ archived, status }: Pick<ImportQueueItem, 'archived' | 'status'>) =>
+  archived ? stateWords().archived : status ? stateWords()[status] : ''
+
 // Match the folded, independent source fields projected by retune-app.
 // Keep provider matching rules separate from this local substring search.
 function queueTerm(value: string): string {
   return normalizeImportMatch(value.normalize('NFD')).replaceAll('ς', 'σ')
 }
+
+/** What `filterImportQueue` has found out about each batch. The words of the list are part of it. */
+export const queueSearchTexts = perLanguage(() => new WeakMap<ImportQueueItem, string>())
 
 export function filterImportQueue(items: ImportQueueItem[], query: string, cache?: WeakMap<ImportQueueItem, string>): ImportQueueItem[] {
   const snapshot = items[0]?.snapshot
@@ -160,11 +177,11 @@ export function filterImportQueue(items: ImportQueueItem[], query: string, cache
   const flags = terms.some(term => 'true'.includes(term) || 'false'.includes(term))
   return items.filter(item => {
     let searchable = item.sourceSearch
-    if (searchable === undefined || (item.name && item.name !== item.album) || item.status || item.problem) {
+    if (searchable === undefined || (item.name && item.name !== item.album) || item.archived || item.status || item.problem) {
       searchable = cache?.get(item)
       if (searchable === undefined) {
         const labels = item.sourceSearch ?? `${queueTerm(item.artist)} ${queueTerm(item.album)}`
-        searchable = [labels, queueTerm(item.name ?? ''), queueTerm(item.status ?? ''), queueTerm(item.problem ? messageText(item.problem) : '')].join(' ')
+        searchable = [labels, queueTerm(item.name ?? ''), queueTerm(batchState(item)), queueTerm(item.problem ? messageText(item.problem) : '')].join(' ')
         cache?.set(item, searchable)
       }
     }

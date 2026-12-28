@@ -41,12 +41,12 @@ msgstr "‹ Einstellungen: Mediathek"
 #. placeholder {0}: queueSummary.importedPlays + queueSummary.remainingPlays
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {{importedPlays} of # non-archived play imported} other {{importedPlays} of # non-archived plays imported}}"
-msgstr ""
+msgstr "{0, plural, one {{importedPlays} von # nicht archivierten Wiedergabe importiert} other {{importedPlays} von # nicht archivierten Wiedergaben importiert}}"
 
 #. placeholder {0}: selectedCollectionUris.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# album added} other {# albums added}}"
-msgstr ""
+msgstr "{0, plural, one {# Album hinzugefügt} other {# Alben hinzugefügt}}"
 
 #. placeholder {0}: discography.total
 #: src/spotifyViews.tsx
@@ -57,17 +57,17 @@ msgstr "{0, plural, one {# Album oder Single} other {# Alben und Singles}}"
 #. placeholder {0}: summary.automatic
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# automatically selected} other {# automatically selected}}"
-msgstr ""
+msgstr "{0, plural, one {# automatisch ausgewählt} other {# automatisch ausgewählt}}"
 
 #. placeholder {0}: queueSummary.importedBatches
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# batch imported} other {# batches imported}}"
-msgstr ""
+msgstr "{0, plural, one {# Stapel importiert} other {# Stapel importiert}}"
 
 #. placeholder {0}: queueSummary.remaining
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# batch remains} other {# batches remain}}"
-msgstr ""
+msgstr "{0, plural, one {# Stapel übrig} other {# Stapel übrig}}"
 
 #. placeholder {0}: report.entries.length
 #: src/dialogViews.tsx
@@ -82,7 +82,7 @@ msgstr "{0, plural, one {# Fehler} other {# Fehler}}"
 #. placeholder {0}: albumMatch.extraTrackCount
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# extra Spotify track} other {# extra Spotify tracks}}"
-msgstr ""
+msgstr "{0, plural, one {# zusätzlicher Spotify-Titel} other {# zusätzliche Spotify-Titel}}"
 
 #. placeholder {0}: known.args.count
 #: src/messages.ts
@@ -93,19 +93,19 @@ msgstr "{0, plural, one {# Datei konnte nicht importiert werden.} other {# Datei
 #. placeholder {0}: state.remaining
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# left} other {# left}}"
-msgstr ""
+msgstr "{0, plural, one {# offen} other {# offen}}"
 
 #. Tracks with a match
 #. placeholder {0}: mappedIds.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# mapped} other {# mapped}}"
-msgstr ""
+msgstr "{0, plural, one {# zugeordnet} other {# zugeordnet}}"
 
 #. Tracks
 #. placeholder {0}: summary.needsReview
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# needs review} other {# need review}}"
-msgstr ""
+msgstr "{0, plural, one {# zu prüfen} other {# zu prüfen}}"
 
 #. placeholder {0}: missingUris.length
 #. placeholder {1}: tracks.length
@@ -118,7 +118,7 @@ msgstr "{0, plural, one {# von {1, plural, one {# ausgewählten Titel ist} other
 #. placeholder {0}: state.pendingReview
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# pending review} other {# pending review}}"
-msgstr ""
+msgstr "{0, plural, one {# wartet auf Prüfung} other {# warten auf Prüfung}}"
 
 #. placeholder {0}: track.playCount
 #: src/dialogViews.tsx
@@ -133,7 +133,7 @@ msgstr "{0, plural, one {# Wiedergabe vor dem Zusammenführen} other {# Wiederga
 #. placeholder {0}: queueSummary.importedPlays
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# play imported} other {# plays imported}}"
-msgstr ""
+msgstr "{0, plural, one {# Wiedergabe importiert} other {# Wiedergaben importiert}}"
 
 #. placeholder {0}: lastfmImport.pendingReview
 #: src/dialogViews.tsx
@@ -143,12 +143,12 @@ msgstr "{0, plural, one {# Wiedergabe muss geprüft werden.} other {# Wiedergabe
 #. placeholder {0}: queueSummary.remainingPlays
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# play remaining} other {# plays remaining}}"
-msgstr ""
+msgstr "{0, plural, one {# Wiedergabe übrig} other {# Wiedergaben übrig}}"
 
 #. placeholder {0}: page.rows.reduce((total, item) => total + item.source.playCount, 0)
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# play} other {# plays}}"
-msgstr ""
+msgstr "{0, plural, one {# Wiedergabe} other {# Wiedergaben}}"
 
 #. placeholder {0}: tracks.length
 #: src/trackDecisionDialogs.tsx
@@ -159,69 +159,69 @@ msgstr "{0, plural, one {# ausgewählter Titel} other {# ausgewählte Titel}}"
 #. placeholder {0}: selectedMappedIds.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# selected} other {# selected}}"
-msgstr ""
+msgstr "{0, plural, one {# ausgewählt} other {# ausgewählt}}"
 
 #. Albums
 #. placeholder {0}: selectedUris.length
 #: src/LastFmImporter.tsx
 msgctxt "albums"
 msgid "{0, plural, one {# selected} other {# selected}}"
-msgstr ""
+msgstr "{0, plural, one {# ausgewählt} other {# ausgewählt}}"
 
 #. placeholder {0}: page.albumLabelCount ?? 0
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# source album} other {# source albums}}"
-msgstr ""
+msgstr "{0, plural, one {# Last.fm-Album} other {# Last.fm-Alben}}"
 
 #. placeholder {0}: page.rows.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# source track matched individually} other {# source tracks matched individually}}"
-msgstr ""
+msgstr "{0, plural, one {# Last.fm-Titel einzeln zugeordnet} other {# Last.fm-Titel einzeln zugeordnet}}"
 
 #. placeholder {0}: page.rows.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# source track} other {# source tracks}}"
-msgstr ""
+msgstr "{0, plural, one {# Last.fm-Titel} other {# Last.fm-Titel}}"
 
 #. placeholder {0}: preview.totalTracks ?? preview.trackUris.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# Spotify track} other {# Spotify tracks}}"
-msgstr ""
+msgstr "{0, plural, one {# Spotify-Titel} other {# Spotify-Titel}}"
 
 #. placeholder {0}: suggestedMatches.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# suggested match selected.} other {# suggested matches selected.}}"
-msgstr ""
+msgstr "{0, plural, one {# Vorschlag ausgewählt.} other {# Vorschläge ausgewählt.}}"
 
 #. Tracks with a match that is only a suggestion
 #. placeholder {0}: summary.suggested
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# suggested} other {# suggested}}"
-msgstr ""
+msgstr "{0, plural, one {# vorgeschlagen} other {# vorgeschlagen}}"
 
 #. placeholder {0}: summary.imported
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# track imported} other {# tracks imported}}"
-msgstr ""
+msgstr "{0, plural, one {# Titel importiert} other {# Titel importiert}}"
 
 #. placeholder {0}: album.trackCount
 #. placeholder {0}: candidate.totalTracks ?? candidate.trackUris.length
 #. placeholder {0}: candidate.trackUris.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# track} other {# tracks}}"
-msgstr ""
+msgstr "{0, plural, one {# Titel} other {# Titel}}"
 
 #. Tracks without a match
 #. placeholder {0}: requiredMatchIds.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# unmapped} other {# unmapped}}"
-msgstr ""
+msgstr "{0, plural, one {# nicht zugeordnet} other {# nicht zugeordnet}}"
 
 #. Tracks and albums
 #. placeholder {0}: state.pendingSpotifySaves
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {# waiting to save to Spotify} other {# waiting to save to Spotify}}"
-msgstr ""
+msgstr "{0, plural, one {# wartet aufs Speichern in Spotify} other {# warten aufs Speichern in Spotify}}"
 
 #. placeholder {0}: counts.WARN
 #: src/dialogViews.tsx
@@ -266,17 +266,17 @@ msgstr "{0, plural, one {Titel aus Retune entfernen?} other {# Titel aus Retune 
 #. placeholder {0}: ignoringBatches.size
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {Saving # ignored batch…} other {Saving # ignored batches…}}"
-msgstr ""
+msgstr "{0, plural, one {# ignorierter Stapel wird gespeichert …} other {# ignorierte Stapel werden gespeichert …}}"
 
 #. placeholder {0}: selectableFilteredQueue.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {Select # result} other {Select all # results}}"
-msgstr ""
+msgstr "{0, plural, one {# Ergebnis auswählen} other {Alle # Ergebnisse auswählen}}"
 
 #. placeholder {0}: suggestedMatches.length
 #: src/LastFmImporter.tsx
 msgid "{0, plural, one {Use # Suggestion} other {Use # Suggestions}}"
-msgstr ""
+msgstr "{0, plural, one {# Vorschlag übernehmen} other {# Vorschläge übernehmen}}"
 
 #. placeholder {0}: track.matchState
 #: src/spotifyAlbum.tsx
@@ -290,12 +290,12 @@ msgstr "{albumCount, plural, one {# Album} other {# Alben}}"
 #. How many more or fewer Last.fm tracks are ambiguous if this album is added, with a sign: -1
 #: src/lastfmImportState.ts
 msgid "{ambiguityChange} ambiguity change"
-msgstr ""
+msgstr "Mehrdeutige: {ambiguityChange}"
 
 #. How many Last.fm tracks have several possible matches on Spotify
 #: src/lastfmImportState.ts
 msgid "{ambiguous, plural, one {# ambiguous} other {# ambiguous}}"
-msgstr ""
+msgstr "{ambiguous, plural, one {# mehrdeutig} other {# mehrdeutig}}"
 
 #: src/labels.ts
 msgid "{bitrate} kbps"
@@ -303,11 +303,11 @@ msgstr "{bitrate} kbit/s"
 
 #: src/LastFmImporter.tsx
 msgid "{count, plural, one {{signed} match} other {{signed} matches}}"
-msgstr ""
+msgstr "{count, plural, one {{signed} Zuordnung} other {{signed} Zuordnungen}}"
 
 #: src/LastFmImporter.tsx
 msgid "{count, plural, one {# archived play} other {# archived plays}}"
-msgstr ""
+msgstr "{count, plural, one {# archivierte Wiedergabe} other {# archivierte Wiedergaben}}"
 
 #: src/App.tsx
 msgid "{count, plural, one {# chapter} other {# chapters}}, {time} hours"
@@ -319,7 +319,7 @@ msgstr "{count, plural, one {# Folge} other {# Folgen}}, {time} Std."
 
 #: src/LastFmImporter.tsx
 msgid "{count, plural, one {# Last.fm name → 1 Spotify track} other {# Last.fm names → 1 Spotify track}}"
-msgstr ""
+msgstr "{count, plural, one {# Last.fm-Name → 1 Spotify-Titel} other {# Last.fm-Namen → 1 Spotify-Titel}}"
 
 #: src/messages.ts
 msgid "{count, plural, one {# local file can’t be added to Spotify} other {# local files can’t be added to Spotify}}: {list}. Local files stay local."
@@ -327,15 +327,15 @@ msgstr "{count, plural, one {# lokale Datei lässt sich nicht zu Spotify hinzuf�
 
 #: src/LastFmImporter.tsx
 msgid "{count, plural, one {# play already imported} other {# plays already imported}}"
-msgstr ""
+msgstr "{count, plural, one {# Wiedergabe schon importiert} other {# Wiedergaben schon importiert}}"
 
 #: src/LastFmImporter.tsx
 msgid "{count, plural, one {# play imported} other {# plays imported}}"
-msgstr ""
+msgstr "{count, plural, one {# Wiedergabe importiert} other {# Wiedergaben importiert}}"
 
 #: src/LastFmImporter.tsx
 msgid "{count, plural, one {# play to import} other {# plays to import}}"
-msgstr ""
+msgstr "{count, plural, one {# zu importieren} other {# zu importieren}}"
 
 #: src/LastFmImporter.tsx
 #: src/trackDecisionDialogs.tsx
@@ -361,7 +361,7 @@ msgstr "{count, plural, one {# Titel} other {# Titel}}, {time} Std."
 
 #: src/LastFmImporter.tsx
 msgid "{countdown} remaining"
-msgstr ""
+msgstr "Noch {countdown}"
 
 #: src/trackDecisionDialogs.tsx
 msgid "{counts} summed"
@@ -393,12 +393,12 @@ msgstr "{done} von {total, plural, one {# Titel} other {# Titeln}}"
 
 #: src/messages.ts
 msgid "{expected, select, album {Paste a valid Spotify album link or URI.} track {Paste a valid Spotify track link or URI.} other {Paste a valid Spotify link or URI.}}"
-msgstr ""
+msgstr "{expected, select, album {Füge einen gültigen Spotify-Link oder eine URI zu einem Album ein.} track {Füge einen gültigen Spotify-Link oder eine URI zu einem Titel ein.} other {Füge einen gültigen Spotify-Link oder eine URI ein.}}"
 
 #. {count} is short, such as 1.2M
 #: src/labels.ts
 msgid "{followers, plural, one {{count} follower} other {{count} followers}}"
-msgstr ""
+msgstr "{followers, plural, one {Follower: {count}} other {Follower: {count}}}"
 
 #: src/dialogViews.tsx
 msgid "{gb} GB"
@@ -406,7 +406,7 @@ msgstr "{gb} GB"
 
 #: src/LastFmImporter.tsx
 msgid "{IMPORT_BATCH_NAME_MAX_LENGTH, plural, one {Batch name must be # character or fewer.} other {Batch name must be # characters or fewer.}}"
-msgstr ""
+msgstr "{IMPORT_BATCH_NAME_MAX_LENGTH, plural, one {Der Name des Stapels darf höchstens # Zeichen lang sein.} other {Der Name des Stapels darf höchstens # Zeichen lang sein.}}"
 
 #: src/dialogViews.tsx
 msgid "{label}, {bitrate} kbps"
@@ -415,22 +415,22 @@ msgstr "{label}, {bitrate} kbit/s"
 #. A label before its control. Some languages have a space before the colon.
 #: src/dialogViews.tsx
 msgid "{label}:"
-msgstr ""
+msgstr "{label}:"
 
 #. How many more Last.fm tracks match if this album is added, with a sign: +2
 #: src/lastfmImportState.ts
 msgid "{marginalMatches, plural, one {{change} marginal match} other {{change} marginal matches}}"
-msgstr ""
+msgstr "{marginalMatches, plural, one {Knappe Zuordnungen: {change}} other {Knappe Zuordnungen: {change}}}"
 
 #: src/LastFmImporter.tsx
 #: src/lastfmImportState.ts
 msgid "{matched, plural, one {# match} other {# matches}}"
-msgstr ""
+msgstr "{matched, plural, one {# Zuordnung} other {# Zuordnungen}}"
 
 #. How many Last.fm tracks have a match on Spotify
 #: src/lastfmImportState.ts
 msgid "{matched, plural, one {# matched} other {# matched}}"
-msgstr ""
+msgstr "{matched, plural, one {# zugeordnet} other {# zugeordnet}}"
 
 #. How long an album plays, in minutes
 #: src/labels.ts
@@ -482,7 +482,7 @@ msgstr "{other} GB in anderen Qualitäten"
 
 #: src/LastFmSync.tsx
 msgid "{pendingReview, plural, one {# play needs review} other {# plays need review}}"
-msgstr ""
+msgstr "{pendingReview, plural, one {# Wiedergabe zu prüfen} other {# Wiedergaben zu prüfen}}"
 
 #: src/App.tsx
 msgid "{plays, plural, one {# play} other {# plays}} <0>matched</0> from Last.fm"
@@ -490,11 +490,11 @@ msgstr "{plays, plural, one {# Wiedergabe} other {# Wiedergaben}} von Last.fm <0
 
 #: src/messages.ts
 msgid "{program} is not installed next to this program."
-msgstr ""
+msgstr "{program} ist nicht neben diesem Programm installiert."
 
 #: src/LastFmImporter.tsx
 msgid "{rating} out of 5 stars"
-msgstr ""
+msgstr "{rating} von 5 Sternen"
 
 #: src/messages.ts
 msgid "{section, select, tracks {Syncing saved tracks…} albums {Syncing saved albums…} shows {Syncing saved shows…} episodes {Syncing saved episodes…} audiobooks {Syncing saved audiobooks…} other {Syncing your Spotify library…}}"
@@ -524,11 +524,11 @@ msgstr "{streamingBitrate} kbit/s"
 
 #: src/LastFmImporter.tsx
 msgid "{targetCount, plural, one {Choose one Spotify track for # Last.fm row} other {Choose one Spotify track for # Last.fm rows}}"
-msgstr ""
+msgstr "{targetCount, plural, one {Wähle einen Spotify-Titel für # Last.fm-Zeile} other {Wähle einen Spotify-Titel für # Last.fm-Zeilen}}"
 
 #: src/lastfmImportState.ts
 msgid "{total, plural, one {{processed} of # play downloaded} other {{processed} of # plays downloaded}}"
-msgstr ""
+msgstr "{total, plural, one {{processed} von # Wiedergabe geladen} other {{processed} von # Wiedergaben geladen}}"
 
 #: src/trackDecisionDialogs.tsx
 msgid "{total, plural, one {# play} other {# plays}}"
@@ -544,12 +544,12 @@ msgstr "{trackCount, plural, one {# Titel} other {# Titel}}"
 #: src/LastFmImporter.tsx
 #: src/lastfmImportState.ts
 msgid "{uniqueCoverage, plural, one {# unique} other {# unique}}"
-msgstr ""
+msgstr "{uniqueCoverage, plural, one {# nur hier} other {# nur hier}}"
 
 #. How many Last.fm tracks have no match on Spotify yet
 #: src/lastfmImportState.ts
 msgid "{unresolved, plural, one {# unresolved} other {# unresolved}}"
-msgstr ""
+msgstr "{unresolved, plural, one {# offen} other {# offen}}"
 
 #: src/dialogViews.tsx
 msgid "{used} of {maximum} GB used"
@@ -591,7 +591,7 @@ msgstr "✓ Folge ich"
 
 #: src/LastFmImporter.tsx
 msgid "✓ Imported"
-msgstr ""
+msgstr "✓ Importiert"
 
 #: src/spotifyViews.tsx
 msgid "✓ In Library"
@@ -612,35 +612,35 @@ msgstr "Zuerst ein gespeichertes Album, dann der Eintrag mit den meisten Wiederg
 #. Button: accept the matches of this batch
 #: src/LastFmImporter.tsx
 msgid "Accept"
-msgstr ""
+msgstr "Annehmen"
 
 #: src/LastFmImporter.tsx
 msgid "Accept & Archive remainder"
-msgstr ""
+msgstr "Annehmen und Rest archivieren"
 
 #: src/LastFmImporter.tsx
 msgid "Accept All Imports"
-msgstr ""
+msgstr "Alle Importe annehmen"
 
 #: src/LastFmImporter.tsx
 msgid "Accept All Imports…"
-msgstr ""
+msgstr "Alle Importe annehmen …"
 
 #: src/messages.ts
 msgid "Accept All is already applying this Last.fm review."
-msgstr ""
+msgstr "„Alle annehmen“ läuft für diese Last.fm-Prüfung bereits."
 
 #: src/LastFmImporter.tsx
 msgid "Accept and archive the remainder"
-msgstr ""
+msgstr "Annehmen und den Rest archivieren"
 
 #: src/LastFmImporter.tsx
 msgid "Accept mapped tracks"
-msgstr ""
+msgstr "Zugeordnete Titel annehmen"
 
 #: src/LastFmImporter.tsx
 msgid "Account not connected"
-msgstr ""
+msgstr "Konto nicht verbunden"
 
 #: src/spotifyViews.tsx
 msgid "Add {name} to Library"
@@ -648,15 +648,15 @@ msgstr "{name} zur Mediathek hinzufügen"
 
 #: src/LastFmImporter.tsx
 msgid "Add Album…"
-msgstr ""
+msgstr "Album hinzufügen …"
 
 #: src/LastFmImporter.tsx
 msgid "Add albums from Spotify"
-msgstr ""
+msgstr "Alben von Spotify hinzufügen"
 
 #: src/LastFmImporter.tsx
 msgid "Add albums…"
-msgstr ""
+msgstr "Alben hinzufügen …"
 
 #: src/dialogViews.tsx
 msgid "Add missing tracks?"
@@ -664,11 +664,11 @@ msgstr "Fehlende Titel hinzufügen?"
 
 #: src/LastFmImporter.tsx
 msgid "Add scrobbled Spotify content to Retune."
-msgstr ""
+msgstr "Gescrobbelte Spotify-Inhalte zu Retune hinzufügen."
 
 #: src/lastfmImportState.ts
 msgid "Add to album matches"
-msgstr ""
+msgstr "Zu den Album-Zuordnungen hinzufügen"
 
 #: src/App.tsx
 #: src/libraryViews.tsx
@@ -725,23 +725,23 @@ msgstr "Album · {name}"
 
 #: src/LastFmImporter.tsx
 msgid "Album in library"
-msgstr ""
+msgstr "Album in der Mediathek"
 
 #: src/LastFmImporter.tsx
 msgid "Album library metadata"
-msgstr ""
+msgstr "Album-Angaben in der Mediathek"
 
 #: src/LastFmImporter.tsx
 msgid "Album resumed."
-msgstr ""
+msgstr "Album fortgesetzt."
 
 #: src/LastFmImporter.tsx
 msgid "Album skipped. Press S again to resume it."
-msgstr ""
+msgstr "Album übersprungen. Drücke noch einmal S, um es fortzusetzen."
 
 #: src/LastFmImporter.tsx
 msgid "Album: {album}"
-msgstr ""
+msgstr "Album: {album}"
 
 #: src/spotifySearch.ts
 msgid "Albums"
@@ -786,19 +786,19 @@ msgstr "Alle ({count, plural, one {# Podcast} other {# Podcasts}})"
 
 #: src/lastfmImportState.ts
 msgid "All plays are downloaded. Retune is sorting and grouping them before review."
-msgstr ""
+msgstr "Alle Wiedergaben sind geladen. Retune sortiert und gruppiert sie vor der Prüfung."
 
 #: src/lastfmImportState.ts
 msgid "All review batches are complete."
-msgstr ""
+msgstr "Alle Stapel sind geprüft."
 
 #: src/messages.ts
 msgid "Allow Retune on Last.fm first."
-msgstr ""
+msgstr "Erlaube Retune zuerst auf Last.fm."
 
 #: src/LastFmImporter.tsx
 msgid "ALREADY IMPORTED"
-msgstr ""
+msgstr "SCHON IMPORTIERT"
 
 #: src/messages.ts
 msgid "Another library transaction is already applying."
@@ -806,11 +806,11 @@ msgstr "Die Mediathek wird gerade geändert. Versuche es gleich noch einmal."
 
 #: src/messages.ts
 msgid "Another player is already opening."
-msgstr ""
+msgstr "Ein anderer Player wird bereits geöffnet."
 
 #: src/messages.ts
 msgid "Another Retune is using {folder}. Close it and try again."
-msgstr ""
+msgstr "Ein anderes Retune nutzt {folder}. Schließe es und versuche es noch einmal."
 
 #: src/dialogViews.tsx
 msgid "Appearance"
@@ -818,48 +818,48 @@ msgstr "Darstellung"
 
 #: src/messages.ts
 msgid "Apply choices are frozen; retry the failed batch with the same choices."
-msgstr ""
+msgstr "Die Auswahl ist eingefroren. Versuche den fehlgeschlagenen Stapel mit derselben Auswahl noch einmal."
 
 #: src/LastFmImporter.tsx
 msgid "Apply failed: {error}"
-msgstr ""
+msgstr "Übernehmen fehlgeschlagen: {error}"
 
 #: src/LastFmImporter.tsx
 msgid "Apply Last.fm history to matched Retune tracks."
-msgstr ""
+msgstr "Last.fm-Verlauf auf zugeordnete Retune-Titel übertragen."
 
 #: src/LastFmImporter.tsx
 msgid "Applying confirmed imports…"
-msgstr ""
+msgstr "Angenommene Importe werden übernommen …"
 
 #: src/LastFmImporter.tsx
 msgid "Applying confirmed Last.fm imports"
-msgstr ""
+msgstr "Angenommene Last.fm-Importe werden übernommen"
 
 #: src/LastFmImporter.tsx
 msgid "Archive a batch to move it out of the import queue."
-msgstr ""
+msgstr "Archiviere einen Stapel, um ihn aus der Warteschlange zu nehmen."
 
 #: src/LastFmImporter.tsx
 msgid "Archive Batch"
-msgstr ""
+msgstr "Stapel archivieren"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "archived"
-msgstr ""
+msgstr "archiviert"
 
 #: src/LastFmImporter.tsx
 msgid "Archived batch"
-msgstr ""
+msgstr "Archivierter Stapel"
 
 #: src/LastFmImporter.tsx
 msgid "Archived batches"
-msgstr ""
+msgstr "Archivierte Stapel"
 
 #: src/LastFmImporter.tsx
 msgid "Archives ({archivedCount})"
-msgstr ""
+msgstr "Archiv ({archivedCount})"
 
 #: src/dialogViews.tsx
 #: src/labels.ts
@@ -873,7 +873,7 @@ msgstr "INTERPRET"
 
 #: src/LastFmImporter.tsx
 msgid "Artist A–Z"
-msgstr ""
+msgstr "Interpret A–Z"
 
 #: src/spotifyViews.tsx
 msgid "Artist details are unavailable."
@@ -881,7 +881,7 @@ msgstr "Angaben zum Interpreten sind nicht verfügbar."
 
 #: src/LastFmImporter.tsx
 msgid "Artist: {artist}"
-msgstr ""
+msgstr "Interpret: {artist}"
 
 #: src/spotifySearch.ts
 msgid "Artists"
@@ -893,7 +893,7 @@ msgstr "Cover von {name}"
 
 #: src/LastFmImporter.tsx
 msgid "Attempt {attempt}. Retrying automatically while Retune is running."
-msgstr ""
+msgstr "Versuch {attempt}. Retune versucht es automatisch weiter, solange es läuft."
 
 #: src/dialogViews.tsx
 msgid "Audio"
@@ -933,51 +933,51 @@ msgstr "Meine ganze Spotify-Bibliothek automatisch hinzufügen"
 
 #: src/LastFmImporter.tsx
 msgid "Available again <0>{moment}</0>"
-msgstr ""
+msgstr "Wieder verfügbar <0>{moment}</0>"
 
 #: src/LastFmImporter.tsx
 msgid "Back to results"
-msgstr ""
+msgstr "Zurück zu den Ergebnissen"
 
 #: src/LastFmImporter.tsx
 msgid "Batch {batchNumber} of {batchCount}"
-msgstr ""
+msgstr "Stapel {batchNumber} von {batchCount}"
 
 #: src/LastFmImporter.tsx
 msgid "Batch {position} of {total}: {title} by {artist}"
-msgstr ""
+msgstr "Stapel {position} von {total}: {title} von {artist}"
 
 #: src/LastFmImporter.tsx
 msgid "Batch archived."
-msgstr ""
+msgstr "Stapel archiviert."
 
 #: src/LastFmImporter.tsx
 msgid "Batch name"
-msgstr ""
+msgstr "Name des Stapels"
 
 #: src/LastFmImporter.tsx
 msgid "Batch name cannot be empty."
-msgstr ""
+msgstr "Der Name des Stapels darf nicht leer sein."
 
 #: src/LastFmImporter.tsx
 msgid "Batch resumed."
-msgstr ""
+msgstr "Stapel fortgesetzt."
 
 #: src/LastFmImporter.tsx
 msgid "Batch returned to the import queue."
-msgstr ""
+msgstr "Stapel zurück in der Warteschlange."
 
 #: src/LastFmImporter.tsx
 msgid "Batch size"
-msgstr ""
+msgstr "Stapelgröße"
 
 #: src/LastFmImporter.tsx
 msgid "Batch skipped. Press S again to resume it."
-msgstr ""
+msgstr "Stapel übersprungen. Drücke noch einmal S, um ihn fortzusetzen."
 
 #: src/LastFmImporter.tsx
 msgid "Best match"
-msgstr ""
+msgstr "Beste Zuordnung"
 
 #: src/labels.ts
 msgid "Bit Rate"
@@ -1018,19 +1018,19 @@ msgstr "Kategorie"
 
 #: src/LastFmImporter.tsx
 msgid "CHANGE ALBUM"
-msgstr ""
+msgstr "ALBUM ÄNDERN"
 
 #: src/LastFmImporter.tsx
 msgid "Change Album…"
-msgstr ""
+msgstr "Album ändern …"
 
 #: src/LastFmImporter.tsx
 msgid "CHANGE TRACK"
-msgstr ""
+msgstr "TITEL ÄNDERN"
 
 #: src/LastFmImporter.tsx
 msgid "Change Track…"
-msgstr ""
+msgstr "Titel ändern …"
 
 #: src/labels.ts
 msgid "Chapter"
@@ -1038,7 +1038,7 @@ msgstr "Kapitel"
 
 #: src/lastfmImportState.ts
 msgid "Check accounts and resume"
-msgstr ""
+msgstr "Konten prüfen und fortsetzen"
 
 #: src/labels.ts
 msgid "Check to include in sequential playback"
@@ -1046,7 +1046,7 @@ msgstr "Aktivieren, um bei fortlaufender Wiedergabe abzuspielen"
 
 #: src/LastFmImporter.tsx
 msgid "Checked mapped rows are accepted; the remainder stays queued or is archived."
-msgstr ""
+msgstr "Ausgewählte zugeordnete Zeilen werden angenommen; der Rest bleibt in der Warteschlange oder wird archiviert."
 
 #: src/dialogViews.tsx
 msgid "Checking connection…"
@@ -1066,7 +1066,7 @@ msgstr "Spotify-Verbindung wird geprüft …"
 
 #: src/LastFmImporter.tsx
 msgid "Checking tracks…"
-msgstr ""
+msgstr "Titel werden geprüft …"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Choose a different Spotify recording"
@@ -1082,19 +1082,19 @@ msgstr "Bewertung wählen"
 
 #: src/LastFmImporter.tsx
 msgid "Choose a release"
-msgstr ""
+msgstr "Veröffentlichung wählen"
 
 #: src/LastFmImporter.tsx
 msgid "Choose a Spotify album before importing the whole album."
-msgstr ""
+msgstr "Wähle ein Spotify-Album, bevor du das ganze Album importierst."
 
 #: src/LastFmImporter.tsx
 msgid "Choose a Spotify release"
-msgstr ""
+msgstr "Spotify-Veröffentlichung wählen"
 
 #: src/LastFmImporter.tsx
 msgid "Choose a Spotify track"
-msgstr ""
+msgstr "Spotify-Titel wählen"
 
 #: src/messages.ts
 msgid "Choose a track to play"
@@ -1102,7 +1102,7 @@ msgstr "Titel zum Abspielen auswählen."
 
 #: src/LastFmImporter.tsx
 msgid "Choose a track…"
-msgstr ""
+msgstr "Titel wählen …"
 
 #: src/messages.ts
 msgid "Choose an enabled track to play."
@@ -1114,19 +1114,19 @@ msgstr "Wähle einen vorhandenen Eintrag der Mediathek oder einen Spotify-Titel.
 
 #: src/messages.ts
 msgid "Choose at least two distinct Last.fm batches to combine."
-msgstr ""
+msgstr "Wähle mindestens zwei verschiedene Last.fm-Stapel zum Zusammenlegen."
 
 #: src/messages.ts
 msgid "Choose one supported Spotify album match before importing a collection as a whole album."
-msgstr ""
+msgstr "Wähle ein unterstütztes Spotify-Album, bevor du eine Sammlung als ganzes Album importierst."
 
 #: src/LastFmImporter.tsx
 msgid "Choose the Spotify track for this Last.fm row."
-msgstr ""
+msgstr "Wähle den Spotify-Titel für diese Last.fm-Zeile."
 
 #: src/LastFmImporter.tsx
 msgid "Choose track match for {track}"
-msgstr ""
+msgstr "Zuordnung für {track} wählen"
 
 #: src/messages.ts
 msgid "Choose tracks of the same media type."
@@ -1138,7 +1138,7 @@ msgstr "Wähle Titel, die noch in der Retune-Mediathek sind."
 
 #: src/LastFmImporter.tsx
 msgid "Choose what Retune should import"
-msgstr ""
+msgstr "Wähle, was Retune importieren soll"
 
 #. Button: remove the rating
 #: src/dialogViews.tsx
@@ -1159,7 +1159,7 @@ msgstr "Bewertung entfernen"
 
 #: src/LastFmImporter.tsx
 msgid "Clear selection"
-msgstr ""
+msgstr "Auswahl aufheben"
 
 #: src/dialogViews.tsx
 msgid "Clearing…"
@@ -1169,7 +1169,7 @@ msgstr "Wird geleert …"
 #. Button: close this dialog
 #: src/LastFmImporter.tsx
 msgid "Close"
-msgstr ""
+msgstr "Schließen"
 
 #: src/viewShared.tsx
 msgid "Close artwork"
@@ -1177,7 +1177,7 @@ msgstr "Cover schließen"
 
 #: src/LastFmImporter.tsx
 msgid "COLLECTION ALBUM MATCHES"
-msgstr ""
+msgstr "ALBUM-ZUORDNUNGEN DER SAMMLUNG"
 
 #: src/dialogViews.tsx
 msgid "Column browser"
@@ -1189,7 +1189,7 @@ msgstr "Einträge der Mediathek zu einer Aufnahme zusammenführen."
 
 #: src/LastFmImporter.tsx
 msgid "Combine selected ({selectedCount})"
-msgstr ""
+msgstr "Auswahl zusammenlegen ({selectedCount})"
 
 #. Kind of release
 #: src/labels.ts
@@ -1198,19 +1198,19 @@ msgstr "Compilation"
 
 #: src/LastFmSync.tsx
 msgid "Connect Last.fm"
-msgstr ""
+msgstr "Last.fm verbinden"
 
 #: src/messages.ts
 msgid "Connect Last.fm before importing its history."
-msgstr ""
+msgstr "Verbinde Last.fm, bevor du den Verlauf importierst."
 
 #: src/LastFmImporter.tsx
 msgid "Connect Last.fm below to import your listening history."
-msgstr ""
+msgstr "Verbinde unten Last.fm, um deinen Hörverlauf zu importieren."
 
 #: src/lastfmImportState.ts
 msgid "Connect Last.fm to begin"
-msgstr ""
+msgstr "Zum Start Last.fm verbinden"
 
 #: src/libraryViews.tsx
 msgid "Connect Spotify and sync to pull your saved music into a local overlay."
@@ -1254,11 +1254,11 @@ msgstr "Playlist wird von Spotify gelesen …"
 
 #: src/LastFmSync.tsx
 msgid "Connection settings / logs"
-msgstr ""
+msgstr "Verbindungseinstellungen / Protokolle"
 
 #: src/LastFmImporter.tsx
 msgid "Control mode ended."
-msgstr ""
+msgstr "Tastatursteuerung beendet."
 
 #: src/dialogViews.tsx
 msgid "Copy Logs"
@@ -1266,7 +1266,7 @@ msgstr "Protokoll kopieren"
 
 #: src/messages.ts
 msgid "Could not clear the audio cache."
-msgstr ""
+msgstr "Der Audio-Cache konnte nicht geleert werden."
 
 #: src/messages.ts
 msgid "Could not go on with what was playing: {cause}"
@@ -1278,19 +1278,19 @@ msgstr "Die entfernten Titel konnten nicht geladen werden."
 
 #: src/messages.ts
 msgid "Could not measure the audio cache."
-msgstr ""
+msgstr "Die Größe des Audio-Caches ließ sich nicht ermitteln."
 
 #: src/messages.ts
 msgid "Could not open the importer."
-msgstr ""
+msgstr "Der Last.fm-Import konnte nicht geöffnet werden."
 
 #: src/messages.ts
 msgid "Could not start {program}."
-msgstr ""
+msgstr "{program} konnte nicht gestartet werden."
 
 #: src/LastFmImporter.tsx
 msgid "Couldn’t accept this batch."
-msgstr ""
+msgstr "Der Stapel konnte nicht angenommen werden."
 
 #: src/dialogViews.tsx
 msgid "Couldn’t authorize Spotify playback. Your library connection is unchanged. Try again."
@@ -1338,11 +1338,11 @@ msgstr "Die Einstellungen konnten nicht geschlossen werden. Versuche es noch ein
 
 #: src/LastFmSync.tsx
 msgid "Couldn’t complete Last.fm sync. Retry or check the Bug tab in Preferences."
-msgstr ""
+msgstr "Die Last.fm-Synchronisierung konnte nicht abgeschlossen werden. Versuche es noch einmal oder sieh in den Einstellungen im Tab „Fehler“ nach."
 
 #: src/LastFmImporter.tsx
 msgid "Couldn’t complete that Last.fm operation. Your import queue is unchanged. Try again."
-msgstr ""
+msgstr "Der Last.fm-Vorgang konnte nicht abgeschlossen werden. Die Warteschlange bleibt unverändert. Versuche es noch einmal."
 
 #: src/App.tsx
 msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
@@ -1450,7 +1450,7 @@ msgstr "Die Diagnosedaten konnten nicht geladen werden. Versuche es noch einmal.
 
 #: src/LastFmImporter.tsx
 msgid "Couldn’t load Last.fm batches"
-msgstr ""
+msgstr "Last.fm-Stapel konnten nicht geladen werden"
 
 #: src/dialogViews.tsx
 msgid "Couldn’t load metadata suggestions. Existing values are unchanged. Try again."
@@ -1567,7 +1567,7 @@ msgstr "Die Vorschau konnte nicht neu geladen werden. Die Mediathek bleibt unver
 
 #: src/LastFmImporter.tsx
 msgid "Couldn’t rename this batch. The current name is unchanged. Try again."
-msgstr ""
+msgstr "Der Stapel konnte nicht umbenannt werden. Der Name bleibt unverändert. Versuche es noch einmal."
 
 #: src/trackDecisionDialogs.tsx
 msgid "Couldn’t restore this track. Your library is unchanged. Try again."
@@ -1575,7 +1575,7 @@ msgstr "Der Titel konnte nicht wiederhergestellt werden. Die Mediathek bleibt un
 
 #: src/LastFmImporter.tsx
 msgid "Couldn’t retry this batch."
-msgstr ""
+msgstr "Der Stapel konnte nicht erneut versucht werden."
 
 #: src/App.tsx
 msgid "Couldn’t save settings. Try again."
@@ -1640,11 +1640,11 @@ msgstr "Gilt als gespielt"
 
 #: src/LastFmImporter.tsx
 msgid "COUNT MERGE"
-msgstr ""
+msgstr "ZUSAMMENGEZÄHLT"
 
 #: src/LastFmImporter.tsx
 msgid "Counts follow the tracks you keep. Choosing a release remaps this page together."
-msgstr ""
+msgstr "Die Wiedergaben folgen den Titeln, die du behältst. Eine andere Veröffentlichung ordnet diese Seite gemeinsam neu zu."
 
 #: src/dialogViews.tsx
 msgid "Create one at developer.spotify.com → Dashboard → your app."
@@ -1652,7 +1652,7 @@ msgstr "Zu finden unter developer.spotify.com → Dashboard → deine App."
 
 #: src/LastFmImporter.tsx
 msgid "Custom batch"
-msgstr ""
+msgstr "Eigener Stapel"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Custom play count"
@@ -1729,9 +1729,9 @@ msgid "Dismiss notice"
 msgstr "Hinweis schließen"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "done"
-msgstr ""
+msgstr "fertig"
 
 #: src/App.tsx
 #: src/ShadowDiscovery.tsx
@@ -1746,23 +1746,23 @@ msgstr "Doppelklicke auf einen Titel, um ihn anzuspielen. Beim Hinzufügen des A
 #. placeholder {0}: pages.totalPages
 #: src/LastFmSync.tsx
 msgid "Downloaded {downloaded} of {0, plural, one {# page} other {# pages}}"
-msgstr ""
+msgstr "{downloaded} von {0, plural, one {# Seite} other {# Seiten}} geladen"
 
 #: src/lastfmImportState.ts
 msgid "Downloading Last.fm plays"
-msgstr ""
+msgstr "Last.fm-Wiedergaben werden geladen"
 
 #: src/LastFmImporter.tsx
 msgid "Downloading your Last.fm history"
-msgstr ""
+msgstr "Dein Last.fm-Verlauf wird geladen"
 
 #: src/lastfmImportState.ts
 msgid "Downloading…"
-msgstr ""
+msgstr "Wird geladen …"
 
 #: src/LastFmImporter.tsx
 msgid "Drag to move"
-msgstr ""
+msgstr "Zum Verschieben ziehen"
 
 #: src/App.tsx
 msgid "Drop to add to Library"
@@ -1770,11 +1770,11 @@ msgstr "Ablegen, um zur Mediathek hinzuzufügen"
 
 #: src/LastFmImporter.tsx
 msgid "Duration {duration}"
-msgstr ""
+msgstr "Dauer {duration}"
 
 #: src/LastFmImporter.tsx
 msgid "Duration unavailable"
-msgstr ""
+msgstr "Dauer unbekannt"
 
 #: src/dialogViews.tsx
 msgid "Email support is unavailable in this build."
@@ -1796,7 +1796,7 @@ msgstr "Leer"
 
 #: src/LastFmImporter.tsx
 msgid "Enable content import before selecting the whole album."
-msgstr ""
+msgstr "Aktiviere den Import von Inhalten, bevor du das ganze Album auswählst."
 
 #: src/App.tsx
 #: src/spotifyAlbum.tsx
@@ -1817,7 +1817,7 @@ msgstr "Folge"
 
 #: src/messages.ts
 msgid "Every selected source track needs a supported Spotify match before this batch can be accepted. Map it before accepting."
-msgstr ""
+msgstr "Jeder ausgewählte Last.fm-Titel braucht eine unterstützte Spotify-Zuordnung, bevor du den Stapel annehmen kannst. Ordne ihn vorher zu."
 
 #: src/dialogViews.tsx
 msgid "Exact play reconciliation starts with the next sync."
@@ -1825,7 +1825,7 @@ msgstr "Der genaue Abgleich der Wiedergaben beginnt mit der nächsten Synchronis
 
 #: src/LastFmImporter.tsx
 msgid "EXACT TRACK MATCH"
-msgstr ""
+msgstr "GENAUER TITEL"
 
 #: src/labels.ts
 msgid "Exclude {name} from sequential playback"
@@ -1837,12 +1837,12 @@ msgstr "Bei Wiedergabe überspringen"
 
 #: src/LastFmImporter.tsx
 msgid "Exit control mode or close a dialog"
-msgstr ""
+msgstr "Tastatursteuerung beenden oder Dialog schließen"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "failed"
-msgstr ""
+msgstr "fehlgeschlagen"
 
 #. Label of a path
 #: src/dialogViews.tsx
@@ -1856,7 +1856,7 @@ msgstr "Dateien lassen sich gerade nicht abspielen."
 #. Placeholder of a field that filters a list
 #: src/LastFmImporter.tsx
 msgid "Filter"
-msgstr ""
+msgstr "Filtern"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Filter by track, artist or album"
@@ -1864,7 +1864,7 @@ msgstr "Nach Titel, Interpret oder Album filtern"
 
 #: src/LastFmImporter.tsx
 msgid "Filter import queue"
-msgstr ""
+msgstr "Warteschlange filtern"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Filter removed tracks"
@@ -1880,7 +1880,7 @@ msgstr "Filter ändern nur die Ansicht. Berichte enthalten immer den vollständi
 
 #: src/LastFmSync.tsx
 msgid "Finish connecting"
-msgstr ""
+msgstr "Verbindung abschließen"
 
 #: src/dialogViews.tsx
 msgid "Finish…"
@@ -1912,7 +1912,7 @@ msgstr "Aus deinem Spotify-Developer-Dashboard. Wird nur auf diesem Computer ges
 
 #: src/LastFmImporter.tsx
 msgid "Full album"
-msgstr ""
+msgstr "Ganzes Album"
 
 #: src/dialogViews.tsx
 msgid "Gapless album playback"
@@ -1932,7 +1932,7 @@ msgstr "Genre"
 
 #: src/LastFmImporter.tsx
 msgid "Genre: {genres}"
-msgstr ""
+msgstr "Genre: {genres}"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Genres differ: {differingGenres}. Choose one or enter your own."
@@ -1963,7 +1963,7 @@ msgstr "Albumcover ausblenden"
 #. Button: hide which Last.fm names go into a Spotify track
 #: src/LastFmImporter.tsx
 msgid "Hide flow"
-msgstr ""
+msgstr "Herkunft ausblenden"
 
 #. Streaming quality
 #: src/dialogViews.tsx
@@ -1973,7 +1973,7 @@ msgstr "Hoch"
 #. Below a number of plays: how it was made from the counts of several Last.fm names
 #: src/lastfmImportState.ts
 msgid "highest count applied to the match"
-msgstr ""
+msgstr "höchster Wert für die Zuordnung übernommen"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Highest count kept"
@@ -1982,83 +1982,83 @@ msgstr "Höchste Anzahl übernommen"
 #. Below a number of plays, which is 0
 #: src/lastfmImportState.ts
 msgid "historical plays ignored"
-msgstr ""
+msgstr "frühere Wiedergaben ignoriert"
 
 #. The month of the newest play: “history ends August 2026”
 #: src/lastfmImportState.ts
 msgid "history ends {historyEnd}"
-msgstr ""
+msgstr "Verlauf endet {historyEnd}"
 
 #: src/LastFmImporter.tsx
 msgid "Ignore Artist"
-msgstr ""
+msgstr "Interpret ignorieren"
 
 #: src/LastFmImporter.tsx
 msgid "Ignore batch"
-msgstr ""
+msgstr "Stapel ignorieren"
 
 #: src/dialogViews.tsx
 msgid "Ignore leading “The”"
 msgstr "„The“ am Anfang ignorieren"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "ignored album"
-msgstr ""
+msgstr "Album ignoriert"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "ignored artist"
-msgstr ""
+msgstr "Interpret ignoriert"
 
 #: src/lastfmImportState.ts
 msgid "Import complete"
-msgstr ""
+msgstr "Import abgeschlossen"
 
 #: src/LastFmImporter.tsx
 msgid "Import full album"
-msgstr ""
+msgstr "Ganzes Album importieren"
 
 #: src/LastFmImporter.tsx
 msgid "Import full album: {name}"
-msgstr ""
+msgstr "Ganzes Album importieren: {name}"
 
 #: src/LastFmImporter.tsx
 msgid "Import genre"
-msgstr ""
+msgstr "Genre importieren"
 
 #: src/LastFmImporter.tsx
 msgid "Import options"
-msgstr ""
+msgstr "Import-Optionen"
 
 #: src/LastFmImporter.tsx
 #: src/lastfmImportState.ts
 msgid "Import paused: different account connected"
-msgstr ""
+msgstr "Import angehalten: anderes Konto verbunden"
 
 #: src/LastFmImporter.tsx
 msgid "Import queue"
-msgstr ""
+msgstr "Warteschlange"
 
 #: src/LastFmImporter.tsx
 msgid "Import queue ({activeCount})"
-msgstr ""
+msgstr "Warteschlange ({activeCount})"
 
 #: src/LastFmImporter.tsx
 msgid "Import rating"
-msgstr ""
+msgstr "Bewertung importieren"
 
 #: src/LastFmImporter.tsx
 msgid "Import tracks and albums found in history"
-msgstr ""
+msgstr "Titel und Alben aus dem Verlauf importieren"
 
 #: src/LastFmImporter.tsx
 msgid "Import whole album"
-msgstr ""
+msgstr "Ganzes Album importieren"
 
 #: src/LastFmImporter.tsx
 msgid "Import your complete Last.fm history"
-msgstr ""
+msgstr "Deinen ganzen Last.fm-Verlauf importieren"
 
 #: src/App.tsx
 msgid "Imported {added, plural, one {# track} other {# tracks}} ({duplicates, plural, one {# duplicate skipped} other {# duplicates skipped}}, {failed} failed)"
@@ -2066,7 +2066,7 @@ msgstr "{added, plural, one {# Titel importiert} other {# Titel importiert}} ({d
 
 #: src/LastFmImporter.tsx
 msgid "Imported play progress"
-msgstr ""
+msgstr "Fortschritt der importierten Wiedergaben"
 
 #: src/messages.ts
 msgid "Imported without genres (Spotify rate limit) — genres will fill in on a later sync."
@@ -2074,7 +2074,7 @@ msgstr "Ohne Genres importiert (Anfragelimit von Spotify) – die Genres werden 
 
 #: src/LastFmImporter.tsx
 msgid "Importing Last.fm tracks…"
-msgstr ""
+msgstr "Last.fm-Titel werden importiert …"
 
 #: src/App.tsx
 msgid "Importing local files…"
@@ -2086,7 +2086,7 @@ msgstr "{name} bei fortlaufender Wiedergabe abspielen"
 
 #: src/LastFmImporter.tsx
 msgid "Include historical play counts"
-msgstr ""
+msgstr "Frühere Wiedergabezahlen übernehmen"
 
 #: src/dialogViews.tsx
 msgid "Include in sequential playback"
@@ -2118,11 +2118,11 @@ msgstr "In Retune behalten"
 
 #: src/LastFmImporter.tsx
 msgid "KEYBOARD SHORTCUTS"
-msgstr ""
+msgstr "TASTENKÜRZEL"
 
 #: src/LastFmImporter.tsx
 msgid "Keyboard shortcuts (?)"
-msgstr ""
+msgstr "Tastenkürzel (?)"
 
 #: src/labels.ts
 msgid "Kind"
@@ -2139,7 +2139,7 @@ msgstr "Große Playlists brauchen etwas länger."
 #. The day a track was last played
 #: src/LastFmImporter.tsx
 msgid "last {date}"
-msgstr ""
+msgstr "zuletzt {date}"
 
 #: src/dialogViews.tsx
 msgid "Last merged {lastMerged}. Undo restores originals and keeps later saved edits and plays."
@@ -2147,7 +2147,7 @@ msgstr "Zuletzt zusammengeführt: {lastMerged}. Rückgängig machen stellt die O
 
 #: src/LastFmImporter.tsx
 msgid "Last played"
-msgstr ""
+msgstr "Zuletzt gespielt"
 
 #: src/labels.ts
 msgid "Last Played"
@@ -2179,59 +2179,59 @@ msgstr "Zuletzt synchronisiert: {lastSynced}."
 
 #: src/LastFmSync.tsx
 msgid "Last synced {time}"
-msgstr ""
+msgstr "Zuletzt synchronisiert: {time}"
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm album source"
-msgstr ""
+msgstr "Last.fm-Album"
 
 #: src/messages.ts
 msgid "Last.fm authorization failed."
-msgstr ""
+msgstr "Die Anmeldung bei Last.fm ist fehlgeschlagen."
 
 #: src/messages.ts
 msgid "Last.fm could not complete that request."
-msgstr ""
+msgstr "Last.fm konnte die Anfrage nicht ausführen."
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm download progress"
-msgstr ""
+msgstr "Ladefortschritt von Last.fm"
 
 #: src/LastFmImporter.tsx
 msgid "LAST.FM HISTORY"
-msgstr ""
+msgstr "LAST.FM-VERLAUF"
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm importer"
-msgstr ""
+msgstr "Last.fm-Import"
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm importer controls"
-msgstr ""
+msgstr "Steuerung des Last.fm-Imports"
 
 #: src/messages.ts
 msgid "Last.fm is temporarily unavailable. Try again later."
-msgstr ""
+msgstr "Last.fm ist gerade nicht erreichbar. Versuche es später noch einmal."
 
 #: src/messages.ts
 msgid "Last.fm is unavailable in this build because its app credentials are not configured."
-msgstr ""
+msgstr "Last.fm ist in dieser Version nicht verfügbar, weil die App-Zugangsdaten fehlen."
 
 #: src/LastFmSync.tsx
 msgid "Last.fm is unavailable in this build."
-msgstr ""
+msgstr "Last.fm ist in dieser Version nicht verfügbar."
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm isn’t connected"
-msgstr ""
+msgstr "Last.fm ist nicht verbunden"
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm names and play counts"
-msgstr ""
+msgstr "Last.fm-Namen und Wiedergaben"
 
 #: src/messages.ts
 msgid "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33)."
-msgstr ""
+msgstr "Last.fm verlangt für diese Anfrage ein aktives Pro-Abo auf dem Konto, dem Retunes API-Schlüssel gehört (Fehler 33)."
 
 #: src/dialogViews.tsx
 msgid "Last.fm scrobbling is unavailable in this build."
@@ -2239,23 +2239,23 @@ msgstr "Scrobbeln zu Last.fm ist in dieser Version nicht verfügbar."
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm source {track}"
-msgstr ""
+msgstr "Last.fm-Titel {track}"
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm supplied no album metadata. Tracks are matched individually. Added Spotify albums can narrow the choices."
-msgstr ""
+msgstr "Last.fm hat keine Album-Angaben geliefert. Die Titel werden einzeln zugeordnet. Hinzugefügte Spotify-Alben können die Auswahl eingrenzen."
 
 #: src/LastFmSync.tsx
 msgid "Last.fm sync"
-msgstr ""
+msgstr "Last.fm-Synchronisierung"
 
 #: src/LastFmSync.tsx
 msgid "Last.fm sync progress"
-msgstr ""
+msgstr "Fortschritt der Last.fm-Synchronisierung"
 
 #: src/LastFmImporter.tsx
 msgid "Last.fm: {username}"
-msgstr ""
+msgstr "Last.fm: {username}"
 
 #: src/dialogViews.tsx
 msgid "Least recently played tracks are removed when you click OK."
@@ -2263,11 +2263,11 @@ msgstr "Beim Klick auf „OK“ werden die am längsten nicht gespielten Titel e
 
 #: src/LastFmImporter.tsx
 msgid "Left for later when you accept"
-msgstr ""
+msgstr "Bleibt beim Annehmen für später"
 
 #: src/LastFmImporter.tsx
 msgid "Length: {duration}"
-msgstr ""
+msgstr "Länge: {duration}"
 
 #: src/dialogViews.tsx
 msgid "less than {smallest} GB at other qualities"
@@ -2302,7 +2302,7 @@ msgstr "Hell"
 #. How sure a match is
 #: src/LastFmImporter.tsx
 msgid "Likely"
-msgstr ""
+msgstr "Wahrscheinlich"
 
 #: src/spotifyViews.tsx
 msgid "Load more"
@@ -2315,7 +2315,7 @@ msgstr "Details für {completed} von {0, plural, one {# Titel} other {# Titeln}}
 
 #: src/LastFmImporter.tsx
 msgid "Loading accepted changes…"
-msgstr ""
+msgstr "Angenommene Änderungen werden geladen …"
 
 #: src/spotifyViews.tsx
 msgid "Loading album…"
@@ -2327,7 +2327,7 @@ msgstr "Alben werden geladen …"
 
 #: src/lastfmImportState.ts
 msgid "Loading and ranking likely matches."
-msgstr ""
+msgstr "Mögliche Zuordnungen werden geladen und sortiert."
 
 #: src/spotifyViews.tsx
 msgid "Loading artist…"
@@ -2339,7 +2339,7 @@ msgstr "Interpreten werden geladen …"
 
 #: src/LastFmImporter.tsx
 msgid "Loading Last.fm tracks and preparing batches…"
-msgstr ""
+msgstr "Last.fm-Titel werden geladen und Stapel vorbereitet …"
 
 #: src/App.tsx
 msgid "Loading Last.fm…"
@@ -2363,7 +2363,7 @@ msgstr "Titel werden geladen …"
 
 #: src/LastFmImporter.tsx
 msgid "Loading…"
-msgstr ""
+msgstr "Wird geladen …"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Local audio file"
@@ -2384,7 +2384,7 @@ msgstr "Diese lokale Datei ist nicht mehr in der Mediathek."
 
 #: src/LastFmImporter.tsx
 msgid "Locked after import"
-msgstr ""
+msgstr "Nach dem Import gesperrt"
 
 #. Heading: the diagnostic log
 #: src/dialogViews.tsx
@@ -2394,11 +2394,11 @@ msgstr "Protokoll"
 #. How sure a match is
 #: src/LastFmImporter.tsx
 msgid "Low"
-msgstr ""
+msgstr "Unsicher"
 
 #: src/LastFmImporter.tsx
 msgid "Manage Albums…"
-msgstr ""
+msgstr "Alben verwalten …"
 
 #: src/dialogViews.tsx
 msgid "Manage…"
@@ -2406,32 +2406,32 @@ msgstr "Verwalten …"
 
 #: src/LastFmImporter.tsx
 msgid "Map at least one source track before accepting."
-msgstr ""
+msgstr "Ordne mindestens einen Last.fm-Titel zu, bevor du annimmst."
 
 #: src/LastFmImporter.tsx
 msgid "Map selected ({selectedRowCount})…"
-msgstr ""
+msgstr "Auswahl zuordnen ({selectedRowCount}) …"
 
 #: src/LastFmImporter.tsx
 msgid "MAP SELECTED ROWS"
-msgstr ""
+msgstr "AUSGEWÄHLTE ZEILEN ZUORDNEN"
 
 #: src/LastFmImporter.tsx
 msgid "MATCH SET"
-msgstr ""
+msgstr "ZUORDNUNGEN"
 
 #. After a number of tracks: “6 source tracks · matched across Spotify albums”
 #: src/LastFmImporter.tsx
 msgid "matched across Spotify albums"
-msgstr ""
+msgstr "über mehrere Spotify-Alben zugeordnet"
 
 #: src/LastFmImporter.tsx
 msgid "Matched tracks only"
-msgstr ""
+msgstr "Nur zugeordnete Titel"
 
 #: src/lastfmImportState.ts
 msgid "Matching this review batch…"
-msgstr ""
+msgstr "Dieser Stapel wird zugeordnet …"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Membership unknown"
@@ -2443,7 +2443,7 @@ msgstr "Das Zusammenführen ändert nur Retune. Rückgängig machen stellt die O
 
 #: src/LastFmImporter.tsx
 msgid "Merge matching rows"
-msgstr ""
+msgstr "Gleiche Zeilen zusammenführen"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Merge preview"
@@ -2475,19 +2475,19 @@ msgstr "Meiste Wiedergaben"
 
 #: src/LastFmImporter.tsx
 msgid "Most plays to import"
-msgstr ""
+msgstr "Meiste Wiedergaben zum Import"
 
 #: src/LastFmImporter.tsx
 msgid "Most to import"
-msgstr ""
+msgstr "Meiste zum Import"
 
 #: src/LastFmImporter.tsx
 msgid "Move through the queue or mapping rows"
-msgstr ""
+msgstr "Durch Warteschlange oder Zeilen bewegen"
 
 #: src/LastFmImporter.tsx
 msgid "Multiple matches"
-msgstr ""
+msgstr "Mehrere Möglichkeiten"
 
 #: src/labels.ts
 msgid "Music"
@@ -2508,7 +2508,7 @@ msgstr "Neue Playlist"
 
 #: src/LastFmImporter.tsx
 msgid "Next batch"
-msgstr ""
+msgstr "Nächster Stapel"
 
 #: src/App.tsx
 msgid "Next sync: {untilSync}"
@@ -2532,11 +2532,11 @@ msgstr "Kein Album"
 
 #: src/LastFmImporter.tsx
 msgid "No album matches yet"
-msgstr ""
+msgstr "Noch keine Album-Zuordnungen"
 
 #: src/LastFmImporter.tsx
 msgid "no album metadata"
-msgstr ""
+msgstr "keine Album-Angaben"
 
 #: src/spotifyViews.tsx
 msgid "No albums found."
@@ -2548,11 +2548,11 @@ msgstr "Keine Alben oder Singles gefunden."
 
 #: src/LastFmImporter.tsx
 msgid "No archived batches"
-msgstr ""
+msgstr "Keine archivierten Stapel"
 
 #: src/LastFmImporter.tsx
 msgid "No archived batches."
-msgstr ""
+msgstr "Keine archivierten Stapel."
 
 #: src/spotifyViews.tsx
 msgid "No artists found."
@@ -2560,7 +2560,7 @@ msgstr "Keine Interpreten gefunden."
 
 #: src/LastFmImporter.tsx
 msgid "No change"
-msgstr ""
+msgstr "Keine Änderung"
 
 #: src/dialogViews.tsx
 msgid "No Change"
@@ -2580,7 +2580,7 @@ msgstr "Kein Last.fm-Konto"
 
 #: src/messages.ts
 msgid "No Last.fm import session is active."
-msgstr ""
+msgstr "Es läuft kein Last.fm-Import."
 
 #: src/App.tsx
 msgid "No library — set up to begin"
@@ -2588,15 +2588,15 @@ msgstr "Keine Mediathek – zum Start einrichten"
 
 #: src/LastFmImporter.tsx
 msgid "No matching batches."
-msgstr ""
+msgstr "Keine passenden Stapel."
 
 #: src/LastFmImporter.tsx
 msgid "No native control in this mapping target."
-msgstr ""
+msgstr "Dieses Ziel hat keine eigenen Bedienelemente."
 
 #: src/LastFmImporter.tsx
 msgid "No release selected"
-msgstr ""
+msgstr "Keine Veröffentlichung gewählt"
 
 #: src/trackDecisionDialogs.tsx
 msgid "No removed tracks."
@@ -2604,7 +2604,7 @@ msgstr "Keine entfernten Titel."
 
 #: src/lastfmImportState.ts
 msgid "No review page selected"
-msgstr ""
+msgstr "Keine Seite zur Prüfung gewählt"
 
 #: src/ShadowDiscovery.tsx
 msgid "No saved playlists from other creators were found."
@@ -2612,7 +2612,7 @@ msgstr "Keine gespeicherten Playlists anderer Ersteller gefunden."
 
 #: src/LastFmImporter.tsx
 msgid "No supported match"
-msgstr ""
+msgstr "Keine unterstützte Zuordnung"
 
 #: src/trackDecisionDialogs.tsx
 msgid "No track override"
@@ -2670,7 +2670,7 @@ msgstr "„OK“ öffnet Spotify im Browser, damit du dich anmelden kannst."
 #. The order in which Last.fm plays are downloaded
 #: src/lastfmImportState.ts
 msgid "Oldest → newest"
-msgstr ""
+msgstr "Älteste → neueste"
 
 #: src/trackDecisionDialogs.tsx
 msgid "One Retune entry"
@@ -2687,19 +2687,19 @@ msgstr "Nur deine eigenen Playlists lassen sich ändern."
 #. Button: show this batch
 #: src/LastFmImporter.tsx
 msgid "Open"
-msgstr ""
+msgstr "Öffnen"
 
 #: src/LastFmImporter.tsx
 msgid "Open a queue batch or enter native controls"
-msgstr ""
+msgstr "Stapel öffnen oder Bedienelemente ansteuern"
 
 #: src/LastFmImporter.tsx
 msgid "Open album matches or change a track match"
-msgstr ""
+msgstr "Album-Zuordnungen öffnen oder Titel-Zuordnung ändern"
 
 #: src/LastFmImporter.tsx
 msgid "Open batch {position} of {total}: {title} by {artist}"
-msgstr ""
+msgstr "Stapel {position} von {total} öffnen: {title} von {artist}"
 
 #: src/App.tsx
 msgid "Open in Spotify"
@@ -2707,7 +2707,7 @@ msgstr "In Spotify öffnen"
 
 #: src/LastFmImporter.tsx
 msgid "Open in Spotify ↗"
-msgstr ""
+msgstr "In Spotify öffnen ↗"
 
 #: src/App.tsx
 msgid "Open in Spotify app"
@@ -2731,7 +2731,7 @@ msgstr "Öffne die Spotify-App auf deinem Computer."
 
 #: src/LastFmImporter.tsx
 msgid "Open this legend"
-msgstr ""
+msgstr "Diese Legende öffnen"
 
 #: src/dialogViews.tsx
 msgid "Opening Spotify…"
@@ -2743,11 +2743,11 @@ msgstr "Wird geöffnet …"
 
 #: src/LastFmImporter.tsx
 msgid "Original order"
-msgstr ""
+msgstr "Ursprüngliche Reihenfolge"
 
 #: src/LastFmImporter.tsx
 msgid "Original source rows shown. Spotify matches and play counts are unchanged."
-msgstr ""
+msgstr "Ursprüngliche Last.fm-Zeilen werden gezeigt. Spotify-Zuordnungen und Wiedergaben bleiben unverändert."
 
 #: src/dialogViews.tsx
 msgid "Other audio cache size in GB"
@@ -2799,7 +2799,7 @@ msgstr "Pause"
 
 #: src/LastFmImporter.tsx
 msgid "Pause {track} on Spotify"
-msgstr ""
+msgstr "{track} in Spotify pausieren"
 
 #. Button: start playback
 #. Button: start playback
@@ -2814,7 +2814,7 @@ msgstr "{name} abspielen"
 
 #: src/LastFmImporter.tsx
 msgid "Play {track} on Spotify"
-msgstr ""
+msgstr "{track} in Spotify abspielen"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Play count"
@@ -2822,11 +2822,11 @@ msgstr "Anzahl der Wiedergaben"
 
 #: src/LastFmImporter.tsx
 msgid "Play count strategy for {target}"
-msgstr ""
+msgstr "Zählweise für {target}"
 
 #: src/LastFmImporter.tsx
 msgid "Play counts"
-msgstr ""
+msgstr "Wiedergaben"
 
 #: src/dialogViews.tsx
 msgid "Play history"
@@ -2900,7 +2900,7 @@ msgstr "Spielt direkt in Retune. Kein Spotify-Fenster nötig."
 #. How often a track was played
 #: src/LastFmImporter.tsx
 msgid "Plays: {count}"
-msgstr ""
+msgstr "Wiedergaben: {count}"
 
 #: src/labels.ts
 msgid "Podcaster"
@@ -2920,7 +2920,7 @@ msgstr "Mit Daten von <0>Last.fm</0>."
 
 #: src/LastFmImporter.tsx
 msgid "Powered by Last.fm"
-msgstr ""
+msgstr "Mit Daten von Last.fm"
 
 #: src/dialogViews.tsx
 msgid "Preferences"
@@ -2928,38 +2928,38 @@ msgstr "Einstellungen"
 
 #: src/lastfmImportState.ts
 msgid "Preparing Last.fm review"
-msgstr ""
+msgstr "Last.fm-Prüfung wird vorbereitet"
 
 #: src/LastFmImporter.tsx
 msgid "Preparing Last.fm review batches…"
-msgstr ""
+msgstr "Last.fm-Stapel werden vorbereitet …"
 
 #: src/LastFmSync.tsx
 msgid "Preparing Last.fm sync…"
-msgstr ""
+msgstr "Last.fm-Synchronisierung wird vorbereitet …"
 
 #: src/lastfmImportState.ts
 msgid "Preparing review…"
-msgstr ""
+msgstr "Prüfung wird vorbereitet …"
 
 #: src/LastFmImporter.tsx
 msgid "Preparing your review queue"
-msgstr ""
+msgstr "Deine Warteschlange wird vorbereitet"
 
 #. Button: show the tracks of an album
 #. Button: show the tracks of an album
 #. Button: show the tracks of an album
 #: src/LastFmImporter.tsx
 msgid "Preview"
-msgstr ""
+msgstr "Vorschau"
 
 #: src/LastFmImporter.tsx
 msgid "Preview coverage will update after adding"
-msgstr ""
+msgstr "Die Abdeckung wird nach dem Hinzufügen aktualisiert"
 
 #: src/LastFmImporter.tsx
 msgid "Previous batch"
-msgstr ""
+msgstr "Vorheriger Stapel"
 
 #: src/App.tsx
 msgid "Previous track"
@@ -2971,15 +2971,15 @@ msgstr "Nur Probleme"
 
 #: src/LastFmImporter.tsx
 msgid "Queue ↔ Last.fm source ↔ Spotify match"
-msgstr ""
+msgstr "Warteschlange ↔ Last.fm-Titel ↔ Spotify-Zuordnung"
 
 #: src/LastFmImporter.tsx
 msgid "Queue sort"
-msgstr ""
+msgstr "Sortierung der Warteschlange"
 
 #: src/LastFmImporter.tsx
 msgid "Queue view"
-msgstr ""
+msgstr "Ansicht der Warteschlange"
 
 #: src/dialogViews.tsx
 #: src/labels.ts
@@ -2990,7 +2990,7 @@ msgstr "Bewertung"
 
 #: src/LastFmImporter.tsx
 msgid "Rating: {stars}"
-msgstr ""
+msgstr "Bewertung: {stars}"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Ratings differ: {differingRatings} stars. Choose the resulting rating."
@@ -2999,20 +2999,20 @@ msgstr "Unterschiedliche Bewertungen: {differingRatings} Sterne. Wähle die neue
 #. How far the download of Last.fm plays is, as a month: “reached July 2025”
 #: src/lastfmImportState.ts
 msgid "reached {reached}"
-msgstr ""
+msgstr "erreicht: {reached}"
 
 #: src/lastfmImportState.ts
 msgid "Ready to import"
-msgstr ""
+msgstr "Bereit zum Import"
 
 #. After the name of a track in a list of matches
 #: src/LastFmImporter.tsx
 msgid "recommended"
-msgstr ""
+msgstr "empfohlen"
 
 #: src/LastFmSync.tsx
 msgid "Reconciling downloaded plays…"
-msgstr ""
+msgstr "Geladene Wiedergaben werden abgeglichen …"
 
 #: src/App.tsx
 msgid "Reconnect"
@@ -3020,11 +3020,11 @@ msgstr "Neu verbinden"
 
 #: src/LastFmSync.tsx
 msgid "Reconnect Last.fm"
-msgstr ""
+msgstr "Last.fm neu verbinden"
 
 #: src/lastfmImportState.ts
 msgid "Reconnect the original Last.fm and Spotify accounts and the import continues."
-msgstr ""
+msgstr "Verbinde die ursprünglichen Last.fm- und Spotify-Konten wieder, dann geht der Import weiter."
 
 #: src/trackDecisionDialogs.tsx
 msgid "Recording Retune plays"
@@ -3074,7 +3074,7 @@ msgstr "{name} aus der Mediathek entfernen"
 
 #: src/lastfmImportState.ts
 msgid "Remove from album matches"
-msgstr ""
+msgstr "Aus den Album-Zuordnungen entfernen"
 
 #: src/spotifyViews.tsx
 msgid "Remove from Library"
@@ -3116,11 +3116,11 @@ msgstr "Wird entfernt …"
 
 #: src/LastFmImporter.tsx
 msgid "Rename {value}"
-msgstr ""
+msgstr "{value} umbenennen"
 
 #: src/LastFmImporter.tsx
 msgid "Rename batch"
-msgstr ""
+msgstr "Stapel umbenennen"
 
 #: src/messages.ts
 msgid "Repeat mode was saved, but could not be applied: {cause}"
@@ -3144,7 +3144,7 @@ msgstr "Problem melden"
 
 #: src/LastFmImporter.tsx
 msgid "Resize album matches"
-msgstr ""
+msgstr "Größe der Album-Zuordnungen ändern"
 
 #: src/libraryViews.tsx
 msgid "Resize column browser"
@@ -3152,7 +3152,7 @@ msgstr "Größe des Spaltenbrowsers ändern"
 
 #: src/LastFmImporter.tsx
 msgid "Resize Spotify search results"
-msgstr ""
+msgstr "Größe der Spotify-Suchergebnisse ändern"
 
 #: src/messages.ts
 msgid "Restarting built-in playback…"
@@ -3180,15 +3180,15 @@ msgstr "Wird wiederhergestellt …"
 
 #: src/LastFmImporter.tsx
 msgid "Resume Album"
-msgstr ""
+msgstr "Album fortsetzen"
 
 #: src/LastFmImporter.tsx
 msgid "Resume Batch"
-msgstr ""
+msgstr "Stapel fortsetzen"
 
 #: src/lastfmImportState.ts
 msgid "Resume download"
-msgstr ""
+msgstr "Laden fortsetzen"
 
 #: src/spotifyViews.tsx
 msgid "Retry"
@@ -3196,7 +3196,7 @@ msgstr "Erneut versuchen"
 
 #: src/LastFmImporter.tsx
 msgid "Retry Apply"
-msgstr ""
+msgstr "Erneut übernehmen"
 
 #: src/spotifyViews.tsx
 msgid "Retry follow status"
@@ -3204,15 +3204,15 @@ msgstr "Erneut prüfen, ob du folgst"
 
 #: src/LastFmSync.tsx
 msgid "Retry sync"
-msgstr ""
+msgstr "Erneut synchronisieren"
 
 #: src/LastFmImporter.tsx
 msgid "Retry this failed batch before editing it."
-msgstr ""
+msgstr "Versuche diesen fehlgeschlagenen Stapel erneut, bevor du ihn bearbeitest."
 
 #: src/lastfmImportState.ts
 msgid "Retrying automatically…"
-msgstr ""
+msgstr "Wird automatisch erneut versucht …"
 
 #: src/App.tsx
 msgid "Retune — Audiobooks"
@@ -3232,27 +3232,27 @@ msgstr "Retune kann nicht erkennen, ob sich diese Verläufe überschneiden."
 
 #: src/messages.ts
 msgid "Retune could not check the original batch. Retry Apply imports only the selected tracks and leaves the others unchanged."
-msgstr ""
+msgstr "Retune konnte den ursprünglichen Stapel nicht prüfen. „Erneut übernehmen“ importiert nur die ausgewählten Titel und lässt die anderen unverändert."
 
 #: src/messages.ts
 msgid "Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again."
-msgstr ""
+msgstr "Retune konnte deinen Last.fm-Import nicht laden. Daran wurde nichts geändert. Beende Retune und öffne es neu, um es noch einmal zu versuchen."
 
 #: src/messages.ts
 msgid "Retune could not load your library and started with an empty one. The damaged file is now at {movedTo}."
-msgstr ""
+msgstr "Retune konnte deine Mediathek nicht laden und hat mit einer leeren begonnen. Die beschädigte Datei liegt jetzt unter {movedTo}."
 
 #: src/messages.ts
 msgid "Retune could not load your Spotify sign-in. Connect Spotify again. The damaged file is now at {movedTo}."
-msgstr ""
+msgstr "Retune konnte deine Spotify-Anmeldung nicht laden. Verbinde Spotify neu. Die beschädigte Datei liegt jetzt unter {movedTo}."
 
 #: src/messages.ts
 msgid "Retune could not read its data."
-msgstr ""
+msgstr "Retune konnte seine Daten nicht lesen."
 
 #: src/messages.ts
 msgid "Retune could not read or save its Last.fm data, so Last.fm stays off. Restart Retune to try again."
-msgstr ""
+msgstr "Retune konnte seine Last.fm-Daten nicht lesen oder speichern, daher bleibt Last.fm aus. Starte Retune neu, um es noch einmal zu versuchen."
 
 #: src/App.tsx
 msgid "Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences."
@@ -3273,15 +3273,15 @@ msgstr "Retune-Diagnose"
 
 #: src/lastfmImportState.ts
 msgid "Retune downloads your oldest plays first and moves toward your newest plays."
-msgstr ""
+msgstr "Retune lädt zuerst deine ältesten Wiedergaben und arbeitet sich zu den neuesten vor."
 
 #: src/lastfmImportState.ts
 msgid "Retune is downloading only the new Last.fm plays. Retune-origin scrobbles are deduplicated locally, and the visible review queue stays available while this runs."
-msgstr ""
+msgstr "Retune lädt nur die neuen Last.fm-Wiedergaben. Scrobbles, die von Retune selbst stammen, werden hier aussortiert, und die Warteschlange bleibt währenddessen nutzbar."
 
 #: src/messages.ts
 msgid "Retune is still loading Last.fm import state."
-msgstr ""
+msgstr "Retune lädt den Last.fm-Import noch."
 
 #: src/dialogViews.tsx
 msgid "Retune reads your Spotify library through the Web API and builds a local overlay. Confirm three things, then sync."
@@ -3289,19 +3289,19 @@ msgstr "Retune liest deine Spotify-Bibliothek über die Web API und baut daraus 
 
 #: src/LastFmImporter.tsx
 msgid "Retune received an invalid Last.fm import result."
-msgstr ""
+msgstr "Retune hat ein ungültiges Ergebnis vom Last.fm-Import erhalten."
 
 #: src/lastfmImportState.ts
 msgid "Retune takes a fixed snapshot of your Last.fm plays and moves from oldest to newest. You can review every match before anything is applied."
-msgstr ""
+msgstr "Retune hält deine Last.fm-Wiedergaben einmal fest und geht von den ältesten zu den neuesten. Du kannst jede Zuordnung prüfen, bevor etwas übernommen wird."
 
 #: src/LastFmImporter.tsx
 msgid "Reveal original rows for individual editing; keep their matches"
-msgstr ""
+msgstr "Ursprüngliche Zeilen zum einzelnen Bearbeiten zeigen; Zuordnungen bleiben"
 
 #: src/LastFmImporter.tsx
 msgid "Reveal this source row for individual editing; keep its match"
-msgstr ""
+msgstr "Diese Last.fm-Zeile zum einzelnen Bearbeiten zeigen; Zuordnung bleibt"
 
 #: src/dialogViews.tsx
 msgid "Same as the system"
@@ -3310,7 +3310,7 @@ msgstr "Systemsprache"
 #. A release with the same songs as the one on Last.fm
 #: src/LastFmImporter.tsx
 msgid "Same songs"
-msgstr ""
+msgstr "Gleiche Titel"
 
 #: src/dialogViews.tsx
 msgid "Save or revert your field edits before undoing the merge."
@@ -3334,7 +3334,7 @@ msgstr "Gespeichertes Spotify-Album"
 
 #: src/LastFmImporter.tsx
 msgid "Saving accepted batch…"
-msgstr ""
+msgstr "Angenommener Stapel wird gespeichert …"
 
 #: src/messages.ts
 msgid "Saving library…"
@@ -3362,7 +3362,7 @@ msgstr "Suchen"
 
 #: src/LastFmImporter.tsx
 msgid "Search all Spotify"
-msgstr ""
+msgstr "Ganz Spotify durchsuchen"
 
 #: src/App.tsx
 msgid "Search Library"
@@ -3370,7 +3370,7 @@ msgstr "Mediathek durchsuchen"
 
 #: src/LastFmImporter.tsx
 msgid "Search one album at a time, preview it, and build the match set without changing library membership."
-msgstr ""
+msgstr "Suche ein Album nach dem anderen, sieh es dir an und stelle die Zuordnungen zusammen, ohne die Mediathek zu verändern."
 
 #: src/trackDecisionDialogs.tsx
 msgid "Search recordings"
@@ -3386,23 +3386,23 @@ msgstr "Spotify durchsuchen"
 
 #: src/LastFmImporter.tsx
 msgid "Search Spotify albums or paste a share link"
-msgstr ""
+msgstr "Spotify-Alben suchen oder Link einfügen"
 
 #: src/LastFmImporter.tsx
 msgid "Search Spotify or paste a share link"
-msgstr ""
+msgstr "Spotify durchsuchen oder Link einfügen"
 
 #: src/LastFmImporter.tsx
 msgid "Search Spotify to build a match set"
-msgstr ""
+msgstr "Spotify durchsuchen, um Zuordnungen zusammenzustellen"
 
 #: src/LastFmImporter.tsx
 msgid "Search to load up to 10 real Spotify candidates."
-msgstr ""
+msgstr "Suche, um bis zu 10 echte Spotify-Kandidaten zu laden."
 
 #: src/LastFmImporter.tsx
 msgid "Search to load up to 10 Spotify album summaries."
-msgstr ""
+msgstr "Suche, um bis zu 10 Spotify-Alben zu laden."
 
 #: src/spotifyViews.tsx
 msgid "Searching Spotify…"
@@ -3418,11 +3418,11 @@ msgstr "Übernommen von „{trackName}“. Hier lässt sich alles ändern."
 
 #: src/LastFmImporter.tsx
 msgid "Select {title} by {artist}"
-msgstr ""
+msgstr "{title} von {artist} auswählen"
 
 #: src/LastFmImporter.tsx
 msgid "Select {track}"
-msgstr ""
+msgstr "{track} auswählen"
 
 #: src/App.tsx
 msgid "Select a contiguous block of tracks to reorder."
@@ -3434,15 +3434,15 @@ msgstr "Alle auswählen"
 
 #: src/LastFmImporter.tsx
 msgid "Select all filtered batches"
-msgstr ""
+msgstr "Alle gefilterten Stapel auswählen"
 
 #: src/LastFmImporter.tsx
 msgid "Select all rows"
-msgstr ""
+msgstr "Alle Zeilen auswählen"
 
 #: src/lastfmImportState.ts
 msgid "Select an album from the queue."
-msgstr ""
+msgstr "Wähle ein Album aus der Warteschlange."
 
 #: src/messages.ts
 msgid "Select at least two distinct tracks to merge."
@@ -3450,7 +3450,7 @@ msgstr "Wähle mindestens zwei verschiedene Titel zum Zusammenführen."
 
 #: src/messages.ts
 msgid "Select content or historical play counts before starting the import."
-msgstr ""
+msgstr "Wähle Inhalte oder frühere Wiedergabezahlen, bevor du den Import startest."
 
 #: src/messages.ts
 msgid "Select every occurrence of a duplicate track before removing it."
@@ -3458,11 +3458,11 @@ msgstr "Wähle jedes Vorkommen eines doppelten Titels aus, bevor du ihn entferns
 
 #: src/LastFmImporter.tsx
 msgid "Selected albums"
-msgstr ""
+msgstr "Ausgewählte Alben"
 
 #: src/messages.ts
 msgid "Selected batches have different import options; make them match before combining."
-msgstr ""
+msgstr "Die ausgewählten Stapel haben verschiedene Import-Optionen; gleiche sie vor dem Zusammenlegen an."
 
 #: src/App.tsx
 msgid "Selection includes local files — Spotify playlists can't contain them."
@@ -3544,7 +3544,7 @@ msgstr "Albumcover einblenden"
 #. Button: show which Last.fm names go into a Spotify track
 #: src/LastFmImporter.tsx
 msgid "Show flow"
-msgstr ""
+msgstr "Herkunft zeigen"
 
 #: src/App.tsx
 msgid "Show playing source"
@@ -3552,7 +3552,7 @@ msgstr "Wiedergabequelle anzeigen"
 
 #: src/LastFmImporter.tsx
 msgid "Show Spotify search terms"
-msgstr ""
+msgstr "Spotify-Suchbegriffe zeigen"
 
 #: src/App.tsx
 msgid "Shuffle: off"
@@ -3570,28 +3570,28 @@ msgstr "Single"
 #. Name of a batch of tracks without an album
 #: src/LastFmImporter.tsx
 msgid "Singles"
-msgstr ""
+msgstr "Einzeltitel"
 
 #: src/LastFmImporter.tsx
 msgid "Skip Album"
-msgstr ""
+msgstr "Album überspringen"
 
 #: src/LastFmImporter.tsx
 msgid "Skip Batch"
-msgstr ""
+msgstr "Stapel überspringen"
 
 #: src/LastFmImporter.tsx
 msgid "Skip or resume the focused album"
-msgstr ""
+msgstr "Gewähltes Album überspringen oder fortsetzen"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "skipped"
-msgstr ""
+msgstr "übersprungen"
 
 #: src/messages.ts
 msgid "Some saved Last.fm data could not be read. Retune kept the rest."
-msgstr ""
+msgstr "Einige gespeicherte Last.fm-Daten waren nicht lesbar. Retune hat den Rest behalten."
 
 #: src/App.tsx
 #: src/messages.ts
@@ -3609,7 +3609,7 @@ msgstr "Titel"
 #. Label before the choices of an order
 #: src/LastFmImporter.tsx
 msgid "Sort"
-msgstr ""
+msgstr "Sortieren"
 
 #: src/dialogViews.tsx
 msgid "Sort The Beatles under B. Names and playlist order stay unchanged."
@@ -3629,15 +3629,15 @@ msgstr "Spotify · „{query}“"
 
 #: src/LastFmImporter.tsx
 msgid "Spotify album match"
-msgstr ""
+msgstr "Spotify-Album-Zuordnung"
 
 #: src/LastFmImporter.tsx
 msgid "Spotify album matches"
-msgstr ""
+msgstr "Spotify-Album-Zuordnungen"
 
 #: src/LastFmImporter.tsx
 msgid "SPOTIFY ALBUM MATCHES"
-msgstr ""
+msgstr "SPOTIFY-ALBUM-ZUORDNUNGEN"
 
 #: src/messages.ts
 msgid "Spotify allows no more requests for now."
@@ -3689,11 +3689,11 @@ msgstr "Spotify ist nicht erreichbar."
 
 #: src/LastFmImporter.tsx
 msgid "Spotify Development Mode quota is cooling down."
-msgstr ""
+msgstr "Das Development-Mode-Kontingent von Spotify erholt sich gerade."
 
 #: src/LastFmImporter.tsx
 msgid "Spotify did not provide a reset time for this limit."
-msgstr ""
+msgstr "Spotify hat für dieses Limit keine Zeit genannt."
 
 #: src/App.tsx
 msgid "Spotify disconnected"
@@ -3733,15 +3733,15 @@ msgstr "Spotify begrenzt Anfragen bis {pauseEnd}"
 
 #: src/LastFmImporter.tsx
 msgid "Spotify is rate limited."
-msgstr ""
+msgstr "Spotify begrenzt gerade die Anfragen."
 
 #: src/LastFmImporter.tsx
 msgid "SPOTIFY MATCH"
-msgstr ""
+msgstr "SPOTIFY-ZUORDNUNG"
 
 #: src/LastFmImporter.tsx
 msgid "Spotify match for {track}"
-msgstr ""
+msgstr "Spotify-Zuordnung für {track}"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Spotify membership incomplete · sync to check all sources"
@@ -3781,23 +3781,23 @@ msgstr "Die Verbindung zu Spotify wurde getrennt."
 
 #: src/LastFmImporter.tsx
 msgid "Spotify’s reported wait has ended; retry now."
-msgstr ""
+msgstr "Die von Spotify genannte Wartezeit ist vorbei; versuche es jetzt noch einmal."
 
 #: src/lastfmImportState.ts
 msgid "Start import"
-msgstr ""
+msgstr "Import starten"
 
 #: src/messages.ts
 msgid "Start Last.fm authorization first."
-msgstr ""
+msgstr "Starte zuerst die Anmeldung bei Last.fm."
 
 #: src/LastFmImporter.tsx
 msgid "Starting Last.fm import…"
-msgstr ""
+msgstr "Last.fm-Import wird gestartet …"
 
 #: src/lastfmImportState.ts
 msgid "starting with the oldest plays"
-msgstr ""
+msgstr "ab den ältesten Wiedergaben"
 
 #: src/App.tsx
 msgid "Stop following “{confirmingName}”?"
@@ -3813,17 +3813,17 @@ msgstr "Streamingqualität"
 
 #: src/LastFmImporter.tsx
 msgid "STRONG MATCH"
-msgstr ""
+msgstr "STARKE ZUORDNUNG"
 
 #. A match that is only a suggestion
 #: src/LastFmImporter.tsx
 msgid "SUGGESTED"
-msgstr ""
+msgstr "VORSCHLAG"
 
 #. Play counts are added up
 #: src/LastFmImporter.tsx
 msgid "Sum"
-msgstr ""
+msgstr "Summe"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Sum (recommended)"
@@ -3832,12 +3832,12 @@ msgstr "Summe (empfohlen)"
 #. Below a number of plays: how it was made from the counts of several Last.fm names
 #: src/lastfmImportState.ts
 msgid "summed onto the match"
-msgstr ""
+msgstr "zur Zuordnung addiert"
 
 #. A release with all songs of the one on Last.fm, and more
 #: src/LastFmImporter.tsx
 msgid "Superset"
-msgstr ""
+msgstr "Mehr Titel"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Surviving details"
@@ -3858,7 +3858,7 @@ msgstr "Von Spotify synchronisieren"
 
 #: src/LastFmSync.tsx
 msgid "Sync new Last.fm plays into your library."
-msgstr ""
+msgstr "Neue Last.fm-Wiedergaben in die Mediathek übernehmen."
 
 #: src/App.tsx
 #: src/LastFmSync.tsx
@@ -3887,11 +3887,11 @@ msgstr "Last.fm-Wiedergaben werden synchronisiert …"
 
 #: src/LastFmImporter.tsx
 msgid "Syncing new Last.fm plays"
-msgstr ""
+msgstr "Neue Last.fm-Wiedergaben werden synchronisiert"
 
 #: src/LastFmSync.tsx
 msgid "Syncing…"
-msgstr ""
+msgstr "Wird synchronisiert …"
 
 #. Theme: the same as the system
 #: src/dialogViews.tsx
@@ -3904,43 +3904,43 @@ msgstr "Schriftgröße"
 
 #: src/LastFmImporter.tsx
 msgid "That batch is already done."
-msgstr ""
+msgstr "Dieser Stapel ist schon fertig."
 
 #: src/LastFmImporter.tsx
 msgid "That batch is already ignored."
-msgstr ""
+msgstr "Dieser Stapel ist schon ignoriert."
 
 #: src/messages.ts
 msgid "That Last.fm sign-in expired. Connect again."
-msgstr ""
+msgstr "Die Last.fm-Anmeldung ist abgelaufen. Verbinde Last.fm neu."
 
 #: src/messages.ts
 msgid "That Last.fm sign-in was cancelled or replaced."
-msgstr ""
+msgstr "Die Last.fm-Anmeldung wurde abgebrochen oder ersetzt."
 
 #: src/messages.ts
 msgid "That Spotify link does not point to a track."
-msgstr ""
+msgstr "Dieser Spotify-Link führt zu keinem Titel."
 
 #: src/messages.ts
 msgid "That Spotify link does not point to an album."
-msgstr ""
+msgstr "Dieser Spotify-Link führt zu keinem Album."
 
 #: src/messages.ts
 msgid "That Spotify link points to a track, not to an album."
-msgstr ""
+msgstr "Dieser Spotify-Link führt zu einem Titel, nicht zu einem Album."
 
 #: src/messages.ts
 msgid "That Spotify link points to an album, not to a track."
-msgstr ""
+msgstr "Dieser Spotify-Link führt zu einem Album, nicht zu einem Titel."
 
 #: src/messages.ts
 msgid "That Spotify link points to something else."
-msgstr ""
+msgstr "Dieser Spotify-Link führt zu etwas anderem."
 
 #: src/messages.ts
 msgid "That Spotify match is not supported by the source track set."
-msgstr ""
+msgstr "Diese Spotify-Zuordnung passt nicht zu den Last.fm-Titeln."
 
 #: src/dialogViews.tsx
 msgid "The app must have the Web API scope turned on in its dashboard settings."
@@ -3948,15 +3948,15 @@ msgstr "In den Dashboard-Einstellungen der App muss „Web API“ aktiviert sein
 
 #: src/messages.ts
 msgid "The backup could not be read."
-msgstr ""
+msgstr "Das Backup konnte nicht gelesen werden."
 
 #: src/messages.ts
 msgid "The backup could not be written."
-msgstr ""
+msgstr "Das Backup konnte nicht geschrieben werden."
 
 #: src/messages.ts
 msgid "The batch name is invalid."
-msgstr ""
+msgstr "Der Name des Stapels ist ungültig."
 
 #: src/messages.ts
 msgid "The browser could not be opened."
@@ -3976,11 +3976,11 @@ msgstr "Die gewählte Aufnahme ist nicht mehr verfügbar."
 
 #: src/messages.ts
 msgid "The importer does not respond. Close its window first."
-msgstr ""
+msgstr "Der Last.fm-Import reagiert nicht. Schließe zuerst sein Fenster."
 
 #: src/messages.ts
 msgid "The Last.fm review batch changed. Refresh before editing."
-msgstr ""
+msgstr "Der Last.fm-Stapel hat sich geändert. Lade ihn neu, bevor du ihn bearbeitest."
 
 #: src/messages.ts
 msgid "The queue has changed. Try again."
@@ -3988,7 +3988,7 @@ msgstr "Die Warteschlange hat sich geändert. Versuche es noch einmal."
 
 #: src/messages.ts
 msgid "The saved Last.fm import belongs to a different account; it is suspended for safety."
-msgstr ""
+msgstr "Der gespeicherte Last.fm-Import gehört zu einem anderen Konto und ist zur Sicherheit angehalten."
 
 #: src/trackDecisionDialogs.tsx
 msgid "The selected entries now share one Retune recording. Your Spotify library and local files are unchanged."
@@ -4020,7 +4020,7 @@ msgstr "Die Anmeldung bei Spotify ist abgelaufen. Verbinde dich neu."
 
 #: src/messages.ts
 msgid "The streaming quality has changed. Nothing was deleted."
-msgstr ""
+msgstr "Die Streamingqualität hat sich geändert. Es wurde nichts gelöscht."
 
 #: src/messages.ts
 msgid "The text is too long."
@@ -4048,7 +4048,7 @@ msgstr "Dieses Album hat keine Spotify-Titel zum Öffnen."
 
 #: src/LastFmImporter.tsx
 msgid "This album is done or ignored; nothing changed."
-msgstr ""
+msgstr "Dieses Album ist fertig oder ignoriert; es hat sich nichts geändert."
 
 #: src/App.tsx
 msgid "This artist has no Spotify tracks to open."
@@ -4056,43 +4056,43 @@ msgstr "Dieser Interpret hat keine Spotify-Titel zum Öffnen."
 
 #: src/messages.ts
 msgid "This backup was made by another version of Retune, which this one cannot read."
-msgstr ""
+msgstr "Dieses Backup stammt von einer anderen Retune-Version, die diese nicht lesen kann."
 
 #: src/LastFmImporter.tsx
 msgid "This batch failed and its choices are frozen."
-msgstr ""
+msgstr "Dieser Stapel ist fehlgeschlagen, seine Auswahl ist eingefroren."
 
 #: src/LastFmImporter.tsx
 msgid "This batch is out of the import queue and excluded from Accept All. Unarchive it to keep matching or import it."
-msgstr ""
+msgstr "Dieser Stapel ist aus der Warteschlange genommen und von „Alle annehmen“ ausgenommen. Hole ihn aus dem Archiv, um weiter zuzuordnen oder ihn zu importieren."
 
 #: src/LastFmImporter.tsx
 msgid "This choice applies to all unlocked count merges"
-msgstr ""
+msgstr "Diese Wahl gilt für alle nicht gesperrten Zusammenzählungen"
 
 #: src/messages.ts
 msgid "This file is not a Retune backup, or it is damaged."
-msgstr ""
+msgstr "Diese Datei ist kein Retune-Backup oder sie ist beschädigt."
 
 #: src/messages.ts
 msgid "This is unavailable after switching to album matches."
-msgstr ""
+msgstr "Das ist nach dem Wechsel zu Album-Zuordnungen nicht verfügbar."
 
 #: src/messages.ts
 msgid "This is unavailable for this kind of batch."
-msgstr ""
+msgstr "Das ist für diese Art von Stapel nicht verfügbar."
 
 #: src/LastFmImporter.tsx
 msgid "This Last.fm release started with one Spotify match. Added Spotify albums can narrow and rerank its track choices."
-msgstr ""
+msgstr "Diese Last.fm-Veröffentlichung hatte zuerst eine Spotify-Zuordnung. Hinzugefügte Spotify-Alben können die Titelauswahl eingrenzen und neu sortieren."
 
 #: src/messages.ts
 msgid "This Last.fm review batch is already queued for application."
-msgstr ""
+msgstr "Dieser Last.fm-Stapel wartet bereits auf die Übernahme."
 
 #: src/LastFmImporter.tsx
 msgid "This may take a few moments."
-msgstr ""
+msgstr "Das kann einen Moment dauern."
 
 #: src/messages.ts
 msgid "This playlist contains items Retune does not support."
@@ -4108,7 +4108,7 @@ msgstr "Diese Aufnahme ist in Spotify nicht einzeln gespeichert."
 
 #: src/messages.ts
 msgid "This Retune build cannot use Last.fm because its app identity was rejected."
-msgstr ""
+msgstr "Diese Retune-Version kann Last.fm nicht nutzen, weil ihre App-Kennung abgelehnt wurde."
 
 #: src/messages.ts
 msgid "This revision of the review list has expired."
@@ -4120,15 +4120,15 @@ msgstr "Diese gespiegelte Playlist gehört zu einem anderen Spotify-Konto."
 
 #: src/LastFmImporter.tsx
 msgid "This source track cannot be selected."
-msgstr ""
+msgstr "Dieser Last.fm-Titel lässt sich nicht auswählen."
 
 #: src/LastFmImporter.tsx
 msgid "This source track is already done or ignored."
-msgstr ""
+msgstr "Dieser Last.fm-Titel ist schon fertig oder ignoriert."
 
 #: src/messages.ts
 msgid "This Spotify target's play-count strategy is locked after import."
-msgstr ""
+msgstr "Die Zählweise dieses Spotify-Ziels ist nach dem Import gesperrt."
 
 #: src/App.tsx
 msgid "This track can’t be played because its source isn’t supported."
@@ -4148,7 +4148,7 @@ msgstr "Dieser Titel stammt nicht von Spotify."
 
 #: src/LastFmImporter.tsx
 msgid "This will save <0>{trackEntities, plural, one {# track entity} other {# track entities}}</0> and <1>{albumEntities, plural, one {# album entity} other {# album entities}}</1> using the current choices."
-msgstr ""
+msgstr "Gespeichert werden <0>{trackEntities, plural, one {# Titel} other {# Titel}}</0> und <1>{albumEntities, plural, one {# Album} other {# Alben}}</1> mit der aktuellen Auswahl."
 
 #: src/labels.ts
 msgid "Time"
@@ -4161,7 +4161,7 @@ msgstr "Name"
 
 #: src/LastFmImporter.tsx
 msgid "Toggle whole-album import or select a source row"
-msgstr ""
+msgstr "Ganzes Album umschalten oder Last.fm-Zeile auswählen"
 
 #. Column heading: number of the track on its album
 #: src/App.tsx
@@ -4176,15 +4176,15 @@ msgstr "Titel · {name}"
 #. In place of the name of a track
 #: src/LastFmImporter.tsx
 msgid "Track {number}"
-msgstr ""
+msgstr "Titel {number}"
 
 #: src/LastFmImporter.tsx
 msgid "Track + album in library"
-msgstr ""
+msgstr "Titel + Album in der Mediathek"
 
 #: src/LastFmImporter.tsx
 msgid "Track A–Z"
-msgstr ""
+msgstr "Titel A–Z"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Track and artist"
@@ -4192,24 +4192,24 @@ msgstr "Titel und Interpret"
 
 #: src/LastFmImporter.tsx
 msgid "Track in library"
-msgstr ""
+msgstr "Titel in der Mediathek"
 
 #: src/LastFmImporter.tsx
 msgid "Track library metadata"
-msgstr ""
+msgstr "Titel-Angaben in der Mediathek"
 
 #: src/LastFmImporter.tsx
 msgid "Track match state is shown above."
-msgstr ""
+msgstr "Der Zuordnungsstand der Titel steht oben."
 
 #: src/LastFmImporter.tsx
 msgid "Track order"
-msgstr ""
+msgstr "Titelfolge"
 
 #. How often the tracks of an album were played
 #: src/LastFmImporter.tsx
 msgid "Track plays: {count}"
-msgstr ""
+msgstr "Wiedergaben der Titel: {count}"
 
 #: src/dialogViews.tsx
 msgid "Track Rating"
@@ -4218,7 +4218,7 @@ msgstr "Titelbewertung"
 #. In place of the album of a suggested track
 #: src/LastFmImporter.tsx
 msgid "Track result"
-msgstr ""
+msgstr "Einzeltitel"
 
 #: src/App.tsx
 msgid "Track totals unavailable"
@@ -4231,7 +4231,7 @@ msgstr "Titel"
 
 #: src/LastFmImporter.tsx
 msgid "Tracks from selected album matches"
-msgstr ""
+msgstr "Titel aus den gewählten Album-Zuordnungen"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Tracks merged"
@@ -4252,11 +4252,11 @@ msgstr "Versuche es noch einmal."
 
 #: src/LastFmImporter.tsx
 msgid "Unarchive Batch"
-msgstr ""
+msgstr "Aus dem Archiv holen"
 
 #: src/LastFmImporter.tsx
 msgid "Unarchive that batch before resuming it."
-msgstr ""
+msgstr "Hole den Stapel aus dem Archiv, bevor du ihn fortsetzt."
 
 #: src/dialogViews.tsx
 #: src/labels.ts
@@ -4271,11 +4271,11 @@ msgstr "Deaktivieren, um bei fortlaufender Wiedergabe zu überspringen"
 #. How a release compares to the one on Last.fm is not known
 #: src/LastFmImporter.tsx
 msgid "Unclassified"
-msgstr ""
+msgstr "Unklar"
 
 #: src/LastFmImporter.tsx
 msgid "Undecided rows use their best match. Sum is the default for each fuzzy target unless you chose another strategy. Retune applies this page by page and keeps partial progress if you leave or stop."
-msgstr ""
+msgstr "Offene Zeilen nehmen ihre beste Zuordnung. Für jedes unsichere Ziel gilt „Summe“, außer du hast eine andere Zählweise gewählt. Retune übernimmt Seite für Seite und behält den Fortschritt, wenn du aufhörst."
 
 #: src/dialogViews.tsx
 msgid "Undo last merge"
@@ -4305,7 +4305,7 @@ msgstr "Unbekannt"
 
 #: src/messages.ts
 msgid "Unknown Last.fm import review batch."
-msgstr ""
+msgstr "Unbekannter Last.fm-Stapel."
 
 #: src/messages.ts
 msgid "Unknown playlist."
@@ -4318,20 +4318,20 @@ msgstr "Unbekannter Titel"
 #. A track without a match
 #: src/LastFmImporter.tsx
 msgid "Unmapped"
-msgstr ""
+msgstr "Nicht zugeordnet"
 
 #. How sure a match is
 #: src/LastFmImporter.tsx
 msgid "Unmatched"
-msgstr ""
+msgstr "Nicht zugeordnet"
 
 #: src/LastFmImporter.tsx
 msgid "Unmerge {track}"
-msgstr ""
+msgstr "Zusammenzählung für {track} aufheben"
 
 #: src/LastFmImporter.tsx
 msgid "Unmerge all"
-msgstr ""
+msgstr "Alle Zusammenzählungen aufheben"
 
 #: src/viewShared.tsx
 msgid "Unrated"
@@ -4356,19 +4356,19 @@ msgstr "{name} aus {album} verwenden"
 #. The highest play count is used
 #: src/LastFmImporter.tsx
 msgid "Use highest"
-msgstr ""
+msgstr "Höchsten Wert"
 
 #: src/LastFmImporter.tsx
 msgid "Use Import full album on each match to choose full albums."
-msgstr ""
+msgstr "Nutze bei jeder Zuordnung „Ganzes Album importieren“, um ganze Alben zu wählen."
 
 #: src/LastFmImporter.tsx
 msgid "Use This Album"
-msgstr ""
+msgstr "Dieses Album verwenden"
 
 #: src/LastFmImporter.tsx
 msgid "Use This Track"
-msgstr ""
+msgstr "Diesen Titel verwenden"
 
 #: src/dialogViews.tsx
 msgid "Uses the running Spotify desktop app."
@@ -4405,15 +4405,15 @@ msgstr "Web API aktiviert"
 
 #: src/LastFmImporter.tsx
 msgid "WHAT I’M IMPORTING"
-msgstr ""
+msgstr "WAS ICH IMPORTIERE"
 
 #: src/LastFmImporter.tsx
 msgid "WHAT LAST.FM SUPPLIED"
-msgstr ""
+msgstr "WAS LAST.FM GELIEFERT HAT"
 
 #: src/messages.ts
 msgid "What was synced from Spotify could not be loaded."
-msgstr ""
+msgstr "Was von Spotify synchronisiert wurde, konnte nicht geladen werden."
 
 #: src/dialogViews.tsx
 msgid "When finished"
@@ -4431,7 +4431,7 @@ msgstr "Ja"
 
 #: src/LastFmImporter.tsx
 msgid "You accepted this batch, but it hasn’t been saved yet. Retune will keep retrying it, or you can retry it now."
-msgstr ""
+msgstr "Du hast diesen Stapel angenommen, er ist aber noch nicht gespeichert. Retune versucht es weiter, oder du versuchst es jetzt."
 
 #: src/trackDecisionDialogs.tsx
 msgid "You can also undo this merge later from Get Info."
@@ -4439,11 +4439,11 @@ msgstr "Du kannst die Zusammenführung auch später unter „Informationen“ r�
 
 #: src/LastFmImporter.tsx
 msgid "You can close this window; Retune will resume the queue after a restart."
-msgstr ""
+msgstr "Du kannst dieses Fenster schließen; Retune setzt die Warteschlange nach einem Neustart fort."
 
 #: src/LastFmImporter.tsx
 msgid "You can leave this running — Retune keeps playing, and Spotify is contacted only when you open a review batch."
-msgstr ""
+msgstr "Das kann im Hintergrund laufen – Retune spielt weiter, und Spotify wird erst gefragt, wenn du einen Stapel öffnest."
 
 #: src/trackDecisionDialogs.tsx
 msgid "You chose a different recording. Playback will use “{trackName}” ({duration})."
@@ -4451,7 +4451,7 @@ msgstr "Du hast eine andere Aufnahme gewählt. Abgespielt wird „{trackName}“
 
 #: src/LastFmImporter.tsx
 msgid "You combined these Last.fm batches. Added Spotify albums constrain and rerank all of their track choices together."
-msgstr ""
+msgstr "Du hast diese Last.fm-Stapel zusammengelegt. Hinzugefügte Spotify-Alben grenzen ihre Titelauswahl gemeinsam ein und sortieren sie neu."
 
 #: src/spotifyViews.tsx
 msgid "Your cached library is unchanged. Try another network or VPN, then retry."
@@ -4459,11 +4459,11 @@ msgstr "Die Mediathek bleibt unverändert. Versuche es in einem anderen Netzwerk
 
 #: src/LastFmImporter.tsx
 msgid "Your import queue is unchanged. Try again."
-msgstr ""
+msgstr "Die Warteschlange bleibt unverändert. Versuche es noch einmal."
 
 #: src/messages.ts
 msgid "Your Last.fm session expired. Reconnect Last.fm to resume scrobbling."
-msgstr ""
+msgstr "Deine Last.fm-Sitzung ist abgelaufen. Verbinde Last.fm neu, um weiter zu scrobbeln."
 
 #: src/libraryViews.tsx
 msgid "Your library is empty"
@@ -4475,7 +4475,7 @@ msgstr "Deine eigenen Playlists werden bereits mit Retune synchronisiert."
 
 #: src/LastFmImporter.tsx
 msgid "Your review batches will appear when they’re ready."
-msgstr ""
+msgstr "Deine Stapel erscheinen, sobald sie bereit sind."
 
 #: src/spotifyViews.tsx
 msgid "Your search results are unchanged. Try another network or VPN, then retry."
@@ -4488,4 +4488,4 @@ msgstr "Der Zugriff auf deine Spotify-Bibliothek bleibt bestehen."
 #. Play counts are ignored
 #: src/LastFmImporter.tsx
 msgid "Zero"
-msgstr ""
+msgstr "Null"

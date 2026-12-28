@@ -845,7 +845,7 @@ msgid "Archive Batch"
 msgstr "Archive Batch"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "archived"
 msgstr "archived"
 
@@ -1729,7 +1729,7 @@ msgid "Dismiss notice"
 msgstr "Dismiss notice"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "done"
 msgstr "done"
 
@@ -1840,7 +1840,7 @@ msgid "Exit control mode or close a dialog"
 msgstr "Exit control mode or close a dialog"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "failed"
 msgstr "failed"
 
@@ -2002,12 +2002,12 @@ msgid "Ignore leading “The”"
 msgstr "Ignore leading “The”"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "ignored album"
 msgstr "ignored album"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "ignored artist"
 msgstr "ignored artist"
 
@@ -3585,7 +3585,7 @@ msgid "Skip or resume the focused album"
 msgstr "Skip or resume the focused album"
 
 #. State of a batch
-#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
 msgid "skipped"
 msgstr "skipped"
 

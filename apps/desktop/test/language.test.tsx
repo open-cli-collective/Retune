@@ -14,6 +14,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ close: asy
 import { defaultSettings, initialState } from '../src/appState.ts'
 import { formatNumber, formatUpcoming } from '../src/formats.ts'
 import { languageFor, resolveLanguage, showLanguage } from '../src/language.ts'
+import { filterImportQueue, queueSearchTexts } from '../src/lastfmImportState.ts'
 import { messageText, type UserMessage } from '../src/messages.ts'
 import PreferencesWindow from '../src/PreferencesWindow.tsx'
 import { pseudo } from '../src/locales/pseudo.ts'
@@ -70,6 +71,15 @@ describe('the language', () => {
     await act(() => showLanguage('de'))
     expect(formatNumber(2500)).toBe('2.500')
   })
+})
+
+it('the importer finds the state of a batch by the word on screen', async () => {
+  const batch = { artist: '', album: '', playCount: 1, importedPlayCount: 0, remainingPlayCount: 1, latest: 1, sourceCount: 1, remaining: true, albumEntities: 0, trackEntities: 0 }
+  const queue = [{ ...batch, page: 1, status: 'skipped' as const }, { ...batch, page: 2, archived: true }]
+  const found = (query: string) => filterImportQueue(queue, query, queueSearchTexts()).map(({ page }) => page)
+  expect([found('skipped'), found('archived')]).toEqual([[1], [2]])
+  await showLanguage('de')
+  expect([found('übersprungen'), found('archiviert'), found('skipped')]).toEqual([[1], [2], []])
 })
 
 it('the pseudo-language keeps placeholders, tags and choices', () => {

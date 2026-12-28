@@ -12,7 +12,7 @@ import { libraryGateway } from './libraryGateway.ts'
 import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewReceipt } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type QueueStatus, type ReviewState } from './lastfmImportState.ts'
+import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
 import { filledIn, formatDate, formatMoment, formatNumber, formatSigned, perLanguage } from './formats.ts'
 import { albumTypeName } from './labels.ts'
 import { showLanguage } from './language.ts'
@@ -63,15 +63,6 @@ const queueTexts = perLanguage(() => {
   return {
     customBatch: t`Custom batch`,
     singles: t({ message: 'Singles', comment: 'Name of a batch of tracks without an album' }),
-    status: {
-      archived: t({ message: 'archived', comment: 'State of a batch' }),
-      done: t({ message: 'done', comment: 'State of a batch' }),
-      failed: t({ message: 'failed', comment: 'State of a batch' }),
-      skipped: t({ message: 'skipped', comment: 'State of a batch' }),
-      'ignored-album': t({ message: 'ignored album', comment: 'State of a batch' }),
-      'ignored-artist': t({ message: 'ignored artist', comment: 'State of a batch' }),
-      pending: '',
-    } satisfies Record<QueueStatus | 'archived', string>,
     select: filledIn((title, artist) => t`Select ${title} by ${artist}`),
     batch: filledIn((position, total, title, artist) => t`Batch ${position} of ${total}: ${title} by ${artist}`),
     openBatch: filledIn((position, total, title, artist) => t`Open batch ${position} of ${total}: ${title} by ${artist}`),
@@ -1130,7 +1121,7 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
           if (!item) return <div key={entry.page} className="import-queue-entry" aria-hidden="true" style={{ height: IMPORT_QUEUE_ROW_HEIGHT }} />
           const absoluteIndex = range.start + index
           const title = importPageTitle(item)
-          const state = item.archived ? texts.status.archived : item.status && texts.status[item.status]
+          const state = batchState(item)
           const status = state ? ` · ${state}` : ''
           const place = [formatNumber(absoluteIndex + 1), formatNumber(items.length), title, item.artist]
           const editing = batchNameEdit?.batchId === item.page && batchNameEdit.surface === 'queue'
@@ -1232,7 +1223,7 @@ export default function LastFmImporter() {
   const archiveQueue = useMemo(() => archivedImportQueue(orderedQueue), [orderedQueue])
   const visibleQueue = queueView === 'archives' ? archiveQueue : activeQueue
   // Queue edits replace the affected item, so unchanged rows can reuse their search text.
-  const [searchText] = useState(() => new WeakMap<ImportQueueItem, string>())
+  const searchText = queueSearchTexts()
   const filteredQueue = useMemo(() => filterImportQueue(visibleQueue, queueFilter, searchText), [visibleQueue, queueFilter, searchText])
   const selectableFilteredQueue = useMemo(() => queueView === 'active' ? filteredQueue.filter((item) => item.status !== 'failed') : [], [filteredQueue, queueView])
   const selectAllBatches = useRef<HTMLInputElement>(null)
