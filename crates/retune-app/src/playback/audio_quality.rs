@@ -185,19 +185,18 @@ fn read(dir: &Path) -> KnownFiles {
 
 /// Replaces the file, so a link in its place is never written through.
 fn save(dir: &Path, known: &KnownFiles) {
-    let lines: String = known
-        .0
-        .iter()
-        .map(|(file, qualities)| line(*file, *qualities))
-        .collect();
-    if let Err(error) = atomic_write(&dir.join(FILE), lines.as_bytes(), None) {
+    let mut lines = Vec::with_capacity(known.0.len() * 43);
+    for (&file, &qualities) in &known.0 {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in file.0 {
+            lines.push(HEX[usize::from(byte >> 4)]);
+            lines.push(HEX[usize::from(byte & 15)]);
+        }
+        lines.extend_from_slice(&[b' ', b'0' + qualities, b'\n']);
+    }
+    if let Err(error) = atomic_write(&dir.join(FILE), &lines, None) {
         log::warn!("Could not save cached audio qualities: {error}");
     }
-}
-
-fn line(file: FileId, qualities: Qualities) -> String {
-    let id: String = file.0.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{id} {qualities}\n")
 }
 
 fn parse(line: &str) -> Option<(FileId, Qualities)> {
@@ -376,5 +375,40 @@ pub(super) mod tests {
 
             assert_eq!(fs::read(linked).unwrap(), b"credential");
         }
+    }
+}
+
+#[test]
+#[ignore = "release filesystem benchmark, isolated cache"]
+fn measure_audio_quality_updates() {
+    use std::time::Instant;
+    for count in [100usize, 10_000, 50_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let id = |n: usize| {
+            let mut bytes = [0; 20];
+            bytes[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            FileId(bytes)
+        };
+        let seed: String = (0..count).map(|n| format!("{} 1\n", id(n))).collect();
+        fs::write(dir.path().join(FILE), seed).unwrap();
+        let index = QualityIndex::new(Some(dir.path().to_owned()));
+        assert_eq!(index.known().0.len(), count);
+        let mut times = Vec::new();
+        for i in 0..21 {
+            let track = AudioFiles(
+                [(AudioFileFormat::OGG_VORBIS_160, id(count + i))]
+                    .into_iter()
+                    .collect(),
+            );
+            let now = Instant::now();
+            index.record(&track);
+            times.push(now.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        assert_eq!(read(dir.path()).0.len(), count + 21);
+        eprintln!(
+            "quality {count} median_us={} p95_us={}",
+            times[10], times[19]
+        );
     }
 }
