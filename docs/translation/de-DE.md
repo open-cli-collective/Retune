@@ -1,0 +1,122 @@
+# German (de-DE) glossary for Retune and Retroamp
+
+The translator's working memory for German. Read it before every batch; extend it
+whenever something new is settled. Later languages copy this structure:
+voice, form, vocabulary, per-player differences, avoid list, open questions.
+
+## Voice
+
+- Written by a German who loves music and remembers early iTunes and Winamp:
+  plain, warm, exact. No marketing tone, no anglicised syntax.
+- Retune: calm, tidy, collector's language (iTunes 4–8 era, German edition).
+- Retroamp: terse, playful, uppercase where the skin shouts. Fewer words, never
+  cryptic abbreviations unless the original skin used them too (ML, PL, FM, VOL).
+- Translate what the text does. Rewrite whole sentences when German puts it
+  differently.
+
+## Form of address
+
+**du**, lowercase (*du, dein, dich*), as Spotify and Last.fm do in German. Both
+services appear right next to our text (sign-in, sync, scrobbling); a formal
+*Sie* beside Spotify's *du* would read like two companies talking.
+
+Prefer wording that needs no address at all: infinitive commands for buttons
+and menus (*Titel hinzufügen*), passive or impersonal status (*Wird
+synchronisiert …*, *Keine Titel gefunden.*). Use *du* only where a sentence
+genuinely speaks to the person (*Melde dich bei Spotify an, um …*).
+
+## Form and typography
+
+| Topic | Rule | Example |
+| --- | --- | --- |
+| Capitals | German sentence case; nouns capitalised, no English Title Case | *Zur Playlist hinzufügen* |
+| Menu items, buttons | Infinitive command | *Informationen*, *Löschen*, *Verbinden …* |
+| Headings, tabs, column heads | Noun | *Darstellung*, *Wiedergaben* |
+| Checkbox labels | Infinitive phrase or noun, no full stop | *Lautstärke angleichen* |
+| Explanatory lines | Full sentence with full stop | *Nur auf diesem Mac gespeichert.* |
+| Ellipsis (opens a dialog) | Space + `…` (U+2026), as in macOS German | *Verbinden …* |
+| Quotes | „…“ (U+201E, U+201C); nested ‚…‘ | „The“ am Anfang ignorieren |
+| Dash | Spaced en dash ` – `; track lines in Retroamp keep the skin's ` – ` | *Nightwish – Nemo* |
+| Decimals | Comma | *1,3 GB* |
+| Thousands | Dot from 5 digits (*12.345*), none for 4 (*2266*); prefer the platform's number formatter | |
+| Percent, units | No-break space before | *50 %*, *320 kbit/s*, *2 GB* |
+| Bitrate | *kbit/s*, not *kbps* | |
+| Dates | *30.07.2004*; short *30. Juli*; Retroamp *30.07.* | |
+| Durations | *7:33 Std.* in Retune totals; Retroamp *1:00 h* | *91 Titel, 7:33 Std.* |
+| Uppercase (Retroamp) | No ß in caps: write SS or reword; check the pixel font renders Ä Ö Ü | |
+| Plurals | German needs `one` and `other` only | `{count, plural, one {# Titel} other {# Titel}}` |
+| Placeholders | Avoid articles or adjective endings that depend on an unknown placeholder; reword with a colon or apposition | *Playlist: {name}* |
+
+## Vocabulary
+
+Same term in both players unless the Retroamp column says otherwise.
+
+| English | Retune | Retroamp | Why / notes |
+| --- | --- | --- | --- |
+| library (Retune's own) | Mediathek | MEDIATHEK / Mediathek | iTunes German used *Mediathek*; it means a collection you keep, not a shelf you rent. |
+| library (on Spotify) | Spotify-Bibliothek | SPOTIFY-BIBL. only if forced | That is Spotify's own German name for it; keeps the two apart. *Meine ganze Spotify-Bibliothek automatisch hinzufügen.* |
+| Music (sidebar source) | Musik | Alle Titel (for *All music*) | |
+| My music (Retroamp tree) | — | MEINE MUSIK | |
+| playlist | Playlist, pl. Playlists (die) | PLAYLISTS | Spotify, Apple Music and most Germans say *Playlist*; *Wiedergabeliste* sounds like 2005 Windows. |
+| queue | Warteschlange | Warteschlange | Spotify German. Verb: *in die Warteschlange stellen*; menu *Als Nächstes spielen*, *Später spielen*. |
+| Now playing | Läuft gerade | Läuft gerade | Shorter and livelier than *Aktuelle Wiedergabe*. |
+| track / song (an item) | Titel, pl. Titel | Titel | iTunes German. Counts: *91 Titel*. Avoid *Song* in UI text, *Track* entirely. |
+| title / name (column) | Name | TITEL | In Retune the item is already *Titel*, so its name column is *Name* (as in iTunes German); Retroamp has no clash. |
+| album | Album, pl. Alben | ALBUM | |
+| artist | Interpret, pl. Interpreten | INTERPRET | iTunes German, collector's term. Use it for Spotify artists too, for consistency (*Alben des Interpreten*). |
+| album artist | Albuminterpret | | |
+| genre | Genre, pl. Genres (das) | GENRE | *No Genre* → *Ohne Genre*; *All (19 Genres)* → *Alle (19 Genres)*. Genre names from data stay as they are. |
+| rating / rate | Bewertung / bewerten | WERTUNG | Stars: *Sterne*. *Top rated* → *Am besten bewertet*. Retroamp column is narrow: *WERTUNG*. |
+| play count | Wiedergaben (column), Anzahl der Wiedergaben (prose) | GESPIELT | iTunes German column. Retroamp: *GESPIELT* reads well over a number. |
+| last played / recently played | Zuletzt gespielt | ZULETZT | Same German for column and smart list. |
+| recently added | Zuletzt hinzugefügt | | |
+| most played | Meistgespielt | | |
+| never played | Nie gespielt | | |
+| count as played | Als gespielt zählen | | |
+| shuffle | Zufallswiedergabe; toggle *Zufällig* | ZUFALL | User playlist names like *Shuffle Rap* are data, never translated. |
+| repeat | Wiederholen: *Aus*, *Alle*, *Einen Titel* | SCHLEIFE | *WIEDERHOLEN* does not fit the skin button; *in Schleife hören* is everyday German. |
+| play / pause / stop / next / previous | Wiedergabe, Pause, Stopp, Nächster Titel, Vorheriger Titel | PLAY etc. as icons; text *ABSPIELEN* | *Play* as count → *Wiedergabe(n)*; always ask which. |
+| volume | Lautstärke | VOL | *VOL* is hi-fi German. |
+| sync | synchronisieren; Synchronisierung | SYNC | Label *Syncing:* → *Synchronisierung:*. Status *Wird synchronisiert …*. |
+| import | importieren; Import | IMPORT | Window: *Last.fm-Import*. Local files: *Dateien importieren …*. |
+| match (Last.fm entry → track) | zuordnen; Zuordnung | ZUORDNEN | Status: *zugeordnet*, *nicht zugeordnet*, *mehrdeutig*. Candidate → *Vorschlag*. *Use This Track* → *Diesen Titel verwenden*. *Treffer* only for search results. |
+| scrobble | scrobbeln; der Scrobble, pl. Scrobbles | SCROBBELN | Last.fm's own German. *scrobbling as {user}* → *scrobbelt als {user}*. |
+| local file | lokale Datei; source *Lokale Dateien* | LOKAL | |
+| sign in / out (Spotify) | Anmelden / Abmelden | ANMELDEN / ABMELDEN | Spotify German. |
+| connect / disconnect (Last.fm, Spotify) | Verbinden … / Trennen | VERBINDEN / TRENNEN | *No Last.fm account* → *Kein Last.fm-Konto*. |
+| account | Konto | | |
+| preferences | Einstellungen (menu *Einstellungen …*) | EINSTELLUNGEN | macOS German. Tabs: *Darstellung*, *Mediathek*, *Audio*, *Fehler*. |
+| search | Suchen; *Search Spotify* → *Spotify durchsuchen* | SUCHEN | |
+| Get Info | Informationen | INFO | iTunes German. |
+| add to playlist | Zur Playlist hinzufügen … | + HINZU | |
+| remove / removed tracks | Entfernen / Entfernte Titel | | Removing from the library ≠ deleting a file: *Aus Mediathek entfernen* vs *Datei löschen*. |
+| column browser | Spaltenbrowser | | iTunes German. |
+| duration (Time column) | Dauer | ZEIT | |
+| release date / year | Erscheinungsdatum / Jahr | JAHR | |
+| disc / track number | CD / Nr. | # | |
+| gapless playback | Lückenlose Wiedergabe | | *Gapless album playback* → *Alben lückenlos abspielen*. |
+| normalize volume | Lautstärke angleichen | | |
+| streaming quality | Streamingqualität: *Normal*, *Hoch*, *Sehr hoch* | | |
+| audio cache | Audio-Cache | | |
+| theme | Design: *System*, *Hell*, *Dunkel* | | |
+| text size | Schriftgröße | | |
+| log / report a problem | Protokoll / Problem melden | | |
+| OK / Cancel | OK / Abbrechen | | |
+| backup / restore / merge | Sichern / Wiederherstellen / Zusammenführen | | |
+| podcasts / audiobooks | Podcasts / Hörbücher | | |
+| ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
+
+## Avoid
+
+- *Track*, *Song*, *Wiedergabeliste*, *Künstler* (one name per thing: see table).
+- *matchen*, *gematcht*, *Match*.
+- *Sie*, and *Ihr/Ihre* in any case.
+- *Bitte* in every message; one per dialog at most, usually none.
+- *erfolgreich* in success messages (*Import abgeschlossen*, not *erfolgreich importiert*).
+- Title Case, English quotes "…", `...` three dots, *kbps*, decimal points.
+- Translating user data: playlist names, genre names, album and artist names.
+
+## Open questions
+
+- Retroamp pixel font: does it render Ä Ö Ü? If not, every uppercase label needs
+  rewording (ask "Retune i18n: Retroamp").
