@@ -1,0 +1,4491 @@
+msgid ""
+msgstr ""
+"POT-Creation-Date: 2026-12-28 12:10+0000\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: ko\n"
+
+#. The number is not known yet
+#: src/trackDecisionDialogs.tsx
+msgid "— plays"
+msgstr "— 회 재생"
+
+#. {label} is Music, Podcasts or Audiobooks
+#: src/spotifyViews.tsx
+msgid "‹ Back to {label}"
+msgstr "‹ 돌아가기: {label}"
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to album"
+msgstr "‹ 앨범으로 돌아가기"
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to artist"
+msgstr "‹ 아티스트로 돌아가기"
+
+#: src/spotifyViews.tsx
+msgid "‹ Back to library"
+msgstr "‹ 보관함으로 돌아가기"
+
+#: src/LastFmImporter.tsx
+#: src/spotifyViews.tsx
+msgid "‹ Back to results"
+msgstr "‹ 검색 결과로 돌아가기"
+
+#: src/trackDecisionDialogs.tsx
+msgid "‹ Library preferences"
+msgstr "‹ 보관함 환경설정"
+
+#. placeholder {0}: queueSummary.importedPlays + queueSummary.remainingPlays
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {{importedPlays} of # non-archived play imported} other {{importedPlays} of # non-archived plays imported}}"
+msgstr "{0, plural, other {보관되지 않은 재생 #회 중 {importedPlays}회 가져옴}}"
+
+#. placeholder {0}: selectedCollectionUris.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# album added} other {# albums added}}"
+msgstr "{0, plural, other {앨범 #개 추가됨}}"
+
+#. placeholder {0}: discography.total
+#: src/spotifyViews.tsx
+msgid "{0, plural, one {# album or single} other {# albums and singles}}"
+msgstr "{0, plural, other {앨범 및 싱글 #개}}"
+
+#. Tracks whose match was sure enough
+#. placeholder {0}: summary.automatic
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# automatically selected} other {# automatically selected}}"
+msgstr "{0, plural, other {#개 자동 선택됨}}"
+
+#. placeholder {0}: queueSummary.importedBatches
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# batch imported} other {# batches imported}}"
+msgstr "{0, plural, other {묶음 #개 가져옴}}"
+
+#. placeholder {0}: queueSummary.remaining
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# batch remains} other {# batches remain}}"
+msgstr "{0, plural, other {묶음 #개 남음}}"
+
+#. placeholder {0}: report.entries.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# entry this session} other {# entries this session}}"
+msgstr "{0, plural, other {이번 세션 항목 #개}}"
+
+#. placeholder {0}: counts.ERROR
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# error} other {# errors}}"
+msgstr "{0, plural, other {오류 #개}}"
+
+#. placeholder {0}: albumMatch.extraTrackCount
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# extra Spotify track} other {# extra Spotify tracks}}"
+msgstr "{0, plural, other {Spotify 노래 #곡 더 있음}}"
+
+#. placeholder {0}: known.args.count
+#: src/messages.ts
+msgid "{0, plural, one {# file could not be imported.} other {# files could not be imported.}}"
+msgstr "{0, plural, other {파일 #개를 가져오지 못했어요.}}"
+
+#. Tracks of the Last.fm history that are not reviewed yet
+#. placeholder {0}: state.remaining
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# left} other {# left}}"
+msgstr "{0, plural, other {#개 남음}}"
+
+#. Tracks with a match
+#. placeholder {0}: mappedIds.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# mapped} other {# mapped}}"
+msgstr "{0, plural, other {#개 일치됨}}"
+
+#. Tracks
+#. placeholder {0}: summary.needsReview
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# needs review} other {# need review}}"
+msgstr "{0, plural, other {#개 확인 필요}}"
+
+#. placeholder {0}: missingUris.length
+#. placeholder {1}: tracks.length
+#. placeholder {2}: tracks.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# of the {1, plural, one {# selected track is} other {# selected tracks are}} not in your Library. Add it before applying this overlay?} other {# of the {2, plural, one {# selected track is} other {# selected tracks are}} not in your Library. Add them before applying this overlay?}}"
+msgstr "{0, plural, other {선택한 노래 {2, plural, other {#곡}} 중 #곡이 보관함에 없어요. 변경 사항을 적용하기 전에 추가할까요?}}"
+
+#. New Last.fm plays that need review
+#. placeholder {0}: state.pendingReview
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# pending review} other {# pending review}}"
+msgstr "{0, plural, other {#개 확인 대기 중}}"
+
+#. placeholder {0}: track.playCount
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# play (including imported history)} other {# plays (including imported history)}}"
+msgstr "{0, plural, other {#회 재생(가져온 기록 포함)}}"
+
+#. placeholder {0}: original.playCount
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# play before merge} other {# plays before merge}}"
+msgstr "{0, plural, other {병합 전 #회 재생}}"
+
+#. placeholder {0}: queueSummary.importedPlays
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# play imported} other {# plays imported}}"
+msgstr "{0, plural, other {재생 #회 가져옴}}"
+
+#. placeholder {0}: lastfmImport.pendingReview
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# play needs review.} other {# plays need review.}}"
+msgstr "{0, plural, other {재생 기록 #개를 확인해야 해요.}}"
+
+#. placeholder {0}: queueSummary.remainingPlays
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# play remaining} other {# plays remaining}}"
+msgstr "{0, plural, other {재생 #회 남음}}"
+
+#. placeholder {0}: page.rows.reduce((total, item) => total + item.source.playCount, 0)
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# play} other {# plays}}"
+msgstr "{0, plural, other {#회 재생}}"
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {# selected track} other {# selected tracks}}"
+msgstr "{0, plural, other {#곡 선택됨}}"
+
+#. Tracks
+#. placeholder {0}: selectedMappedIds.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, other {#곡 선택됨}}"
+
+#. Albums
+#. placeholder {0}: selectedUris.length
+#: src/LastFmImporter.tsx
+msgctxt "albums"
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, other {앨범 #개 선택됨}}"
+
+#. placeholder {0}: page.albumLabelCount ?? 0
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# source album} other {# source albums}}"
+msgstr "{0, plural, other {Last.fm 앨범 #개}}"
+
+#. placeholder {0}: page.rows.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# source track matched individually} other {# source tracks matched individually}}"
+msgstr "{0, plural, other {Last.fm 노래 #곡 개별 일치}}"
+
+#. placeholder {0}: page.rows.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# source track} other {# source tracks}}"
+msgstr "{0, plural, other {Last.fm 노래 #곡}}"
+
+#. placeholder {0}: preview.totalTracks ?? preview.trackUris.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# Spotify track} other {# Spotify tracks}}"
+msgstr "{0, plural, other {Spotify 노래 #곡}}"
+
+#. placeholder {0}: suggestedMatches.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# suggested match selected.} other {# suggested matches selected.}}"
+msgstr "{0, plural, other {추천 #개를 선택했어요.}}"
+
+#. Tracks with a match that is only a suggestion
+#. placeholder {0}: summary.suggested
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# suggested} other {# suggested}}"
+msgstr "{0, plural, other {#개 추천됨}}"
+
+#. placeholder {0}: summary.imported
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# track imported} other {# tracks imported}}"
+msgstr "{0, plural, other {#곡 가져옴}}"
+
+#. placeholder {0}: album.trackCount
+#. placeholder {0}: candidate.totalTracks ?? candidate.trackUris.length
+#. placeholder {0}: candidate.trackUris.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# track} other {# tracks}}"
+msgstr "{0, plural, other {#곡}}"
+
+#. Tracks without a match
+#. placeholder {0}: requiredMatchIds.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# unmapped} other {# unmapped}}"
+msgstr "{0, plural, other {#개 일치 안 함}}"
+
+#. Tracks and albums
+#. placeholder {0}: state.pendingSpotifySaves
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {# waiting to save to Spotify} other {# waiting to save to Spotify}}"
+msgstr "{0, plural, other {#개 Spotify 저장 대기 중}}"
+
+#. placeholder {0}: counts.WARN
+#: src/dialogViews.tsx
+msgid "{0, plural, one {# warning} other {# warnings}}"
+msgstr "{0, plural, other {경고 #개}}"
+
+#. placeholder {0}: Math.round(size * bytesPerGb / (bitrate * 125 * 3600))
+#: src/dialogViews.tsx
+msgid "{0, plural, one {About # hour at this quality.} other {About # hours at this quality.}}"
+msgstr "{0, plural, other {이 음질로 약 #시간 분량이에요.}}"
+
+#. placeholder {0}: reportEntries.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {Copies # entry — the session run-up through the last problem.} other {Copies # entries — the session run-up through the last problem.}}"
+msgstr "{0, plural, other {항목 #개를 복사해요. 세션 시작부터 마지막 문제까지의 기록이에요.}}"
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Couldn’t remove this track from Retune. Your library is unchanged. Try again.} other {Couldn’t remove these tracks from Retune. Your library is unchanged. Try again.}}"
+msgstr "{0, plural, other {Retune에서 노래를 제거하지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요.}}"
+
+#. placeholder {0}: tracks.length
+#: src/dialogViews.tsx
+msgid "{0, plural, one {Editing # item} other {Editing # items}}"
+msgstr "{0, plural, other {항목 #개 편집 중}}"
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Hide this entry from Retune and keep metadata and play history. Sync will keep them hidden. Restore them from Removed tracks. Spotify and local files stay unchanged.} other {Hide these entries from Retune and keep metadata and play history. Sync will keep them hidden. Restore them from Removed tracks. Spotify and local files stay unchanged.}}"
+msgstr "{0, plural, other {Retune에서 이 항목을 숨기고 정보와 재생 기록은 남겨 둬요. 동기화해도 계속 숨겨져요. ‘제거한 노래’에서 복원할 수 있어요. Spotify와 로컬 파일은 바뀌지 않아요.}}"
+
+#. placeholder {0}: ids.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Merge # track} other {Merge # tracks}}"
+msgstr "{0, plural, other {#곡 병합}}"
+
+#. placeholder {0}: tracks.length
+#: src/trackDecisionDialogs.tsx
+msgid "{0, plural, one {Remove track from Retune?} other {Remove # tracks from Retune?}}"
+msgstr "{0, plural, other {Retune에서 #곡을 제거할까요?}}"
+
+#. placeholder {0}: ignoringBatches.size
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {Saving # ignored batch…} other {Saving # ignored batches…}}"
+msgstr "{0, plural, other {무시한 묶음 #개 저장 중…}}"
+
+#. placeholder {0}: selectableFilteredQueue.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {Select # result} other {Select all # results}}"
+msgstr "{0, plural, other {결과 #개 모두 선택}}"
+
+#. placeholder {0}: suggestedMatches.length
+#: src/LastFmImporter.tsx
+msgid "{0, plural, one {Use # Suggestion} other {Use # Suggestions}}"
+msgstr "{0, plural, other {추천 #개 사용}}"
+
+#. placeholder {0}: track.matchState
+#: src/spotifyAlbum.tsx
+msgid "{0, select, matched {matched} ambiguous {ambiguous} other {unmatched}}"
+msgstr "{0, select, matched {일치} ambiguous {모호함} other {일치 안 함}}"
+
+#: src/App.tsx
+msgid "{albumCount, plural, one {# album} other {# albums}}"
+msgstr "{albumCount, plural, other {앨범 #개}}"
+
+#. How many more or fewer Last.fm tracks are ambiguous if this album is added, with a sign: -1
+#: src/lastfmImportState.ts
+msgid "{ambiguityChange} ambiguity change"
+msgstr "모호함 변화: {ambiguityChange}"
+
+#. How many Last.fm tracks have several possible matches on Spotify
+#: src/lastfmImportState.ts
+msgid "{ambiguous, plural, one {# ambiguous} other {# ambiguous}}"
+msgstr "{ambiguous, plural, other {#개 모호함}}"
+
+#: src/labels.ts
+msgid "{bitrate} kbps"
+msgstr "{bitrate}kbps"
+
+#: src/LastFmImporter.tsx
+msgid "{count, plural, one {{signed} match} other {{signed} matches}}"
+msgstr "{count, plural, other {일치 {signed}개}}"
+
+#: src/LastFmImporter.tsx
+msgid "{count, plural, one {# archived play} other {# archived plays}}"
+msgstr "{count, plural, other {보관된 재생 #회}}"
+
+#: src/App.tsx
+msgid "{count, plural, one {# chapter} other {# chapters}}, {time} hours"
+msgstr "{count, plural, other {챕터 #개}}, {time}시간"
+
+#: src/App.tsx
+msgid "{count, plural, one {# episode} other {# episodes}}, {time} hours"
+msgstr "{count, plural, other {에피소드 #개}}, {time}시간"
+
+#: src/LastFmImporter.tsx
+msgid "{count, plural, one {# Last.fm name → 1 Spotify track} other {# Last.fm names → 1 Spotify track}}"
+msgstr "{count, plural, other {Last.fm 이름 #개 → Spotify 노래 1곡}}"
+
+#: src/messages.ts
+msgid "{count, plural, one {# local file can’t be added to Spotify} other {# local files can’t be added to Spotify}}: {list}. Local files stay local."
+msgstr "{count, plural, other {로컬 파일 #개는 Spotify에 추가할 수 없어요}}: {list}. 로컬 파일은 로컬에 남아요."
+
+#: src/LastFmImporter.tsx
+msgid "{count, plural, one {# play already imported} other {# plays already imported}}"
+msgstr "{count, plural, other {재생 #회 이미 가져옴}}"
+
+#: src/LastFmImporter.tsx
+msgid "{count, plural, one {# play imported} other {# plays imported}}"
+msgstr "{count, plural, other {재생 #회 가져옴}}"
+
+#: src/LastFmImporter.tsx
+msgid "{count, plural, one {# play to import} other {# plays to import}}"
+msgstr "{count, plural, other {#회 가져올 예정}}"
+
+#: src/LastFmImporter.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "{count, plural, one {# play} other {# plays}}"
+msgstr "{count, plural, other {#회 재생}}"
+
+#: src/App.tsx
+msgid "{count, plural, one {# song} other {# songs}}, {time} hours"
+msgstr "{count, plural, other {#곡}}, {time}시간"
+
+#: src/App.tsx
+msgid "{count, plural, one {# track synced} other {# tracks synced}}"
+msgstr "{count, plural, other {#곡 동기화됨}}"
+
+#: src/LastFmImporter.tsx
+#: src/ui.ts
+msgid "{count, plural, one {# track} other {# tracks}}"
+msgstr "{count, plural, other {#곡}}"
+
+#: src/App.tsx
+msgid "{count, plural, one {# track} other {# tracks}}, {time} hours"
+msgstr "{count, plural, other {#곡}}, {time}시간"
+
+#: src/LastFmImporter.tsx
+msgid "{countdown} remaining"
+msgstr "남은 시간: {countdown}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "{counts} summed"
+msgstr "합계: {counts}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# album} other {# albums}}"
+msgstr "{done}/{total, plural, other {앨범 #개}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# audiobook} other {# audiobooks}}"
+msgstr "{done}/{total, plural, other {오디오북 #개}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# episode} other {# episodes}}"
+msgstr "{done}/{total, plural, other {에피소드 #개}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# item} other {# items}}"
+msgstr "{done}/{total, plural, other {항목 #개}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# podcast} other {# podcasts}}"
+msgstr "{done}/{total, plural, other {팟캐스트 #개}}"
+
+#: src/messages.ts
+msgid "{done} of {total, plural, one {# track} other {# tracks}}"
+msgstr "{done}/{total, plural, other {#곡}}"
+
+#: src/messages.ts
+msgid "{expected, select, album {Paste a valid Spotify album link or URI.} track {Paste a valid Spotify track link or URI.} other {Paste a valid Spotify link or URI.}}"
+msgstr "{expected, select, album {올바른 Spotify 앨범 링크나 URI를 붙여넣으세요.} track {올바른 Spotify 노래 링크나 URI를 붙여넣으세요.} other {올바른 Spotify 링크나 URI를 붙여넣으세요.}}"
+
+#. {count} is short, such as 1.2M
+#: src/labels.ts
+msgid "{followers, plural, one {{count} follower} other {{count} followers}}"
+msgstr "{followers, plural, other {팔로워: {count}}}"
+
+#: src/dialogViews.tsx
+msgid "{gb} GB"
+msgstr "{gb}GB"
+
+#: src/LastFmImporter.tsx
+msgid "{IMPORT_BATCH_NAME_MAX_LENGTH, plural, one {Batch name must be # character or fewer.} other {Batch name must be # characters or fewer.}}"
+msgstr "{IMPORT_BATCH_NAME_MAX_LENGTH, plural, other {묶음 이름은 #자 이하여야 해요.}}"
+
+#: src/dialogViews.tsx
+msgid "{label}, {bitrate} kbps"
+msgstr "{label}, {bitrate}kbps"
+
+#. A label before its control. Some languages have a space before the colon.
+#: src/dialogViews.tsx
+msgid "{label}:"
+msgstr "{label}:"
+
+#. How many more Last.fm tracks match if this album is added, with a sign: +2
+#: src/lastfmImportState.ts
+msgid "{marginalMatches, plural, one {{change} additional match} other {{change} additional matches}}"
+msgstr "{marginalMatches, plural, other {추가 일치: {change}}}"
+
+#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
+msgid "{matched, plural, one {# match} other {# matches}}"
+msgstr "{matched, plural, other {일치 #개}}"
+
+#. How many Last.fm tracks have a match on Spotify
+#: src/lastfmImportState.ts
+msgid "{matched, plural, one {# matched} other {# matched}}"
+msgstr "{matched, plural, other {#개 일치됨}}"
+
+#. How long an album plays, in minutes
+#: src/labels.ts
+msgid "{minutes} min"
+msgstr "{minutes}분"
+
+#: src/spotifySearch.ts
+msgid "{more, plural, one {View # more album} other {View # more albums}}"
+msgstr "{more, plural, other {앨범 #개 더 보기}}"
+
+#: src/spotifySearch.ts
+msgid "{more, plural, one {View # more artist} other {View # more artists}}"
+msgstr "{more, plural, other {아티스트 #명 더 보기}}"
+
+#: src/spotifySearch.ts
+msgid "{more, plural, one {View # more track} other {View # more tracks}}"
+msgstr "{more, plural, other {노래 #곡 더 보기}}"
+
+#. Last entry of a list of names
+#: src/messages.ts
+msgid "{more} more"
+msgstr "외 {more}개"
+
+#: src/App.tsx
+#: src/viewShared.tsx
+msgid "{name} album artwork"
+msgstr "{name} 앨범 아트워크"
+
+#: src/spotifyAlbum.tsx
+msgid "{name} album preview"
+msgstr "{name} 앨범 미리 보기"
+
+#: src/labels.ts
+#: src/LastFmImporter.tsx
+msgid "{name} by {artist}"
+msgstr "{name} – {artist}"
+
+#: src/messages.ts
+msgid "{name} is unavailable."
+msgstr "사용할 수 없음: {name}"
+
+#: src/App.tsx
+msgid "{name} tracks"
+msgstr "{name} 노래"
+
+#: src/dialogViews.tsx
+msgid "{other} GB at other qualities"
+msgstr "(다른 음질 {other}GB)"
+
+#: src/LastFmSync.tsx
+msgid "{pendingReview, plural, one {# play needs review} other {# plays need review}}"
+msgstr "{pendingReview, plural, other {재생 #회 확인 필요}}"
+
+#: src/App.tsx
+msgid "{plays, plural, one {# play} other {# plays}} <0>matched</0> from Last.fm"
+msgstr "Last.fm {plays, plural, other {재생 기록 #개 <0>일치</0>}}"
+
+#: src/messages.ts
+msgid "{program} is not installed next to this program."
+msgstr "이 프로그램과 같은 위치에 설치되지 않음: {program}"
+
+#: src/LastFmImporter.tsx
+msgid "{rating} out of 5 stars"
+msgstr "별 5개 중 {rating}개"
+
+#: src/messages.ts
+msgid "{section, select, tracks {Syncing saved tracks…} albums {Syncing saved albums…} shows {Syncing saved shows…} episodes {Syncing saved episodes…} audiobooks {Syncing saved audiobooks…} other {Syncing your Spotify library…}}"
+msgstr "{section, select, tracks {저장한 노래 동기화 중…} albums {저장한 앨범 동기화 중…} shows {저장한 팟캐스트 동기화 중…} episodes {저장한 에피소드 동기화 중…} audiobooks {저장한 오디오북 동기화 중…} other {Spotify 보관함 동기화 중…}}"
+
+#: src/messages.ts
+msgid "{section, select, tracks {tracks pending} albums {albums pending} shows {podcasts pending} episodes {episodes pending} audiobooks {audiobooks pending} other {more pending}}"
+msgstr "{section, select, tracks {노래 대기 중} albums {앨범 대기 중} shows {팟캐스트 대기 중} episodes {에피소드 대기 중} audiobooks {오디오북 대기 중} other {나머지 대기 중}}"
+
+#: src/spotifySearch.ts
+#: src/spotifyViews.tsx
+msgid "{shown} of {total}"
+msgstr "{shown}/{total}"
+
+#: src/trackDecisionDialogs.tsx
+#: src/viewShared.tsx
+msgid "{stars, plural, one {# star} other {# stars}}"
+msgstr "{stars, plural, other {별 #개}}"
+
+#: src/viewShared.tsx
+msgid "{stars} out of 5 stars"
+msgstr "별 5개 중 {stars}개"
+
+#: src/dialogViews.tsx
+msgid "{streamingBitrate} kbps"
+msgstr "{streamingBitrate}kbps"
+
+#: src/LastFmImporter.tsx
+msgid "{targetCount, plural, one {Choose one Spotify track for # Last.fm row} other {Choose one Spotify track for # Last.fm rows}}"
+msgstr "{targetCount, plural, other {Last.fm 행 #개에 맞는 Spotify 노래 하나를 고르세요}}"
+
+#: src/lastfmImportState.ts
+msgid "{total, plural, one {{processed} of # play downloaded} other {{processed} of # plays downloaded}}"
+msgstr "{total, plural, other {재생 #회 중 {processed}회 다운로드됨}}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "{total, plural, one {# play} other {# plays}}"
+msgstr "{total, plural, other {#회 재생}}"
+
+#: src/App.tsx
+#: src/labels.ts
+msgid "{trackCount, plural, one {# track} other {# tracks}}"
+msgstr "{trackCount, plural, other {#곡}}"
+
+#. How many Last.fm tracks only this album matches
+#. How many Last.fm tracks only this album matches
+#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
+msgid "{uniqueCoverage, plural, one {# unique} other {# unique}}"
+msgstr "{uniqueCoverage, plural, other {이 앨범만 #개}}"
+
+#. How many Last.fm tracks have no match on Spotify yet
+#: src/lastfmImportState.ts
+msgid "{unresolved, plural, one {# unresolved} other {# unresolved}}"
+msgstr "{unresolved, plural, other {#개 미해결}}"
+
+#: src/dialogViews.tsx
+msgid "{used} of {maximum} GB used"
+msgstr "{used}/{maximum}GB 사용 중"
+
+#: src/spotifyViews.tsx
+msgid "+ Add"
+msgstr "+ 추가"
+
+#: src/spotifyViews.tsx
+msgid "+ Add to Library"
+msgstr "+ 보관함에 추가"
+
+#: src/spotifyViews.tsx
+msgid "+ Follow"
+msgstr "+ 팔로우"
+
+#. Button: start playback
+#. Button: start playback
+#: src/spotifyViews.tsx
+msgid "▶ Play"
+msgstr "▶ 재생"
+
+#: src/spotifyViews.tsx
+msgid "✓ Added"
+msgstr "✓ 추가됨"
+
+#: src/dialogViews.tsx
+msgid "✓ auto-detected"
+msgstr "✓ 자동 감지됨"
+
+#: src/dialogViews.tsx
+msgid "✓ Copied"
+msgstr "✓ 복사됨"
+
+#: src/spotifyViews.tsx
+msgid "✓ Following"
+msgstr "✓ 팔로잉"
+
+#: src/LastFmImporter.tsx
+msgid "✓ Imported"
+msgstr "✓ 가져옴"
+
+#: src/spotifyViews.tsx
+msgid "✓ In Library"
+msgstr "✓ 보관함에 있음"
+
+#: src/spotifyViews.tsx
+msgid "✓ In Library — Remove"
+msgstr "✓ 보관함에 있음 – 제거"
+
+#: src/messages.ts
+msgid "A local import is already running."
+msgstr "이미 로컬 파일을 가져오는 중이에요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "A saved album first, then the entry with the most plays."
+msgstr "저장한 앨범을 먼저, 그다음 재생 횟수가 가장 많은 항목을 골라요."
+
+#. Button: accept the matches of this batch
+#: src/LastFmImporter.tsx
+msgid "Accept"
+msgstr "수락"
+
+#: src/LastFmImporter.tsx
+msgid "Accept & Archive remainder"
+msgstr "수락하고 나머지 보관"
+
+#: src/LastFmImporter.tsx
+msgid "Accept All Imports"
+msgstr "모든 가져오기 수락"
+
+#: src/LastFmImporter.tsx
+msgid "Accept All Imports…"
+msgstr "모든 가져오기 수락…"
+
+#: src/messages.ts
+msgid "Accept All is already applying this Last.fm review."
+msgstr "이 Last.fm 확인에는 이미 ‘모든 가져오기 수락’을 적용하는 중이에요."
+
+#: src/LastFmImporter.tsx
+msgid "Accept and archive the remainder"
+msgstr "수락하고 나머지 보관"
+
+#: src/LastFmImporter.tsx
+msgid "Accept mapped tracks"
+msgstr "일치된 노래 수락"
+
+#: src/LastFmImporter.tsx
+msgid "Account not connected"
+msgstr "계정 연결 안 됨"
+
+#: src/spotifyViews.tsx
+msgid "Add {name} to Library"
+msgstr "보관함에 {name} 추가"
+
+#: src/LastFmImporter.tsx
+msgid "Add Album…"
+msgstr "앨범 추가…"
+
+#: src/LastFmImporter.tsx
+msgid "Add albums from Spotify"
+msgstr "Spotify에서 앨범 추가"
+
+#: src/LastFmImporter.tsx
+msgid "Add albums…"
+msgstr "앨범 추가…"
+
+#: src/dialogViews.tsx
+msgid "Add missing tracks?"
+msgstr "빠진 노래를 추가할까요?"
+
+#: src/LastFmImporter.tsx
+msgid "Add scrobbled Spotify content to Retune."
+msgstr "스크로블된 Spotify 콘텐츠를 Retune에 추가해요."
+
+#: src/lastfmImportState.ts
+msgid "Add to album matches"
+msgstr "앨범 후보에 추가"
+
+#: src/App.tsx
+#: src/libraryViews.tsx
+#: src/spotifyViews.tsx
+msgid "Add to Library"
+msgstr "보관함에 추가"
+
+#: src/App.tsx
+msgid "Add to Playlist"
+msgstr "플레이리스트에 추가"
+
+#: src/App.tsx
+#: src/libraryViews.tsx
+#: src/spotifyViews.tsx
+msgid "Add to Playlist…"
+msgstr "플레이리스트에 추가…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Add to Retune"
+msgstr "Retune에 추가"
+
+#: src/App.tsx
+msgid "Adding {addingToLibrary, plural, one {# song} other {# songs}} to your library…"
+msgstr "보관함에 {addingToLibrary, plural, other {#곡}} 추가 중…"
+
+#: src/App.tsx
+msgid "Adding songs to library"
+msgstr "보관함에 노래 추가 중"
+
+#: src/App.tsx
+#: src/spotifyViews.tsx
+msgid "Adding…"
+msgstr "추가 중…"
+
+#. Kind of release
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Album"
+msgstr "앨범"
+
+#: src/spotifyAlbum.tsx
+msgid "ALBUM"
+msgstr "앨범"
+
+#: src/spotifyViews.tsx
+msgid "Album · {albumName}"
+msgstr "앨범 · {albumName}"
+
+#: src/App.tsx
+#: src/spotifyViews.tsx
+msgid "Album · {name}"
+msgstr "앨범 · {name}"
+
+#: src/LastFmImporter.tsx
+msgid "Album in library"
+msgstr "보관함에 있는 앨범"
+
+#: src/LastFmImporter.tsx
+msgid "Album library metadata"
+msgstr "보관함의 앨범 정보"
+
+#: src/LastFmImporter.tsx
+msgid "Album resumed."
+msgstr "앨범을 다시 시작했어요."
+
+#: src/LastFmImporter.tsx
+msgid "Album skipped. Press S again to resume it."
+msgstr "앨범을 건너뛰었어요. 다시 시작하려면 S를 한 번 더 누르세요."
+
+#: src/LastFmImporter.tsx
+msgid "Album: {album}"
+msgstr "앨범: {album}"
+
+#: src/spotifySearch.ts
+msgid "Albums"
+msgstr "앨범"
+
+#. Tab: results of every kind
+#: src/spotifyViews.tsx
+msgid "All"
+msgstr "전체"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Album} other {# Albums}})"
+msgstr "전체({count, plural, other {앨범 #개}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Artist} other {# Artists}})"
+msgstr "전체({count, plural, other {아티스트 #명}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Author} other {# Authors}})"
+msgstr "전체({count, plural, other {저자 #명}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Book} other {# Books}})"
+msgstr "전체({count, plural, other {책 #권}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Category} other {# Categories}})"
+msgstr "전체({count, plural, other {카테고리 #개}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Genre} other {# Genres}})"
+msgstr "전체({count, plural, other {장르 #개}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Podcaster} other {# Podcasters}})"
+msgstr "전체({count, plural, other {팟캐스터 #명}})"
+
+#: src/labels.ts
+msgid "All ({count, plural, one {# Show} other {# Shows}})"
+msgstr "전체({count, plural, other {프로그램 #개}})"
+
+#: src/lastfmImportState.ts
+msgid "All plays are downloaded. Retune is sorting and grouping them before review."
+msgstr "모든 재생 기록을 다운로드했어요. 확인하기 전에 정렬하고 묶는 중이에요."
+
+#: src/lastfmImportState.ts
+msgid "All review batches are complete."
+msgstr "모든 묶음을 확인했어요."
+
+#: src/messages.ts
+msgid "Allow Retune on Last.fm first."
+msgstr "먼저 Last.fm에서 Retune을 허용하세요."
+
+#: src/LastFmImporter.tsx
+msgid "ALREADY IMPORTED"
+msgstr "이미 가져옴"
+
+#: src/messages.ts
+msgid "Another library transaction is already applying."
+msgstr "보관함을 바꾸는 중이에요. 잠시 후 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "Another player is already opening."
+msgstr "이미 다른 플레이어가 열리는 중이에요."
+
+#: src/messages.ts
+msgid "Another Retune is using {folder}. Close it and try again."
+msgstr "다른 Retune이 사용 중: {folder}. 그 Retune을 닫고 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Appearance"
+msgstr "모양"
+
+#: src/messages.ts
+msgid "Apply choices are frozen; retry the failed batch with the same choices."
+msgstr "선택이 고정되어 있어요. 실패한 묶음을 같은 선택으로 다시 시도하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Apply failed: {error}"
+msgstr "적용 실패: {error}"
+
+#: src/LastFmImporter.tsx
+msgid "Apply Last.fm history to matched Retune tracks."
+msgstr "Last.fm 기록을 일치된 Retune 노래에 적용해요."
+
+#: src/LastFmImporter.tsx
+msgid "Applying confirmed imports…"
+msgstr "수락한 가져오기 적용 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Applying confirmed Last.fm imports"
+msgstr "수락한 Last.fm 가져오기 적용 중"
+
+#: src/LastFmImporter.tsx
+msgid "Archive a batch to move it out of the import queue."
+msgstr "묶음을 보관하면 가져오기 대기열에서 빠져요."
+
+#: src/LastFmImporter.tsx
+msgid "Archive Batch"
+msgstr "묶음 보관"
+
+#. State of a batch
+#: src/lastfmImportState.ts
+msgid "archived"
+msgstr "보관됨"
+
+#: src/LastFmImporter.tsx
+msgid "Archived batch"
+msgstr "보관된 묶음"
+
+#: src/LastFmImporter.tsx
+msgid "Archived batches"
+msgstr "보관된 묶음"
+
+#: src/LastFmImporter.tsx
+msgid "Archives ({archivedCount})"
+msgstr "보관함 ({archivedCount})"
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Artist"
+msgstr "아티스트"
+
+#: src/spotifyViews.tsx
+msgid "ARTIST"
+msgstr "아티스트"
+
+#: src/LastFmImporter.tsx
+msgid "Artist A–Z"
+msgstr "아티스트 A–Z"
+
+#: src/spotifyViews.tsx
+msgid "Artist details are unavailable."
+msgstr "아티스트 정보를 볼 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "Artist: {artist}"
+msgstr "아티스트: {artist}"
+
+#: src/spotifySearch.ts
+msgid "Artists"
+msgstr "아티스트"
+
+#: src/viewShared.tsx
+msgid "Artwork for {name}"
+msgstr "{name} 아트워크"
+
+#: src/LastFmImporter.tsx
+msgid "Attempt {attempt}. Retrying automatically while Retune is running."
+msgstr "{attempt}번째 시도. Retune이 실행되는 동안 자동으로 다시 시도해요."
+
+#: src/dialogViews.tsx
+msgid "Audio"
+msgstr "오디오"
+
+#: src/dialogViews.tsx
+msgid "Audio cache"
+msgstr "오디오 캐시"
+
+#: src/App.tsx
+msgid "Audio files and folders"
+msgstr "오디오 파일 및 폴더"
+
+#: src/messages.ts
+msgid "Audiobook playback isn't supported yet."
+msgstr "오디오북 재생은 아직 지원하지 않아요."
+
+#: src/labels.ts
+msgid "Audiobooks"
+msgstr "오디오북"
+
+#: src/labels.ts
+msgid "Author"
+msgstr "저자"
+
+#: src/dialogViews.tsx
+msgid "Authorization pending"
+msgstr "승인 대기 중"
+
+#: src/dialogViews.tsx
+msgid "Authorize Spotify playback"
+msgstr "Spotify 재생 허용"
+
+#: src/dialogViews.tsx
+msgid "Automatically add my entire Spotify library"
+msgstr "내 Spotify 보관함 전체를 자동으로 추가"
+
+#: src/LastFmImporter.tsx
+msgid "Available again <0>{moment}</0>"
+msgstr "다시 사용 가능: <0>{moment}</0>"
+
+#: src/LastFmImporter.tsx
+msgid "Back to results"
+msgstr "검색 결과로 돌아가기"
+
+#: src/LastFmImporter.tsx
+msgid "Batch {batchNumber} of {batchCount}"
+msgstr "묶음 {batchNumber}/{batchCount}"
+
+#: src/LastFmImporter.tsx
+msgid "Batch {position} of {total}: {title} by {artist}"
+msgstr "묶음 {position}/{total}: {title} – {artist}"
+
+#: src/LastFmImporter.tsx
+msgid "Batch archived."
+msgstr "묶음을 보관했어요."
+
+#: src/LastFmImporter.tsx
+msgid "Batch name"
+msgstr "묶음 이름"
+
+#: src/LastFmImporter.tsx
+msgid "Batch name cannot be empty."
+msgstr "묶음 이름을 입력하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Batch resumed."
+msgstr "묶음을 다시 시작했어요."
+
+#: src/LastFmImporter.tsx
+msgid "Batch returned to the import queue."
+msgstr "묶음이 가져오기 대기열로 돌아갔어요."
+
+#: src/LastFmImporter.tsx
+msgid "Batch size"
+msgstr "묶음 크기"
+
+#: src/LastFmImporter.tsx
+msgid "Batch skipped. Press S again to resume it."
+msgstr "묶음을 건너뛰었어요. 다시 시작하려면 S를 한 번 더 누르세요."
+
+#: src/LastFmImporter.tsx
+msgid "Best match"
+msgstr "가장 잘 맞는 항목"
+
+#: src/labels.ts
+msgid "Bit Rate"
+msgstr "비트레이트"
+
+#: src/labels.ts
+msgid "Book"
+msgstr "책"
+
+#. Tab with the log, to report a problem
+#: src/dialogViews.tsx
+msgid "Bug"
+msgstr "문제 해결"
+
+#: src/dialogViews.tsx
+msgid "Built-in (librespot)"
+msgstr "내장(librespot)"
+
+#: src/messages.ts
+msgid "Built-in playback stopped unexpectedly."
+msgstr "내장 재생이 예기치 않게 멈췄어요."
+
+#: src/App.tsx
+#: src/ShadowDiscovery.tsx
+msgid "by {owner}"
+msgstr "만든 사람: {owner}"
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+#: src/LastFmImporter.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Cancel"
+msgstr "취소"
+
+#: src/labels.ts
+msgid "Category"
+msgstr "카테고리"
+
+#: src/LastFmImporter.tsx
+msgid "CHANGE ALBUM"
+msgstr "앨범 변경"
+
+#: src/LastFmImporter.tsx
+msgid "Change Album…"
+msgstr "앨범 변경…"
+
+#: src/LastFmImporter.tsx
+msgid "CHANGE TRACK"
+msgstr "노래 변경"
+
+#: src/LastFmImporter.tsx
+msgid "Change Track…"
+msgstr "노래 변경…"
+
+#: src/labels.ts
+msgid "Chapter"
+msgstr "챕터"
+
+#: src/lastfmImportState.ts
+msgid "Check accounts and resume"
+msgstr "계정 확인 후 다시 시작"
+
+#: src/labels.ts
+msgid "Check to include in sequential playback"
+msgstr "체크하면 연속 재생에 포함돼요"
+
+#: src/LastFmImporter.tsx
+msgid "Checked mapped rows are accepted; the remainder stays queued or is archived."
+msgstr "체크한 일치 행은 수락되고, 나머지는 대기열에 남거나 보관돼요."
+
+#: src/dialogViews.tsx
+msgid "Checking connection…"
+msgstr "연결 확인 중…"
+
+#: src/spotifyViews.tsx
+msgid "Checking follow status…"
+msgstr "팔로우 상태 확인 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Checking library sources…"
+msgstr "출처 확인 중…"
+
+#: src/App.tsx
+msgid "Checking Spotify connection…"
+msgstr "Spotify 연결 확인 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Checking tracks…"
+msgstr "노래 확인 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Choose a different Spotify recording"
+msgstr "다른 Spotify 음원 선택"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Choose a genre"
+msgstr "장르 선택"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Choose a rating"
+msgstr "별점 선택"
+
+#: src/LastFmImporter.tsx
+msgid "Choose a release"
+msgstr "발매작 선택"
+
+#: src/LastFmImporter.tsx
+msgid "Choose a Spotify album before importing the whole album."
+msgstr "앨범 전체를 가져오기 전에 Spotify 앨범을 고르세요."
+
+#: src/LastFmImporter.tsx
+msgid "Choose a Spotify release"
+msgstr "Spotify 발매작 선택"
+
+#: src/LastFmImporter.tsx
+msgid "Choose a Spotify track"
+msgstr "Spotify 노래 선택"
+
+#: src/messages.ts
+msgid "Choose a track to play"
+msgstr "재생할 노래를 선택하세요"
+
+#: src/LastFmImporter.tsx
+msgid "Choose a track…"
+msgstr "노래 선택…"
+
+#: src/messages.ts
+msgid "Choose an enabled track to play."
+msgstr "체크된 노래를 선택해서 재생하세요."
+
+#: src/messages.ts
+msgid "Choose an existing library entry or a Spotify track."
+msgstr "보관함에 있는 항목이나 Spotify 노래를 고르세요."
+
+#: src/messages.ts
+msgid "Choose at least two distinct Last.fm batches to combine."
+msgstr "합칠 Last.fm 묶음을 두 개 이상 고르세요."
+
+#: src/messages.ts
+msgid "Choose one supported Spotify album match before importing a collection as a whole album."
+msgstr "모음을 앨범 전체로 가져오기 전에 지원되는 Spotify 앨범 하나를 고르세요."
+
+#: src/LastFmImporter.tsx
+msgid "Choose the Spotify track for this Last.fm row."
+msgstr "이 Last.fm 행에 맞는 Spotify 노래를 고르세요."
+
+#: src/LastFmImporter.tsx
+msgid "Choose track match for {track}"
+msgstr "일치 항목 선택: {track}"
+
+#: src/messages.ts
+msgid "Choose tracks of the same media type."
+msgstr "같은 종류의 노래를 고르세요. 예: 음악만 또는 팟캐스트만."
+
+#: src/messages.ts
+msgid "Choose tracks that are still in the Retune library."
+msgstr "아직 Retune 보관함에 있는 노래를 고르세요."
+
+#: src/LastFmImporter.tsx
+msgid "Choose what Retune should import"
+msgstr "Retune이 가져올 내용 선택"
+
+#. Button: remove the rating
+#: src/dialogViews.tsx
+msgid "Clear"
+msgstr "지우기"
+
+#: src/dialogViews.tsx
+msgid "Clear all"
+msgstr "모두 지우기"
+
+#: src/dialogViews.tsx
+msgid "Clear other qualities"
+msgstr "다른 음질 지우기"
+
+#: src/dialogViews.tsx
+msgid "Clear rating"
+msgstr "별점 지우기"
+
+#: src/LastFmImporter.tsx
+msgid "Clear selection"
+msgstr "선택 해제"
+
+#: src/dialogViews.tsx
+msgid "Clearing…"
+msgstr "지우는 중…"
+
+#. Button: close this dialog
+#. Button: close this dialog
+#: src/LastFmImporter.tsx
+msgid "Close"
+msgstr "닫기"
+
+#: src/viewShared.tsx
+msgid "Close artwork"
+msgstr "아트워크 닫기"
+
+#: src/LastFmImporter.tsx
+msgid "COLLECTION ALBUM MATCHES"
+msgstr "모음의 앨범 후보"
+
+#: src/dialogViews.tsx
+msgid "Column browser"
+msgstr "열 브라우저"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Combine library entries into one recording."
+msgstr "보관함의 여러 항목을 하나의 음원으로 합쳐요."
+
+#: src/LastFmImporter.tsx
+msgid "Combine selected ({selectedCount})"
+msgstr "선택 항목 합치기({selectedCount})"
+
+#. Kind of release
+#: src/labels.ts
+msgid "Compilation"
+msgstr "컴필레이션"
+
+#: src/LastFmSync.tsx
+msgid "Connect Last.fm"
+msgstr "Last.fm 연결"
+
+#: src/messages.ts
+msgid "Connect Last.fm before importing its history."
+msgstr "기록을 가져오기 전에 Last.fm을 연결하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Connect Last.fm below to import your listening history."
+msgstr "감상 기록을 가져오려면 아래에서 Last.fm을 연결하세요."
+
+#: src/lastfmImportState.ts
+msgid "Connect Last.fm to begin"
+msgstr "Last.fm을 연결해서 시작하세요"
+
+#: src/libraryViews.tsx
+msgid "Connect Spotify and sync to pull your saved music into a local overlay."
+msgstr "Spotify를 연결하고 동기화하면 저장한 음악이 로컬 보관함으로 들어와요."
+
+#: src/App.tsx
+msgid "Connect to Spotify"
+msgstr "Spotify에 연결"
+
+#: src/messages.ts
+msgid "Connect to Spotify and allow built-in playback to shadow playlists."
+msgstr "플레이리스트를 미러링하려면 Spotify에 연결하고 내장 재생을 허용하세요."
+
+#: src/dialogViews.tsx
+msgid "Connect to Spotify automatically at launch"
+msgstr "실행할 때 자동으로 Spotify에 연결"
+
+#: src/messages.ts
+msgid "Connect to Spotify first."
+msgstr "먼저 Spotify에 연결하세요."
+
+#: src/App.tsx
+msgid "Connect to Spotify to search artists and albums."
+msgstr "아티스트와 앨범을 검색하려면 Spotify에 연결하세요."
+
+#: src/dialogViews.tsx
+msgid "Connect…"
+msgstr "연결…"
+
+#: src/dialogViews.tsx
+msgid "Connected"
+msgstr "연결됨"
+
+#: src/dialogViews.tsx
+msgid "Connected as <0>{username}</0>"
+msgstr "연결된 계정: <0>{username}</0>"
+
+#: src/ShadowProgress.tsx
+msgid "Connecting to Spotify and reading playlist…"
+msgstr "Spotify에 연결해서 플레이리스트를 읽는 중…"
+
+#: src/LastFmSync.tsx
+msgid "Connection settings / logs"
+msgstr "연결 설정 / 로그"
+
+#: src/LastFmImporter.tsx
+msgid "Control mode ended."
+msgstr "키보드 조작을 끝냈어요."
+
+#: src/dialogViews.tsx
+msgid "Copy Logs"
+msgstr "로그 복사"
+
+#: src/messages.ts
+msgid "Could not clear the audio cache."
+msgstr "오디오 캐시를 지우지 못했어요."
+
+#: src/messages.ts
+msgid "Could not go on with what was playing: {cause}"
+msgstr "재생하던 내용을 이어 가지 못했어요: {cause}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Could not load removed tracks."
+msgstr "제거한 노래를 불러오지 못했어요."
+
+#: src/messages.ts
+msgid "Could not measure the audio cache."
+msgstr "오디오 캐시 크기를 확인하지 못했어요."
+
+#: src/messages.ts
+msgid "Could not open the importer."
+msgstr "Last.fm 가져오기를 열지 못했어요."
+
+#: src/messages.ts
+msgid "Could not start {program}."
+msgstr "시작할 수 없음: {program}"
+
+#: src/LastFmImporter.tsx
+msgid "Couldn’t accept this batch."
+msgstr "이 묶음을 수락하지 못했어요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t authorize Spotify playback. Your library connection is unchanged. Try again."
+msgstr "Spotify 재생을 허용하지 못했어요. 보관함 연결은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t cancel pending playback. Try again."
+msgstr "대기 중인 재생을 취소하지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t change playback. Try again."
+msgstr "재생을 바꾸지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t change repeat mode. Playback is unchanged. Try again."
+msgstr "반복 모드를 바꾸지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t change shuffle. Playback is unchanged. Try again."
+msgstr "셔플을 바꾸지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t change the language. Try again."
+msgstr "언어를 바꾸지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t change the volume. Playback is unchanged. Try again."
+msgstr "음량을 바꾸지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t check playback authorization. Try again."
+msgstr "재생 허용 상태를 확인하지 못했어요. 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t check Spotify membership. Your track is unchanged. Try again."
+msgstr "이 노래가 Spotify에 저장되어 있는지 확인하지 못했어요. 노래는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t clear the audio cache. Try again."
+msgstr "오디오 캐시를 지우지 못했어요. 다시 시도해 주세요."
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t close Preferences. Try again."
+msgstr "환경설정을 닫지 못했어요. 다시 시도해 주세요."
+
+#: src/LastFmSync.tsx
+msgid "Couldn’t complete Last.fm sync. Retry or check the Bug tab in Preferences."
+msgstr "Last.fm 동기화를 마치지 못했어요. 다시 시도하거나 환경설정의 ‘문제 해결’ 탭을 확인하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Couldn’t complete that Last.fm operation. Your import queue is unchanged. Try again."
+msgstr "Last.fm 작업을 마치지 못했어요. 가져오기 대기열은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
+msgstr "이 노래들이 Retune에 추가됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding this album to Retune. Refresh your library and try again."
+msgstr "이 앨범이 Retune에 추가됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding this selection to the playlist. Refresh Spotify and try again."
+msgstr "선택한 항목이 플레이리스트에 추가됐는지 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm adding this track to Retune. Refresh your library and try again."
+msgstr "이 노래가 Retune에 추가됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm creating the playlist or adding this selection. Refresh Spotify and try again."
+msgstr "플레이리스트 생성이나 추가가 완료됐는지 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm playlist creation. Refresh Spotify playlists and try again."
+msgstr "플레이리스트가 만들어졌는지 확인하지 못했어요. Spotify 플레이리스트를 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm playlist order. Refresh Spotify playlists and try again."
+msgstr "플레이리스트 순서를 확인하지 못했어요. Spotify 플레이리스트를 새로 고친 후 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t confirm removing this album from Retune. Refresh your library and try again."
+msgstr "이 앨범이 Retune에서 제거됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm removing this track from Retune. Refresh your library and try again."
+msgstr "이 노래가 Retune에서 제거됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t confirm removing this track from Spotify. Refresh Spotify and try again."
+msgstr "이 노래가 Spotify에서 제거됐는지 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again."
+msgstr "이 플레이리스트에서 노래가 제거됐는지 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t confirm the artist follow state. Refresh Spotify and try again."
+msgstr "이 아티스트를 팔로우하는지 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t confirm this save. Check the selected tracks before trying again."
+msgstr "저장됐는지 확인하지 못했어요. 선택한 노래를 확인한 후 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t confirm this save. Check the track before trying again."
+msgstr "저장됐는지 확인하지 못했어요. 노래를 확인한 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm track order in this playlist. Refresh Spotify and try again."
+msgstr "이 플레이리스트의 노래 순서를 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t confirm unfollowing this playlist. Refresh Spotify playlists and try again."
+msgstr "플레이리스트 팔로우가 취소됐는지 확인하지 못했어요. Spotify 플레이리스트를 새로 고친 후 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t connect Last.fm. Your account connection is unchanged. Try again."
+msgstr "Last.fm을 연결하지 못했어요. 계정 연결은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t connect to Spotify. Try again."
+msgstr "Spotify에 연결하지 못했어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t copy diagnostics. Try again."
+msgstr "진단 정보를 복사하지 못했어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t disconnect Last.fm. Your account connection is unchanged. Try again."
+msgstr "Last.fm 연결을 해제하지 못했어요. 계정 연결은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t email diagnostics. Copy Logs and share the report instead."
+msgstr "진단 정보를 이메일로 보내지 못했어요. 로그를 복사해서 다른 방법으로 보고서를 공유해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t exclude this track from playback. Your library is unchanged. Try again."
+msgstr "이 노래를 재생에서 제외하지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t finish adding the selected tracks to Retune. Refresh your library and try again."
+msgstr "선택한 노래를 Retune에 모두 추가하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t finish Last.fm. Your account connection is unchanged. Try again."
+msgstr "Last.fm 연결을 마치지 못했어요. 계정 연결은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t finish saving preferences. Check your settings and try again."
+msgstr "환경설정을 모두 저장하지 못했어요. 설정을 확인한 후 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t load diagnostics. Try again."
+msgstr "진단 정보를 불러오지 못했어요. 다시 시도해 주세요."
+
+#: src/LastFmImporter.tsx
+msgid "Couldn’t load Last.fm batches"
+msgstr "Last.fm 묶음을 불러오지 못했어요"
+
+#: src/dialogViews.tsx
+msgid "Couldn’t load metadata suggestions. Existing values are unchanged. Try again."
+msgstr "추천 정보를 불러오지 못했어요. 현재 값은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more albums. Cached albums results are unchanged. Try another network or VPN, then retry."
+msgstr "앨범을 더 불러오지 못했어요. 이미 불러온 결과는 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more albums. Cached releases are unchanged. Try another network or VPN, then retry."
+msgstr "앨범을 더 불러오지 못했어요. 이미 불러온 발매작은 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more artists. Cached artists results are unchanged. Try another network or VPN, then retry."
+msgstr "아티스트를 더 불러오지 못했어요. 이미 불러온 결과는 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load more tracks. Cached tracks results are unchanged. Try another network or VPN, then retry."
+msgstr "노래를 더 불러오지 못했어요. 이미 불러온 결과는 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 시도해 주세요."
+
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t load preferences. Close this window and try again."
+msgstr "환경설정을 불러오지 못했어요. 이 창을 닫은 후 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t load removed tracks. Your library is unchanged. Try again."
+msgstr "제거한 노래를 불러오지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t load Spotify playlists. Existing playlists are unchanged. Try again."
+msgstr "Spotify 플레이리스트를 불러오지 못했어요. 현재 플레이리스트는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t load the selected tracks. Your library is unchanged. Try Reload preview."
+msgstr "선택한 노래를 불러오지 못했어요. 보관함은 바뀌지 않았어요. ‘미리 보기 다시 불러오기’를 눌러 보세요."
+
+#: src/App.tsx
+msgid "Couldn’t load this playlist for playback. Try again."
+msgstr "재생할 플레이리스트를 불러오지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t load this playlist. Existing tracks are unchanged. Try again."
+msgstr "이 플레이리스트를 불러오지 못했어요. 현재 노래는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t load this Spotify album."
+msgstr "이 Spotify 앨범을 불러오지 못했어요."
+
+#: src/App.tsx
+msgid "Couldn’t load track details. Your library is unchanged. Try again."
+msgstr "노래 정보를 불러오지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t load your library. Existing rows are unchanged. Try again."
+msgstr "보관함을 불러오지 못했어요. 현재 목록은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t load your playlists. Existing playlists are unchanged. Try again."
+msgstr "플레이리스트를 불러오지 못했어요. 현재 플레이리스트는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t measure the audio cache."
+msgstr "오디오 캐시 크기를 확인하지 못했어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t merge these tracks. Your library is unchanged. Try again."
+msgstr "이 노래들을 병합하지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t open Last.fm. Try again."
+msgstr "Last.fm을 열지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t open Preferences. Try again."
+msgstr "환경설정을 열지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+#: src/PreferencesWindow.tsx
+msgid "Couldn’t open the Last.fm importer. Try again."
+msgstr "Last.fm 가져오기를 열지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t open this playlist in Spotify. Try again."
+msgstr "이 플레이리스트를 Spotify에서 열지 못했어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t open this Spotify album. Your library is unchanged. Try again."
+msgstr "이 Spotify 앨범을 열지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t open this Spotify artist. Your library is unchanged. Try again."
+msgstr "이 Spotify 아티스트를 열지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t play this Spotify album. Playback is unchanged. Try again."
+msgstr "이 Spotify 앨범을 재생하지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t read these album tracks. Your library is unchanged. Try again."
+msgstr "이 앨범의 노래를 읽지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t read whether you follow this artist."
+msgstr "이 아티스트를 팔로우하는지 알 수 없어요."
+
+#: src/App.tsx
+msgid "Couldn’t reconnect Spotify. Try again."
+msgstr "Spotify에 다시 연결하지 못했어요. 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t reload the merge preview. Your library is unchanged. Try again."
+msgstr "병합 미리 보기를 다시 불러오지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/LastFmImporter.tsx
+msgid "Couldn’t rename this batch. The current name is unchanged. Try again."
+msgstr "이 묶음의 이름을 바꾸지 못했어요. 현재 이름은 그대로예요. 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t restore this track. Your library is unchanged. Try again."
+msgstr "이 노래를 복원하지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/LastFmImporter.tsx
+msgid "Couldn’t retry this batch."
+msgstr "이 묶음을 다시 시도하지 못했어요."
+
+#: src/App.tsx
+msgid "Couldn’t save settings. Try again."
+msgstr "설정을 저장하지 못했어요. 다시 시도해 주세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t search Spotify recordings. Existing matches are unchanged. Try again."
+msgstr "Spotify 음원을 검색하지 못했어요. 현재 일치 결과는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again."
+msgstr "Spotify를 검색하지 못했어요. 현재 결과는 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 검색해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t seek in this track. Playback is unchanged. Try again."
+msgstr "이 노래의 재생 위치를 옮기지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t skip to the next track. Playback is unchanged. Try again."
+msgstr "다음 노래로 넘어가지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t skip to the previous track. Playback is unchanged. Try again."
+msgstr "이전 노래로 돌아가지 못했어요. 재생 상태는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t sort this playlist. Its order is unchanged. Try again."
+msgstr "이 플레이리스트를 정렬하지 못했어요. 순서는 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t start playback. Playback is unchanged. Try again."
+msgstr "재생을 시작하지 못했어요. 바뀐 것은 없어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Couldn’t undo this merge. Your library is unchanged. Try again."
+msgstr "이 병합을 취소하지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Couldn’t update playback inclusion. Your library is unchanged. Try again."
+msgstr "연속 재생 포함 여부를 바꾸지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t update the album rating. Your library is unchanged. Try again."
+msgstr "앨범 별점을 바꾸지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t update the rating. Your library is unchanged. Try again."
+msgstr "별점을 바꾸지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/spotifyViews.tsx
+msgid "Couldn’t update the track rating. Your library is unchanged. Try again."
+msgstr "노래 별점을 바꾸지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+msgid "Couldn’t update track playback inclusion. Your library is unchanged. Try again."
+msgstr "이 노래의 연속 재생 포함 여부를 바꾸지 못했어요. 보관함은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Count as played"
+msgstr "재생 인정 기준"
+
+#: src/LastFmImporter.tsx
+msgid "COUNT MERGE"
+msgstr "합산"
+
+#: src/LastFmImporter.tsx
+msgid "Counts follow the tracks you keep. Choosing a release remaps this page together."
+msgstr "재생 횟수는 남기는 노래를 따라가요. 발매작을 고르면 이 페이지 전체가 다시 일치돼요."
+
+#: src/dialogViews.tsx
+msgid "Create one at developer.spotify.com → Dashboard → your app."
+msgstr "developer.spotify.com → Dashboard → 내 앱에서 만드세요."
+
+#: src/LastFmImporter.tsx
+msgid "Custom batch"
+msgstr "사용자 지정 묶음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Custom play count"
+msgstr "재생 횟수 직접 입력"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Custom total"
+msgstr "합계 직접 입력"
+
+#. Theme
+#: src/dialogViews.tsx
+msgid "Dark"
+msgstr "어둡게"
+
+#: src/labels.ts
+msgid "Date Added"
+msgstr "추가한 날짜"
+
+#: src/spotifyViews.tsx
+msgid "Date Added: {dateAdded}"
+msgstr "추가한 날짜: {dateAdded}"
+
+#. Button: delete the playlist
+#: src/App.tsx
+msgid "Delete"
+msgstr "삭제"
+
+#: src/App.tsx
+msgid "Delete “{confirmingName}” from Spotify?"
+msgstr "Spotify에서 “{confirmingName}” 플레이리스트를 삭제할까요?"
+
+#: src/App.tsx
+msgid "Delete Playlist?"
+msgstr "플레이리스트를 삭제할까요?"
+
+#: src/App.tsx
+msgid "Delete Playlist…"
+msgstr "플레이리스트 삭제…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Different recording selected"
+msgstr "다른 음원 선택됨"
+
+#: src/labels.ts
+msgid "Disc"
+msgstr "디스크"
+
+#: src/spotifyViews.tsx
+msgid "Discography"
+msgstr "디스코그래피"
+
+#: src/dialogViews.tsx
+msgid "Disconnect"
+msgstr "연결 해제"
+
+#: src/ShadowDiscovery.tsx
+msgid "Discover again"
+msgstr "다시 찾기"
+
+#: src/ShadowDiscovery.tsx
+msgid "Discover Weekly and Release Radar appear here when saved in your Spotify library."
+msgstr "“Discover Weekly”와 “Release Radar”를 Spotify 보관함에 저장하면 여기에 나타나요."
+
+#: src/ShadowDiscovery.tsx
+msgid "Discovering your saved playlists…"
+msgstr "저장한 플레이리스트를 찾는 중…"
+
+#: src/viewShared.tsx
+msgid "Dismiss error"
+msgstr "오류 닫기"
+
+#: src/App.tsx
+msgid "Dismiss notice"
+msgstr "알림 닫기"
+
+#. State of a batch
+#: src/lastfmImportState.ts
+msgid "done"
+msgstr "완료"
+
+#: src/App.tsx
+#: src/ShadowDiscovery.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Done"
+msgstr "완료"
+
+#: src/spotifyViews.tsx
+msgid "Double-click a track to preview. Adding the album pulls every track into your local overlay."
+msgstr "노래를 더블 클릭하면 미리 들을 수 있어요. 앨범을 추가하면 모든 노래가 보관함에 들어와요."
+
+#. placeholder {0}: pages.totalPages
+#: src/LastFmSync.tsx
+msgid "Downloaded {downloaded} of {0, plural, one {# page} other {# pages}}"
+msgstr "{0, plural, other {#페이지}} 중 {downloaded}페이지 다운로드됨"
+
+#: src/lastfmImportState.ts
+msgid "Downloading Last.fm plays"
+msgstr "Last.fm 재생 기록 다운로드 중"
+
+#: src/LastFmImporter.tsx
+msgid "Downloading your Last.fm history"
+msgstr "Last.fm 기록 다운로드 중"
+
+#: src/lastfmImportState.ts
+msgid "Downloading…"
+msgstr "다운로드 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Drag to move"
+msgstr "끌어서 이동"
+
+#: src/App.tsx
+msgid "Drop to add to Library"
+msgstr "놓아서 보관함에 추가"
+
+#: src/LastFmImporter.tsx
+msgid "Duration {duration}"
+msgstr "길이 {duration}"
+
+#: src/LastFmImporter.tsx
+msgid "Duration unavailable"
+msgstr "길이 알 수 없음"
+
+#: src/dialogViews.tsx
+msgid "Email support is unavailable in this build."
+msgstr "이 버전에서는 이메일 지원을 사용할 수 없어요."
+
+#: src/dialogViews.tsx
+msgid "Email support is unavailable in this build. Copy Logs and share the report instead."
+msgstr "이 버전에서는 이메일 지원을 사용할 수 없어요. 로그를 복사해서 다른 방법으로 보고서를 공유해 주세요."
+
+#. Button: write an email
+#: src/dialogViews.tsx
+msgid "Email…"
+msgstr "이메일…"
+
+#. The audio cache has no files
+#: src/dialogViews.tsx
+msgid "Empty"
+msgstr "비어 있음"
+
+#: src/LastFmImporter.tsx
+msgid "Enable content import before selecting the whole album."
+msgstr "앨범 전체를 선택하기 전에 콘텐츠 가져오기를 켜세요."
+
+#: src/App.tsx
+#: src/spotifyAlbum.tsx
+msgid "Enlarge artwork for {name}"
+msgstr "{name} 아트워크 크게 보기"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Enter a title"
+msgstr "이름 입력"
+
+#: src/dialogViews.tsx
+msgid "Enter a whole number from 1 to {highest}."
+msgstr "1에서 {highest} 사이의 정수를 입력하세요."
+
+#: src/labels.ts
+msgid "Episode"
+msgstr "에피소드"
+
+#: src/messages.ts
+msgid "Every selected source track needs a supported Spotify match before this batch can be accepted. Map it before accepting."
+msgstr "이 묶음을 수락하려면 선택한 Last.fm 노래마다 지원되는 Spotify 일치 항목이 필요해요. 먼저 일치시키세요."
+
+#: src/dialogViews.tsx
+msgid "Exact play reconciliation starts with the next sync."
+msgstr "정확한 재생 기록 대조는 다음 동기화부터 시작돼요."
+
+#: src/LastFmImporter.tsx
+msgid "EXACT TRACK MATCH"
+msgstr "노래 정확히 일치"
+
+#: src/labels.ts
+msgid "Exclude {name} from sequential playback"
+msgstr "연속 재생에서 {name} 제외"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Exclude from playback"
+msgstr "재생에서 제외"
+
+#: src/LastFmImporter.tsx
+msgid "Exit control mode or close a dialog"
+msgstr "키보드 조작 끝내기 또는 대화상자 닫기"
+
+#. State of a batch
+#: src/lastfmImportState.ts
+msgid "failed"
+msgstr "실패"
+
+#. Label of a path
+#: src/dialogViews.tsx
+msgid "File"
+msgstr "파일"
+
+#: src/messages.ts
+msgid "File playback is unavailable"
+msgstr "파일을 재생할 수 없어요"
+
+#. Placeholder of a field that filters a list
+#: src/LastFmImporter.tsx
+msgid "Filter"
+msgstr "필터"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Filter by track, artist or album"
+msgstr "노래, 아티스트, 앨범으로 필터"
+
+#: src/LastFmImporter.tsx
+msgid "Filter import queue"
+msgstr "가져오기 대기열 필터"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Filter removed tracks"
+msgstr "제거한 노래 필터"
+
+#: src/App.tsx
+msgid "Filtering library…"
+msgstr "보관함 필터링 중…"
+
+#: src/dialogViews.tsx
+msgid "Filters change the view only. Reports always include the full diagnostic window."
+msgstr "필터는 보기만 바꿔요. 보고서에는 항상 진단 기간 전체가 들어가요."
+
+#: src/LastFmSync.tsx
+msgid "Finish connecting"
+msgstr "연결 마치기"
+
+#: src/dialogViews.tsx
+msgid "Finish…"
+msgstr "마무리…"
+
+#: src/dialogViews.tsx
+msgid "Finishing…"
+msgstr "마무리하는 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "first added {firstAdded}"
+msgstr "처음 추가: {firstAdded}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "first added Unknown"
+msgstr "처음 추가: 알 수 없음"
+
+#: src/dialogViews.tsx
+msgid "First added: {added}"
+msgstr "처음 추가: {added}"
+
+#: src/dialogViews.tsx
+msgid "From developer.spotify.com"
+msgstr "developer.spotify.com에서 확인"
+
+#: src/dialogViews.tsx
+msgid "From your Spotify Developer dashboard. Stored on this Mac only."
+msgstr "Spotify Developer Dashboard에서 확인하세요. 이 컴퓨터에만 저장돼요."
+
+#: src/LastFmImporter.tsx
+msgid "Full album"
+msgstr "앨범 전체"
+
+#: src/dialogViews.tsx
+msgid "Gapless album playback"
+msgstr "앨범 갭리스 재생"
+
+#. Gigabytes, after the field for the size
+#: src/dialogViews.tsx
+msgid "GB"
+msgstr "GB"
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/LastFmImporter.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Genre"
+msgstr "장르"
+
+#: src/LastFmImporter.tsx
+msgid "Genre: {genres}"
+msgstr "장르: {genres}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Genres differ: {differingGenres}. Choose one or enter your own."
+msgstr "장르가 서로 달라요: {differingGenres}. 하나를 고르거나 직접 입력하세요."
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+#: src/libraryViews.tsx
+msgid "Get Info"
+msgstr "정보 가져오기"
+
+#: src/libraryViews.tsx
+msgid "Get info for {name}"
+msgstr "{name} 정보 가져오기"
+
+#: src/spotifyViews.tsx
+msgid "Go to Album"
+msgstr "앨범으로 이동"
+
+#: src/dialogViews.tsx
+msgid "Hide"
+msgstr "가리기"
+
+#: src/App.tsx
+msgid "Hide album artwork"
+msgstr "앨범 아트워크 가리기"
+
+#. Button: hide which Last.fm names go into a Spotify track
+#: src/LastFmImporter.tsx
+msgid "Hide flow"
+msgstr "출처 숨기기"
+
+#. Streaming quality
+#: src/dialogViews.tsx
+msgid "High"
+msgstr "높음"
+
+#. Below a number of plays: how it was made from the counts of several Last.fm names
+#: src/lastfmImportState.ts
+msgid "highest count applied to the match"
+msgstr "가장 큰 횟수를 일치 항목에 적용"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Highest count kept"
+msgstr "가장 큰 횟수 유지됨"
+
+#. Below a number of plays, which is 0
+#: src/lastfmImportState.ts
+msgid "historical plays ignored"
+msgstr "이전 재생 기록 무시"
+
+#. The month of the newest play: “history ends August 2026”
+#: src/lastfmImportState.ts
+msgid "history ends {historyEnd}"
+msgstr "기록 끝: {historyEnd}"
+
+#: src/LastFmImporter.tsx
+msgid "Ignore Artist"
+msgstr "아티스트 무시"
+
+#: src/LastFmImporter.tsx
+msgid "Ignore batch"
+msgstr "묶음 무시"
+
+#: src/dialogViews.tsx
+msgid "Ignore leading “The”"
+msgstr "맨 앞의 “The” 무시"
+
+#. State of a batch
+#: src/lastfmImportState.ts
+msgid "ignored album"
+msgstr "앨범 무시됨"
+
+#. State of a batch
+#: src/lastfmImportState.ts
+msgid "ignored artist"
+msgstr "아티스트 무시됨"
+
+#: src/lastfmImportState.ts
+msgid "Import complete"
+msgstr "가져오기 완료"
+
+#: src/LastFmImporter.tsx
+msgid "Import full album"
+msgstr "앨범 전체 가져오기"
+
+#: src/LastFmImporter.tsx
+msgid "Import full album: {name}"
+msgstr "앨범 전체 가져오기: {name}"
+
+#: src/LastFmImporter.tsx
+msgid "Import genre"
+msgstr "장르 가져오기"
+
+#: src/LastFmImporter.tsx
+msgid "Import options"
+msgstr "가져오기 옵션"
+
+#: src/LastFmImporter.tsx
+#: src/lastfmImportState.ts
+msgid "Import paused: different account connected"
+msgstr "가져오기 일시 정지: 다른 계정이 연결됨"
+
+#: src/LastFmImporter.tsx
+msgid "Import queue"
+msgstr "가져오기 대기열"
+
+#: src/LastFmImporter.tsx
+msgid "Import queue ({activeCount})"
+msgstr "가져오기 대기열({activeCount})"
+
+#: src/LastFmImporter.tsx
+msgid "Import rating"
+msgstr "별점 가져오기"
+
+#: src/LastFmImporter.tsx
+msgid "Import tracks and albums found in history"
+msgstr "기록에 있는 노래와 앨범 가져오기"
+
+#: src/LastFmImporter.tsx
+msgid "Import whole album"
+msgstr "앨범 전체 가져오기"
+
+#: src/LastFmImporter.tsx
+msgid "Import your complete Last.fm history"
+msgstr "Last.fm 기록 전체 가져오기"
+
+#: src/App.tsx
+msgid "Imported {added, plural, one {# track} other {# tracks}} ({duplicates, plural, one {# duplicate skipped} other {# duplicates skipped}}, {failed} failed)"
+msgstr "{added, plural, other {#곡 가져옴}}({duplicates, plural, other {중복 #곡 건너뜀}}, {failed}개 실패)"
+
+#: src/LastFmImporter.tsx
+msgid "Imported play progress"
+msgstr "재생 기록 가져오기 진행률"
+
+#: src/messages.ts
+msgid "Imported without genres (Spotify rate limit) — genres will fill in on a later sync."
+msgstr "장르 없이 가져왔어요(Spotify 요청 제한). 장르는 다음 동기화 때 채워져요."
+
+#: src/LastFmImporter.tsx
+msgid "Importing Last.fm tracks…"
+msgstr "Last.fm 노래 가져오는 중…"
+
+#: src/App.tsx
+msgid "Importing local files…"
+msgstr "로컬 파일 가져오는 중…"
+
+#: src/labels.ts
+msgid "Include {name} in sequential playback"
+msgstr "연속 재생에 {name} 포함"
+
+#: src/LastFmImporter.tsx
+msgid "Include historical play counts"
+msgstr "이전 재생 횟수 포함"
+
+#: src/dialogViews.tsx
+msgid "Include in sequential playback"
+msgstr "연속 재생에 포함"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Individually saved in Spotify"
+msgstr "Spotify에 개별 저장됨"
+
+#: src/trackDecisionDialogs.tsx
+msgid "It comes from a saved album. You can exclude it from sequential playback without removing the album."
+msgstr "저장한 앨범에 들어 있는 노래예요. 앨범을 제거하지 않고 연속 재생에서만 뺄 수 있어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Its existing history is included above."
+msgstr "기존 기록은 위에 포함되어 있어요."
+
+#: src/ShadowDiscovery.tsx
+msgid "Keep a read-only copy of a saved Spotify playlist in Retune. Shadows refresh automatically and keep their last successful tracks if refresh fails."
+msgstr "저장한 Spotify 플레이리스트를 읽기 전용 사본으로 Retune에 보관해요. 미러는 자동으로 업데이트되고, 업데이트에 실패하면 마지막으로 받은 노래를 유지해요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Keep highest"
+msgstr "가장 큰 값 유지"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Kept in Retune"
+msgstr "Retune에 보관됨"
+
+#: src/LastFmImporter.tsx
+msgid "KEYBOARD SHORTCUTS"
+msgstr "키보드 단축키"
+
+#: src/LastFmImporter.tsx
+msgid "Keyboard shortcuts (?)"
+msgstr "키보드 단축키(?)"
+
+#: src/labels.ts
+msgid "Kind"
+msgstr "종류"
+
+#: src/dialogViews.tsx
+msgid "Language"
+msgstr "언어"
+
+#: src/ShadowProgress.tsx
+msgid "Large playlists may take a little longer."
+msgstr "큰 플레이리스트는 조금 더 걸릴 수 있어요."
+
+#. The day a track was last played
+#: src/LastFmImporter.tsx
+msgid "last {date}"
+msgstr "마지막: {date}"
+
+#: src/dialogViews.tsx
+msgid "Last merged {lastMerged}. Undo restores originals and keeps later saved edits and plays."
+msgstr "마지막 병합: {lastMerged}. 취소하면 원래 항목이 돌아오고, 이후 저장한 편집과 재생 기록은 그대로 남아요."
+
+#: src/LastFmImporter.tsx
+msgid "Last played"
+msgstr "마지막 재생"
+
+#: src/labels.ts
+msgid "Last Played"
+msgstr "마지막 재생"
+
+#: src/trackDecisionDialogs.tsx
+msgid "last played {lastPlayed}"
+msgstr "마지막 재생: {lastPlayed}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "last played Unknown"
+msgstr "마지막 재생: 알 수 없음"
+
+#: src/dialogViews.tsx
+msgid "Last played: {lastPlayed}"
+msgstr "마지막 재생: {lastPlayed}"
+
+#: src/App.tsx
+msgid "Last sync: {sinceSync}"
+msgstr "마지막 동기화: {sinceSync} 전"
+
+#: src/App.tsx
+msgid "Last sync: never"
+msgstr "마지막 동기화: 없음"
+
+#: src/dialogViews.tsx
+msgid "Last synced {lastSynced}."
+msgstr "마지막 동기화: {lastSynced}."
+
+#: src/LastFmSync.tsx
+msgid "Last synced {time}"
+msgstr "마지막 동기화: {time}"
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm album source"
+msgstr "Last.fm 앨범"
+
+#: src/messages.ts
+msgid "Last.fm authorization failed."
+msgstr "Last.fm 로그인에 실패했어요."
+
+#: src/messages.ts
+msgid "Last.fm could not complete that request."
+msgstr "Last.fm이 요청을 처리하지 못했어요."
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm download progress"
+msgstr "Last.fm 다운로드 진행률"
+
+#: src/LastFmImporter.tsx
+msgid "LAST.FM HISTORY"
+msgstr "LAST.FM 기록"
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm importer"
+msgstr "Last.fm에서 가져오기"
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm importer controls"
+msgstr "Last.fm 가져오기 조작"
+
+#: src/messages.ts
+msgid "Last.fm is temporarily unavailable. Try again later."
+msgstr "Last.fm을 잠시 사용할 수 없어요. 나중에 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "Last.fm is unavailable in this build because its app credentials are not configured."
+msgstr "앱 인증 정보가 설정되지 않아 이 버전에서는 Last.fm을 사용할 수 없어요."
+
+#: src/LastFmSync.tsx
+msgid "Last.fm is unavailable in this build."
+msgstr "이 버전에서는 Last.fm을 사용할 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm isn’t connected"
+msgstr "Last.fm이 연결되지 않았어요"
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm names and play counts"
+msgstr "Last.fm 이름과 재생 횟수"
+
+#: src/messages.ts
+msgid "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33)."
+msgstr "이 요청에는 Retune API 키를 가진 계정에 활성 Last.fm Pro 구독이 필요해요(오류 33)."
+
+#: src/dialogViews.tsx
+msgid "Last.fm scrobbling is unavailable in this build."
+msgstr "이 버전에서는 Last.fm 스크로블을 사용할 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm source {track}"
+msgstr "Last.fm 노래: {track}"
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm supplied no album metadata. Tracks are matched individually. Added Spotify albums can narrow the choices."
+msgstr "Last.fm이 앨범 정보를 주지 않아 노래를 하나씩 일치시켜요. Spotify 앨범을 추가하면 선택지를 좁힐 수 있어요."
+
+#: src/LastFmSync.tsx
+msgid "Last.fm sync"
+msgstr "Last.fm 동기화"
+
+#: src/LastFmSync.tsx
+msgid "Last.fm sync progress"
+msgstr "Last.fm 동기화 진행률"
+
+#: src/LastFmImporter.tsx
+msgid "Last.fm: {username}"
+msgstr "Last.fm: {username}"
+
+#: src/dialogViews.tsx
+msgid "Least recently played tracks are removed when you click OK."
+msgstr "‘확인’을 누르면 가장 오래 재생하지 않은 노래부터 지워져요."
+
+#: src/LastFmImporter.tsx
+msgid "Left for later when you accept"
+msgstr "수락하면 나중으로 미뤄져요"
+
+#: src/LastFmImporter.tsx
+msgid "Length: {duration}"
+msgstr "길이: {duration}"
+
+#: src/dialogViews.tsx
+msgid "less than {smallest} GB at other qualities"
+msgstr "(다른 음질 {smallest}GB 미만)"
+
+#: src/dialogViews.tsx
+msgid "less than {smallest} of {maximum} GB used"
+msgstr "{maximum}GB 중 {smallest}GB 미만 사용 중"
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+msgid "Library"
+msgstr "보관함"
+
+#: src/messages.ts
+msgid "Library changed before playback. Select the track again."
+msgstr "재생 전에 보관함이 바뀌었어요. 노래를 다시 선택해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Library sources"
+msgstr "출처"
+
+#: src/libraryViews.tsx
+msgid "Library tracks"
+msgstr "보관함 노래"
+
+#. Theme
+#: src/dialogViews.tsx
+msgid "Light"
+msgstr "밝게"
+
+#. How sure a match is
+#: src/LastFmImporter.tsx
+msgid "Likely"
+msgstr "가능성 높음"
+
+#: src/spotifyViews.tsx
+msgid "Load more"
+msgstr "더 불러오기"
+
+#. placeholder {0}: progress.total
+#: src/ShadowProgress.tsx
+msgid "Loaded details for {completed} of {0, plural, one {# song} other {# songs}}"
+msgstr "{completed}/{0, plural, other {#곡}} 정보 불러옴"
+
+#: src/LastFmImporter.tsx
+msgid "Loading accepted changes…"
+msgstr "수락한 변경 사항 불러오는 중…"
+
+#: src/spotifyViews.tsx
+msgid "Loading album…"
+msgstr "앨범 불러오는 중…"
+
+#: src/spotifyViews.tsx
+msgid "Loading albums…"
+msgstr "앨범 불러오는 중…"
+
+#: src/lastfmImportState.ts
+msgid "Loading and ranking likely matches."
+msgstr "일치 후보를 불러와 정렬하는 중이에요."
+
+#: src/spotifyViews.tsx
+msgid "Loading artist…"
+msgstr "아티스트 불러오는 중…"
+
+#: src/spotifyViews.tsx
+msgid "Loading artists…"
+msgstr "아티스트 불러오는 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Loading Last.fm tracks and preparing batches…"
+msgstr "Last.fm 노래를 불러오고 묶음을 준비하는 중…"
+
+#: src/App.tsx
+msgid "Loading Last.fm…"
+msgstr "Last.fm 불러오는 중…"
+
+#: src/PreferencesWindow.tsx
+msgid "Loading preferences…"
+msgstr "환경설정 불러오는 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Loading removed tracks…"
+msgstr "제거한 노래 불러오는 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Loading selected tracks…"
+msgstr "선택한 노래 불러오는 중…"
+
+#: src/spotifyViews.tsx
+msgid "Loading tracks…"
+msgstr "노래 불러오는 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Loading…"
+msgstr "불러오는 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Local audio file"
+msgstr "로컬 오디오 파일"
+
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Local file"
+msgstr "로컬 파일"
+
+#: src/messages.ts
+msgid "Local playback is unavailable"
+msgstr "내장 재생을 사용할 수 없어요"
+
+#: src/messages.ts
+msgid "Local playback resource is not in the library."
+msgstr "이 로컬 파일은 보관함에 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "Locked after import"
+msgstr "가져온 뒤 잠김"
+
+#. Heading: the diagnostic log
+#: src/dialogViews.tsx
+msgid "Log"
+msgstr "로그"
+
+#. How sure a match is
+#: src/LastFmImporter.tsx
+msgid "Low"
+msgstr "낮음"
+
+#: src/LastFmImporter.tsx
+msgid "Manage Albums…"
+msgstr "앨범 관리…"
+
+#: src/dialogViews.tsx
+msgid "Manage…"
+msgstr "관리…"
+
+#: src/LastFmImporter.tsx
+msgid "Map at least one source track before accepting."
+msgstr "수락하기 전에 Last.fm 노래를 하나 이상 일치시키세요."
+
+#: src/LastFmImporter.tsx
+msgid "Map selected ({selectedRowCount})…"
+msgstr "선택 항목 일치시키기({selectedRowCount})…"
+
+#: src/LastFmImporter.tsx
+msgid "MAP SELECTED ROWS"
+msgstr "선택한 행 일치시키기"
+
+#: src/LastFmImporter.tsx
+msgid "MATCH SET"
+msgstr "일치 후보"
+
+#. After a number of tracks: “6 source tracks · matched across Spotify albums”
+#: src/LastFmImporter.tsx
+msgid "matched across Spotify albums"
+msgstr "여러 Spotify 앨범에서 일치"
+
+#: src/LastFmImporter.tsx
+msgid "Matched tracks only"
+msgstr "일치된 노래만"
+
+#: src/lastfmImportState.ts
+msgid "Matching this review batch…"
+msgstr "이 묶음을 일치시키는 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Membership unknown"
+msgstr "Spotify 저장 상태 알 수 없음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Merge changes only Retune. Undo restores the originals and keeps later edits and plays."
+msgstr "병합은 Retune에서만 이루어져요. 취소하면 원래 항목이 돌아오고, 이후 편집과 재생 기록은 그대로 남아요."
+
+#: src/LastFmImporter.tsx
+msgid "Merge matching rows"
+msgstr "같은 행 합치기"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Merge preview"
+msgstr "병합 미리 보기"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Merge tracks"
+msgstr "노래 병합"
+
+#: src/libraryViews.tsx
+msgid "Merge tracks…"
+msgstr "노래 병합…"
+
+#: src/dialogViews.tsx
+msgid "Merged recordings ({mergedCount})"
+msgstr "병합된 음원({mergedCount})"
+
+#: src/dialogViews.tsx
+msgid "Mixed"
+msgstr "혼합"
+
+#: src/trackDecisionDialogs.tsx
+msgid "More results"
+msgstr "결과 더 보기"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Most plays"
+msgstr "재생 횟수 최다"
+
+#: src/LastFmImporter.tsx
+msgid "Most plays to import"
+msgstr "가져올 재생이 많은 순"
+
+#: src/LastFmImporter.tsx
+msgid "Most to import"
+msgstr "가져올 항목이 많은 순"
+
+#: src/LastFmImporter.tsx
+msgid "Move through the queue or mapping rows"
+msgstr "대기열이나 행 사이 이동"
+
+#: src/LastFmImporter.tsx
+msgid "Multiple matches"
+msgstr "여러 후보"
+
+#: src/labels.ts
+msgid "Music"
+msgstr "음악"
+
+#. The title of a track
+#: src/dialogViews.tsx
+msgid "Name"
+msgstr "이름"
+
+#: src/App.tsx
+msgid "New playlist"
+msgstr "새 플레이리스트"
+
+#: src/App.tsx
+msgid "New Playlist"
+msgstr "새 플레이리스트"
+
+#: src/LastFmImporter.tsx
+msgid "Next batch"
+msgstr "다음 묶음"
+
+#: src/App.tsx
+msgid "Next sync: {untilSync}"
+msgstr "다음 동기화: {untilSync} 후"
+
+#: src/App.tsx
+msgid "Next sync: not scheduled"
+msgstr "다음 동기화: 예정 없음"
+
+#: src/App.tsx
+msgid "Next track"
+msgstr "다음 노래"
+
+#: src/dialogViews.tsx
+msgid "No"
+msgstr "아니요"
+
+#: src/trackDecisionDialogs.tsx
+msgid "No album"
+msgstr "앨범 없음"
+
+#: src/LastFmImporter.tsx
+msgid "No album matches yet"
+msgstr "아직 앨범 후보가 없어요"
+
+#: src/LastFmImporter.tsx
+msgid "no album metadata"
+msgstr "앨범 정보 없음"
+
+#: src/spotifyViews.tsx
+msgid "No albums found."
+msgstr "앨범을 찾지 못했어요."
+
+#: src/spotifyViews.tsx
+msgid "No albums or singles found."
+msgstr "앨범이나 싱글을 찾지 못했어요."
+
+#: src/LastFmImporter.tsx
+msgid "No archived batches"
+msgstr "보관된 묶음 없음"
+
+#: src/LastFmImporter.tsx
+msgid "No archived batches."
+msgstr "보관된 묶음이 없어요."
+
+#: src/spotifyViews.tsx
+msgid "No artists found."
+msgstr "아티스트를 찾지 못했어요."
+
+#: src/LastFmImporter.tsx
+msgid "No change"
+msgstr "변경 없음"
+
+#: src/dialogViews.tsx
+msgid "No Change"
+msgstr "바꾸지 않음"
+
+#: src/dialogViews.tsx
+msgid "No entries at these levels."
+msgstr "이 수준의 항목이 없어요."
+
+#: src/labels.ts
+msgid "No Genre"
+msgstr "장르 없음"
+
+#: src/dialogViews.tsx
+msgid "No Last.fm account"
+msgstr "Last.fm 계정 없음"
+
+#: src/messages.ts
+msgid "No Last.fm import session is active."
+msgstr "진행 중인 Last.fm 가져오기가 없어요."
+
+#: src/App.tsx
+msgid "No library — set up to begin"
+msgstr "보관함 없음 – 설정해서 시작하세요"
+
+#: src/LastFmImporter.tsx
+msgid "No matching batches."
+msgstr "일치하는 묶음이 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "No native control in this mapping target."
+msgstr "이 항목에는 자체 조작이 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "No release selected"
+msgstr "선택한 발매작 없음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "No removed tracks."
+msgstr "제거한 노래가 없어요."
+
+#: src/lastfmImportState.ts
+msgid "No review page selected"
+msgstr "확인할 페이지를 선택하지 않음"
+
+#: src/ShadowDiscovery.tsx
+msgid "No saved playlists from other creators were found."
+msgstr "다른 사람이 만든 저장된 플레이리스트를 찾지 못했어요."
+
+#: src/LastFmImporter.tsx
+msgid "No supported match"
+msgstr "지원되는 일치 항목 없음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "No track override"
+msgstr "직접 정한 별점 없음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "No track rating override"
+msgstr "직접 정한 노래 별점 없음"
+
+#: src/spotifyViews.tsx
+msgid "No tracks found."
+msgstr "노래를 찾지 못했어요."
+
+#: src/dialogViews.tsx
+msgid "No warnings or errors this session."
+msgstr "이번 세션에는 경고나 오류가 없어요."
+
+#. Streaming quality
+#: src/dialogViews.tsx
+msgid "Normal"
+msgstr "보통"
+
+#: src/dialogViews.tsx
+msgid "normalize freely, e.g. “Operatic Rock” → “Rock”"
+msgstr "자유롭게 정리하세요. 예: “Operatic Rock” → “Rock”"
+
+#: src/dialogViews.tsx
+msgid "Normalize volume across tracks"
+msgstr "노래 간 음량 맞추기"
+
+#: src/dialogViews.tsx
+msgid "Not connected"
+msgstr "연결 안 됨"
+
+#: src/App.tsx
+msgid "Not Playing"
+msgstr "재생 안 함"
+
+#: src/messages.ts
+msgid "Nothing is playing"
+msgstr "재생 중인 항목 없음"
+
+#: src/App.tsx
+msgid "Now Playing"
+msgstr "지금 재생 중"
+
+#: src/dialogViews.tsx
+msgid "OK"
+msgstr "확인"
+
+#: src/dialogViews.tsx
+msgid "OK opens Spotify in your browser, so you can sign in."
+msgstr "‘확인’을 누르면 브라우저에서 Spotify가 열리고 로그인할 수 있어요."
+
+#. The order in which Last.fm plays are downloaded
+#: src/lastfmImportState.ts
+msgid "Oldest → newest"
+msgstr "오래된 순 → 최신 순"
+
+#: src/trackDecisionDialogs.tsx
+msgid "One Retune entry"
+msgstr "Retune 항목 하나"
+
+#: src/dialogViews.tsx
+msgid "Only used by built-in playback."
+msgstr "내장 재생에서만 사용해요."
+
+#: src/messages.ts
+msgid "Only your playlists can be changed."
+msgstr "내 플레이리스트만 바꿀 수 있어요."
+
+#. Button: show this batch
+#: src/LastFmImporter.tsx
+msgid "Open"
+msgstr "열기"
+
+#: src/LastFmImporter.tsx
+msgid "Open a queue batch or enter native controls"
+msgstr "묶음 열기 또는 조작으로 이동"
+
+#: src/LastFmImporter.tsx
+msgid "Open album matches or change a track match"
+msgstr "앨범 후보 열기 또는 노래의 일치 항목 변경"
+
+#: src/LastFmImporter.tsx
+msgid "Open batch {position} of {total}: {title} by {artist}"
+msgstr "묶음 {position}/{total} 열기: {title} – {artist}"
+
+#: src/App.tsx
+msgid "Open in Spotify"
+msgstr "Spotify에서 열기"
+
+#: src/LastFmImporter.tsx
+msgid "Open in Spotify ↗"
+msgstr "Spotify에서 열기 ↗"
+
+#: src/App.tsx
+msgid "Open in Spotify app"
+msgstr "Spotify 앱에서 열기"
+
+#: src/dialogViews.tsx
+msgid "Open Last.fm importer"
+msgstr "Last.fm 가져오기 열기"
+
+#: src/App.tsx
+msgid "Open on Spotify Web"
+msgstr "Spotify 웹에서 열기"
+
+#: src/dialogViews.tsx
+msgid "Open Spotify"
+msgstr "Spotify 열기"
+
+#: src/messages.ts
+msgid "Open Spotify on your desktop"
+msgstr "컴퓨터에서 Spotify를 여세요"
+
+#: src/LastFmImporter.tsx
+msgid "Open this legend"
+msgstr "이 범례 열기"
+
+#: src/dialogViews.tsx
+msgid "Opening Spotify…"
+msgstr "Spotify 여는 중…"
+
+#: src/dialogViews.tsx
+msgid "Opening…"
+msgstr "여는 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Original order"
+msgstr "원래 순서"
+
+#: src/LastFmImporter.tsx
+msgid "Original source rows shown. Spotify matches and play counts are unchanged."
+msgstr "원래 Last.fm 행을 보여 주고 있어요. Spotify 일치 항목과 재생 횟수는 바뀌지 않았어요."
+
+#: src/dialogViews.tsx
+msgid "Other audio cache size in GB"
+msgstr "오디오 캐시의 다른 크기(GB)"
+
+#. Another size, typed into the field after it
+#: src/dialogViews.tsx
+msgid "Other:"
+msgstr "기타:"
+
+#: src/messages.ts
+msgid "Partial import — {detail} — will finish automatically after {time}."
+msgstr "일부만 가져옴 – {detail} – {time} 이후 자동으로 마무리돼요."
+
+#: src/messages.ts
+msgid "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
+msgstr "일부만 가져왔어요. Spotify Development Mode 할당량을 다 썼어요. Spotify가 초기화하면 다시 동기화하세요."
+
+#: src/messages.ts
+msgid "Partial import — will finish automatically after {time}."
+msgstr "일부만 가져왔어요. {time} 이후 자동으로 마무리돼요."
+
+#: src/messages.ts
+msgid "Partial import ({detail}) — choose “{command}” in the menu later to finish."
+msgstr "일부만 가져왔어요({detail}). 마무리하려면 나중에 메뉴에서 ‘{command}’를 선택하세요."
+
+#: src/messages.ts
+msgid "Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
+msgstr "일부만 가져왔어요({detail}). Spotify Development Mode 할당량을 다 썼어요. Spotify가 초기화하면 다시 동기화하세요."
+
+#: src/messages.ts
+msgid "Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}."
+msgstr "일부만 가져옴(Spotify Development Mode 할당량) – {detail} – {time} 이후 자동으로 마무리돼요."
+
+#: src/messages.ts
+msgid "Partial import (Spotify Development Mode quota) — will finish automatically after {time}."
+msgstr "일부만 가져왔어요(Spotify Development Mode 할당량). {time} 이후 자동으로 마무리돼요."
+
+#: src/messages.ts
+msgid "Partial import (Spotify rate limit) — choose “{command}” in the menu later to finish."
+msgstr "일부만 가져왔어요(Spotify 요청 제한). 마무리하려면 나중에 메뉴에서 ‘{command}’를 선택하세요."
+
+#. Button: pause playback
+#. Button: pause playback
+#: src/App.tsx
+#: src/LastFmImporter.tsx
+msgid "Pause"
+msgstr "일시 정지"
+
+#: src/LastFmImporter.tsx
+msgid "Pause {track} on Spotify"
+msgstr "Spotify에서 {track} 일시 정지"
+
+#. Button: start playback
+#. Button: start playback
+#: src/App.tsx
+#: src/LastFmImporter.tsx
+msgid "Play"
+msgstr "재생"
+
+#: src/spotifyViews.tsx
+msgid "Play {name}"
+msgstr "{name} 재생"
+
+#: src/LastFmImporter.tsx
+msgid "Play {track} on Spotify"
+msgstr "Spotify에서 {track} 재생"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Play count"
+msgstr "재생 횟수"
+
+#: src/LastFmImporter.tsx
+msgid "Play count strategy for {target}"
+msgstr "집계 방식: {target}"
+
+#: src/LastFmImporter.tsx
+msgid "Play counts"
+msgstr "재생 횟수"
+
+#: src/dialogViews.tsx
+msgid "Play history"
+msgstr "재생 기록"
+
+#. Which player Retune uses: “Play through: Built-in (librespot)”
+#: src/dialogViews.tsx
+msgid "Play through"
+msgstr "재생 방식"
+
+#: src/messages.ts
+msgid "Playback authorization used a different Spotify account. Try again with the account connected to Retune."
+msgstr "다른 Spotify 계정으로 재생이 허용됐어요. Retune에 연결된 계정으로 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "Playback has not started."
+msgstr "재생이 시작되지 않았어요."
+
+#: src/messages.ts
+msgid "Playback paused because no audio device can be used."
+msgstr "사용할 수 있는 오디오 기기가 없어서 재생을 일시 정지했어요."
+
+#: src/App.tsx
+msgid "Playback position"
+msgstr "재생 위치"
+
+#: src/messages.ts
+msgid "Playback queue is empty."
+msgstr "재생 대기열이 비어 있어요."
+
+#: src/messages.ts
+msgid "Playback was stopped."
+msgstr "재생이 멈췄어요."
+
+#: src/messages.ts
+msgid "Playlist changed before playback. Select the track again."
+msgstr "재생 전에 플레이리스트가 바뀌었어요. 노래를 다시 선택해 주세요."
+
+#: src/messages.ts
+msgid "Playlist changed elsewhere — reloaded."
+msgstr "다른 곳에서 플레이리스트가 바뀌어 다시 불러왔어요. 내 변경 사항은 적용되지 않았어요."
+
+#: src/messages.ts
+msgid "Playlist data must be refreshed from Spotify before another change."
+msgstr "다음 변경 전에 Spotify에서 플레이리스트를 다시 불러와야 해요."
+
+#: src/App.tsx
+msgid "Playlist name"
+msgstr "플레이리스트 이름"
+
+#: src/messages.ts
+msgid "Playlist name is required and must not be too long."
+msgstr "플레이리스트 이름이 필요하고, 너무 길면 안 돼요."
+
+#: src/App.tsx
+msgid "Playlist tracks"
+msgstr "플레이리스트 노래"
+
+#: src/App.tsx
+msgid "Playlists"
+msgstr "플레이리스트"
+
+#: src/labels.ts
+msgid "Plays"
+msgstr "재생 수"
+
+#: src/dialogViews.tsx
+msgid "Plays inside Retune. No Spotify window needed."
+msgstr "Retune 안에서 재생해요. Spotify 창이 필요 없어요."
+
+#. How often a track was played
+#: src/LastFmImporter.tsx
+msgid "Plays: {count}"
+msgstr "재생 횟수: {count}"
+
+#: src/labels.ts
+msgid "Podcaster"
+msgstr "팟캐스터"
+
+#: src/labels.ts
+msgid "Podcasts"
+msgstr "팟캐스트"
+
+#: src/messages.ts
+msgid "Port {port} is in use, so Spotify cannot answer."
+msgstr "포트 {port}이(가) 사용 중이라 Spotify가 응답할 수 없어요."
+
+#: src/dialogViews.tsx
+msgid "Powered by <0>Last.fm</0>."
+msgstr "데이터 제공: <0>Last.fm</0>"
+
+#: src/LastFmImporter.tsx
+msgid "Powered by Last.fm"
+msgstr "데이터 제공: Last.fm"
+
+#: src/dialogViews.tsx
+msgid "Preferences"
+msgstr "환경설정"
+
+#: src/lastfmImportState.ts
+msgid "Preparing Last.fm review"
+msgstr "Last.fm 확인 준비 중"
+
+#: src/LastFmImporter.tsx
+msgid "Preparing Last.fm review batches…"
+msgstr "Last.fm 묶음 준비 중…"
+
+#: src/LastFmSync.tsx
+msgid "Preparing Last.fm sync…"
+msgstr "Last.fm 동기화 준비 중…"
+
+#: src/lastfmImportState.ts
+msgid "Preparing review…"
+msgstr "확인 준비 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Preparing your review queue"
+msgstr "확인 대기열 준비 중"
+
+#. Button: show the tracks of an album
+#. Button: show the tracks of an album
+#. Button: show the tracks of an album
+#: src/LastFmImporter.tsx
+msgid "Preview"
+msgstr "미리 보기"
+
+#: src/LastFmImporter.tsx
+msgid "Preview coverage will update after adding"
+msgstr "추가한 후 범위가 업데이트돼요"
+
+#: src/LastFmImporter.tsx
+msgid "Previous batch"
+msgstr "이전 묶음"
+
+#: src/App.tsx
+msgid "Previous track"
+msgstr "이전 노래"
+
+#: src/dialogViews.tsx
+msgid "Problems only"
+msgstr "문제만 보기"
+
+#: src/LastFmImporter.tsx
+msgid "Queue ↔ Last.fm source ↔ Spotify match"
+msgstr "대기열 ↔ Last.fm 노래 ↔ Spotify 일치 항목"
+
+#: src/LastFmImporter.tsx
+msgid "Queue sort"
+msgstr "대기열 정렬"
+
+#: src/LastFmImporter.tsx
+msgid "Queue view"
+msgstr "대기열 보기"
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/LastFmImporter.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Rating"
+msgstr "별점"
+
+#: src/LastFmImporter.tsx
+msgid "Rating: {stars}"
+msgstr "별점: {stars}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Ratings differ: {differingRatings} stars. Choose the resulting rating."
+msgstr "별점이 서로 달라요: 별 {differingRatings}개. 최종 별점을 고르세요."
+
+#. How far the download of Last.fm plays is, as a month: “reached July 2025”
+#: src/lastfmImportState.ts
+msgid "reached {reached}"
+msgstr "도달: {reached}"
+
+#: src/lastfmImportState.ts
+msgid "Ready to import"
+msgstr "가져올 준비 완료"
+
+#. After the name of a track in a list of matches
+#: src/LastFmImporter.tsx
+msgid "recommended"
+msgstr "추천"
+
+#: src/LastFmSync.tsx
+msgid "Reconciling downloaded plays…"
+msgstr "다운로드한 재생 기록 대조 중…"
+
+#: src/App.tsx
+msgid "Reconnect"
+msgstr "다시 연결"
+
+#: src/LastFmSync.tsx
+msgid "Reconnect Last.fm"
+msgstr "Last.fm 다시 연결"
+
+#: src/lastfmImportState.ts
+msgid "Reconnect the original Last.fm and Spotify accounts and the import continues."
+msgstr "원래 Last.fm과 Spotify 계정을 다시 연결하면 가져오기가 이어져요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Recording Retune plays"
+msgstr "Retune이 재생할 음원"
+
+#: src/dialogViews.tsx
+msgid "Recover tracks removed from Retune"
+msgstr "Retune에서 제거한 노래 되살리기"
+
+#: src/App.tsx
+msgid "Refresh failed: {refreshError} Cached tracks kept."
+msgstr "업데이트 실패: {refreshError} 캐시된 노래는 유지돼요."
+
+#. Button: update Retune’s copy of the playlist
+#. Button: update Retune’s copy of the playlist
+#: src/App.tsx
+msgid "Refresh shadow"
+msgstr "미러 업데이트"
+
+#: src/App.tsx
+msgid "Refreshing…"
+msgstr "업데이트 중…"
+
+#: src/labels.ts
+msgid "Release Date"
+msgstr "발매일"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Reload preview"
+msgstr "미리 보기 다시 불러오기"
+
+#. Button: remove the selected tracks from the playlist
+#. Button: take an album out of the matches
+#. Button: take an album out of the matches
+#: src/App.tsx
+#: src/LastFmImporter.tsx
+msgid "Remove"
+msgstr "제거"
+
+#: src/App.tsx
+msgid "Remove {count, plural, one {# selected track} other {# selected tracks}} from “{name}”?"
+msgstr "“{name}”에서 {count, plural, other {선택한 #곡}}을 제거할까요?"
+
+#: src/spotifyViews.tsx
+msgid "Remove {name} from Library"
+msgstr "보관함에서 {name} 제거"
+
+#: src/lastfmImportState.ts
+msgid "Remove from album matches"
+msgstr "앨범 후보에서 제거"
+
+#: src/spotifyViews.tsx
+msgid "Remove from Library"
+msgstr "보관함에서 제거"
+
+#: src/App.tsx
+msgid "Remove from Playlist…"
+msgstr "플레이리스트에서 제거…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Remove from Retune"
+msgstr "Retune에서 제거"
+
+#: src/libraryViews.tsx
+msgid "Remove from Retune…"
+msgstr "Retune에서 제거…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Remove from Spotify"
+msgstr "Spotify에서 제거"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Remove from Spotify?"
+msgstr "Spotify에서 제거할까요?"
+
+#: src/libraryViews.tsx
+msgid "Remove from Spotify…"
+msgstr "Spotify에서 제거…"
+
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Removed tracks"
+msgstr "제거한 노래"
+
+#: src/spotifyViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Removing…"
+msgstr "제거 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Rename {value}"
+msgstr "이름 바꾸기: {value}"
+
+#: src/LastFmImporter.tsx
+msgid "Rename batch"
+msgstr "묶음 이름 바꾸기"
+
+#: src/messages.ts
+msgid "Repeat mode was saved, but could not be applied: {cause}"
+msgstr "반복 모드는 저장됐지만 적용되지 않았어요: {cause}"
+
+#: src/App.tsx
+msgid "Repeat: all"
+msgstr "반복: 전체"
+
+#: src/App.tsx
+msgid "Repeat: off"
+msgstr "반복: 끔"
+
+#: src/App.tsx
+msgid "Repeat: one"
+msgstr "반복: 한 곡"
+
+#: src/dialogViews.tsx
+msgid "Report a problem"
+msgstr "문제 신고"
+
+#: src/LastFmImporter.tsx
+msgid "Resize album matches"
+msgstr "앨범 후보 크기 조절"
+
+#: src/libraryViews.tsx
+msgid "Resize column browser"
+msgstr "열 브라우저 크기 조절"
+
+#: src/LastFmImporter.tsx
+msgid "Resize Spotify search results"
+msgstr "Spotify 검색 결과 크기 조절"
+
+#: src/messages.ts
+msgid "Restarting built-in playback…"
+msgstr "내장 재생을 다시 시작하는 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Restore entries with their metadata and history. Restoring here does not save anything in Spotify."
+msgstr "항목을 정보와 기록까지 함께 복원해요. 여기서 복원해도 Spotify에는 아무것도 저장되지 않아요."
+
+#: src/messages.ts
+msgid "Restore recovery is required before changes can be saved. Restart Retune to recover."
+msgstr "복원이 중단됐어요. 마치려면 Retune을 다시 시작하세요. 그때까지는 변경 사항을 저장할 수 없어요."
+
+#: src/App.tsx
+msgid "Restore Spotify playlist order"
+msgstr "Spotify 플레이리스트 순서로 되돌리기"
+
+#: src/messages.ts
+msgid "Restore this track before undoing its merge."
+msgstr "병합을 취소하기 전에 이 노래를 복원하세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Restoring…"
+msgstr "복원 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Resume Album"
+msgstr "앨범 다시 시작"
+
+#: src/LastFmImporter.tsx
+msgid "Resume Batch"
+msgstr "묶음 다시 시작"
+
+#: src/lastfmImportState.ts
+msgid "Resume download"
+msgstr "다운로드 다시 시작"
+
+#: src/spotifyViews.tsx
+msgid "Retry"
+msgstr "다시 시도"
+
+#: src/LastFmImporter.tsx
+msgid "Retry Apply"
+msgstr "다시 적용"
+
+#: src/spotifyViews.tsx
+msgid "Retry follow status"
+msgstr "팔로우 상태 다시 확인"
+
+#: src/LastFmSync.tsx
+msgid "Retry sync"
+msgstr "동기화 다시 시도"
+
+#: src/LastFmImporter.tsx
+msgid "Retry this failed batch before editing it."
+msgstr "편집하기 전에 실패한 이 묶음을 다시 시도하세요."
+
+#: src/lastfmImportState.ts
+msgid "Retrying automatically…"
+msgstr "자동으로 다시 시도하는 중…"
+
+#: src/App.tsx
+msgid "Retune — Audiobooks"
+msgstr "Retune – 오디오북"
+
+#: src/App.tsx
+msgid "Retune — Library"
+msgstr "Retune – 보관함"
+
+#: src/App.tsx
+msgid "Retune — Podcasts"
+msgstr "Retune – 팟캐스트"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Retune can’t tell whether these histories overlap."
+msgstr "이 기록들이 겹치는지 Retune은 알 수 없어요."
+
+#: src/messages.ts
+msgid "Retune could not check the original batch. Retry Apply imports only the selected tracks and leaves the others unchanged."
+msgstr "원래 묶음을 확인하지 못했어요. ‘다시 적용’은 선택한 노래만 가져오고 나머지는 그대로 둬요."
+
+#: src/messages.ts
+msgid "Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again."
+msgstr "Last.fm 가져오기를 불러오지 못했어요. 바뀐 것은 없어요. Retune을 종료하고 다시 열어 주세요."
+
+#: src/messages.ts
+msgid "Retune could not load your library and started with an empty one. The damaged file is now at {movedTo}."
+msgstr "보관함을 불러오지 못해 빈 보관함으로 시작했어요. 손상된 파일 위치: {movedTo}"
+
+#: src/messages.ts
+msgid "Retune could not load your Spotify sign-in. Connect Spotify again. The damaged file is now at {movedTo}."
+msgstr "Spotify 로그인 정보를 불러오지 못했어요. Spotify를 다시 연결하세요. 손상된 파일 위치: {movedTo}"
+
+#: src/messages.ts
+msgid "Retune could not read its data."
+msgstr "Retune 데이터를 읽지 못했어요."
+
+#: src/messages.ts
+msgid "Retune could not read or save its Last.fm data, so Last.fm stays off. Restart Retune to try again."
+msgstr "Last.fm 데이터를 읽거나 저장하지 못해 Last.fm은 꺼진 상태예요. Retune을 다시 시작해서 다시 시도하세요."
+
+#: src/App.tsx
+msgid "Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences."
+msgstr "Retune이 작업을 마치지 못했어요. 다시 시도해 주세요. 계속 그러면 환경설정의 ‘문제 해결’ 탭을 확인하세요."
+
+#: src/App.tsx
+msgid "Retune couldn’t refresh the app state. Your current view is unchanged. Try again."
+msgstr "Retune이 상태를 새로 고치지 못했어요. 현재 화면은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/App.tsx
+#: src/messages.ts
+msgid "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again."
+msgstr "Spotify와 동기화하지 못했어요. 캐시된 보관함은 바뀌지 않았어요. 네트워크가 Spotify를 막고 있을 수 있어요. 다른 네트워크나 VPN으로 다시 동기화해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Retune diagnostics"
+msgstr "Retune 진단"
+
+#: src/lastfmImportState.ts
+msgid "Retune downloads your oldest plays first and moves toward your newest plays."
+msgstr "가장 오래된 재생 기록부터 최신 기록 순으로 다운로드해요."
+
+#: src/lastfmImportState.ts
+msgid "Retune is downloading only the new Last.fm plays. Retune-origin scrobbles are deduplicated locally, and the visible review queue stays available while this runs."
+msgstr "새 Last.fm 재생 기록만 다운로드하는 중이에요. Retune에서 보낸 스크로블은 여기서 중복이 제거되고, 그동안 확인 대기열은 계속 쓸 수 있어요."
+
+#: src/messages.ts
+msgid "Retune is still loading Last.fm import state."
+msgstr "아직 Last.fm 가져오기 상태를 불러오는 중이에요."
+
+#: src/dialogViews.tsx
+msgid "Retune reads your Spotify library through the Web API and builds a local overlay. Confirm three things, then sync."
+msgstr "Retune은 Web API로 Spotify 보관함을 읽어 로컬 보관함을 만들어요. 세 가지를 확인한 후 동기화하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Retune received an invalid Last.fm import result."
+msgstr "잘못된 Last.fm 가져오기 결과를 받았어요."
+
+#: src/lastfmImportState.ts
+msgid "Retune takes a fixed snapshot of your Last.fm plays and moves from oldest to newest. You can review every match before anything is applied."
+msgstr "Last.fm 재생 기록을 그 시점으로 고정하고 오래된 것부터 최신 순으로 진행해요. 적용하기 전에 모든 일치 항목을 확인할 수 있어요."
+
+#: src/LastFmImporter.tsx
+msgid "Reveal original rows for individual editing; keep their matches"
+msgstr "원래 행을 보여 줘서 하나씩 편집(일치 항목은 유지)"
+
+#: src/LastFmImporter.tsx
+msgid "Reveal this source row for individual editing; keep its match"
+msgstr "이 Last.fm 행을 보여 줘서 따로 편집(일치 항목은 유지)"
+
+#: src/dialogViews.tsx
+msgid "Same as the system"
+msgstr "시스템과 같게"
+
+#. A release with the same songs as the one on Last.fm
+#: src/LastFmImporter.tsx
+msgid "Same songs"
+msgstr "같은 노래"
+
+#: src/dialogViews.tsx
+msgid "Save or revert your field edits before undoing the merge."
+msgstr "병합을 취소하기 전에 입력란의 편집을 저장하거나 되돌리세요."
+
+#: src/dialogViews.tsx
+msgid "Save Overlay"
+msgstr "정보 저장"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Saved album"
+msgstr "저장한 앨범"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Saved individually"
+msgstr "개별 저장됨"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Saved Spotify album"
+msgstr "저장한 Spotify 앨범"
+
+#: src/LastFmImporter.tsx
+msgid "Saving accepted batch…"
+msgstr "수락한 묶음 저장 중…"
+
+#: src/messages.ts
+msgid "Saving library…"
+msgstr "보관함 저장 중…"
+
+#: src/ShadowProgress.tsx
+msgid "Saving shadow…"
+msgstr "미러 저장 중…"
+
+#: src/dialogViews.tsx
+#: src/LastFmImporter.tsx
+msgid "Saving…"
+msgstr "저장 중…"
+
+#: src/dialogViews.tsx
+msgid "Scrobble tracks to Last.fm"
+msgstr "Last.fm에 노래 스크로블"
+
+#. Button
+#. Button
+#: src/LastFmImporter.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Search"
+msgstr "검색"
+
+#: src/LastFmImporter.tsx
+msgid "Search all Spotify"
+msgstr "Spotify 전체 검색"
+
+#: src/App.tsx
+msgid "Search Library"
+msgstr "보관함 검색"
+
+#: src/LastFmImporter.tsx
+msgid "Search one album at a time, preview it, and build the match set without changing library membership."
+msgstr "앨범을 하나씩 검색하고 미리 들으며, 보관함을 바꾸지 않고 일치 후보를 만들어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Search recordings"
+msgstr "음원 검색"
+
+#: src/App.tsx
+msgid "Search scope"
+msgstr "검색 범위"
+
+#: src/App.tsx
+msgid "Search Spotify"
+msgstr "Spotify 검색"
+
+#: src/LastFmImporter.tsx
+msgid "Search Spotify albums or paste a share link"
+msgstr "Spotify 앨범 검색 또는 링크 붙여넣기"
+
+#: src/LastFmImporter.tsx
+msgid "Search Spotify or paste a share link"
+msgstr "Spotify 검색 또는 링크 붙여넣기"
+
+#: src/LastFmImporter.tsx
+msgid "Search Spotify to build a match set"
+msgstr "Spotify를 검색해서 일치 후보 만들기"
+
+#: src/LastFmImporter.tsx
+msgid "Search to load up to 10 real Spotify candidates."
+msgstr "검색하면 실제 Spotify 후보를 최대 10개 불러와요."
+
+#: src/LastFmImporter.tsx
+msgid "Search to load up to 10 Spotify album summaries."
+msgstr "검색하면 Spotify 앨범을 최대 10개 불러와요."
+
+#: src/spotifyViews.tsx
+msgid "Searching Spotify…"
+msgstr "Spotify 검색 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Searching…"
+msgstr "검색 중…"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Seeded from “{trackName}”. Edit anything here."
+msgstr "“{trackName}”에서 가져온 정보예요. 여기서 모두 고칠 수 있어요."
+
+#: src/LastFmImporter.tsx
+msgid "Select {title} by {artist}"
+msgstr "선택: {title} – {artist}"
+
+#: src/LastFmImporter.tsx
+msgid "Select {track}"
+msgstr "선택: {track}"
+
+#: src/App.tsx
+msgid "Select a contiguous block of tracks to reorder."
+msgstr "순서를 바꾸려면 연속된 노래를 선택하세요."
+
+#: src/App.tsx
+msgid "Select All"
+msgstr "모두 선택"
+
+#: src/LastFmImporter.tsx
+msgid "Select all filtered batches"
+msgstr "필터된 묶음 모두 선택"
+
+#: src/LastFmImporter.tsx
+msgid "Select all rows"
+msgstr "모든 행 선택"
+
+#: src/lastfmImportState.ts
+msgid "Select an album from the queue."
+msgstr "대기열에서 앨범을 고르세요."
+
+#: src/messages.ts
+msgid "Select at least two distinct tracks to merge."
+msgstr "병합할 노래를 두 곡 이상 고르세요."
+
+#: src/messages.ts
+msgid "Select content or historical play counts before starting the import."
+msgstr "가져오기를 시작하기 전에 콘텐츠나 이전 재생 횟수를 고르세요."
+
+#: src/messages.ts
+msgid "Select every occurrence of a duplicate track before removing it."
+msgstr "중복된 노래를 제거하기 전에 그 노래를 모두 선택하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Selected albums"
+msgstr "선택한 앨범"
+
+#: src/messages.ts
+msgid "Selected batches have different import options; make them match before combining."
+msgstr "선택한 묶음의 가져오기 옵션이 서로 달라요. 합치기 전에 맞추세요."
+
+#: src/App.tsx
+msgid "Selection includes local files — Spotify playlists can't contain them."
+msgstr "선택 항목에 로컬 파일이 있어요. Spotify 플레이리스트에는 넣을 수 없어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Set a custom total"
+msgstr "합계 직접 정하기"
+
+#: src/libraryViews.tsx
+msgid "Set Up Library…"
+msgstr "보관함 설정…"
+
+#: src/dialogViews.tsx
+msgid "Set Up Your Library"
+msgstr "보관함 설정"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadow"
+msgstr "미러"
+
+#: src/App.tsx
+msgid "Shadow · read-only"
+msgstr "미러 · 읽기 전용"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadow {name}"
+msgstr "{name} 미러링"
+
+#: src/App.tsx
+msgid "Shadow failed. {shadowError}"
+msgstr "미러링 실패. {shadowError}"
+
+#. Button: keep a copy of this playlist in Retune
+#. Button: keep a copy of this playlist in Retune
+#: src/App.tsx
+msgid "Shadow playlist"
+msgstr "플레이리스트 미러링"
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadow playlists"
+msgstr "플레이리스트 미러"
+
+#. Button: choose Spotify playlists to keep a copy of in Retune
+#: src/App.tsx
+msgid "Shadow playlists…"
+msgstr "플레이리스트 미러…"
+
+#: src/App.tsx
+msgid "Shadow this playlist to cache and play its tracks in Retune. The original stays read-only."
+msgstr "이 플레이리스트를 미러링하면 노래가 캐시되어 Retune에서 재생할 수 있어요. 원본은 읽기 전용으로 남아요."
+
+#: src/ShadowDiscovery.tsx
+msgid "Shadowed"
+msgstr "미러링됨"
+
+#: src/App.tsx
+msgid "Shadowed playlists"
+msgstr "미러링한 플레이리스트"
+
+#: src/App.tsx
+msgid "Shadowing keeps a read-only copy of a Spotify playlist’s track list in Retune, so you can browse and play it here. It refreshes automatically as the original changes. The Spotify playlist is never changed, and music still streams from Spotify."
+msgstr "미러링은 Spotify 플레이리스트의 노래 목록을 읽기 전용 사본으로 Retune에 보관해서, 여기서 둘러보고 재생할 수 있게 해 줘요. 원본이 바뀌면 자동으로 업데이트돼요. Spotify 플레이리스트는 절대 바뀌지 않고, 음악은 계속 Spotify에서 스트리밍돼요."
+
+#: src/App.tsx
+#: src/ShadowDiscovery.tsx
+msgid "Shadowing…"
+msgstr "미러링 중…"
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+msgid "Show"
+msgstr "보기"
+
+#: src/App.tsx
+msgid "Show album artwork"
+msgstr "앨범 아트워크 보기"
+
+#. Button: show which Last.fm names go into a Spotify track
+#: src/LastFmImporter.tsx
+msgid "Show flow"
+msgstr "출처 보기"
+
+#: src/App.tsx
+msgid "Show playing source"
+msgstr "재생 중인 출처 보기"
+
+#: src/LastFmImporter.tsx
+msgid "Show Spotify search terms"
+msgstr "Spotify 검색어 보기"
+
+#: src/App.tsx
+msgid "Shuffle: off"
+msgstr "셔플: 끔"
+
+#: src/App.tsx
+msgid "Shuffle: on"
+msgstr "셔플: 켬"
+
+#. Kind of release
+#: src/labels.ts
+msgid "Single"
+msgstr "싱글"
+
+#. Name of a batch of tracks without an album
+#: src/LastFmImporter.tsx
+msgid "Singles"
+msgstr "개별 노래"
+
+#: src/LastFmImporter.tsx
+msgid "Skip Album"
+msgstr "앨범 건너뛰기"
+
+#: src/LastFmImporter.tsx
+msgid "Skip Batch"
+msgstr "묶음 건너뛰기"
+
+#: src/LastFmImporter.tsx
+msgid "Skip or resume the focused album"
+msgstr "선택한 앨범 건너뛰기 또는 다시 시작"
+
+#. State of a batch
+#: src/lastfmImportState.ts
+msgid "skipped"
+msgstr "건너뜀"
+
+#: src/messages.ts
+msgid "Some saved Last.fm data could not be read. Retune kept the rest."
+msgstr "저장된 Last.fm 데이터 일부를 읽지 못했어요. 나머지는 그대로 남겼어요."
+
+#: src/App.tsx
+#: src/messages.ts
+msgid "Some Spotify features need new permissions. Reconnect to allow them."
+msgstr "일부 Spotify 기능에 새 권한이 필요해요. 다시 연결해서 허용하세요."
+
+#: src/messages.ts
+msgid "Something else was played instead."
+msgstr "대신 다른 항목이 재생됐어요."
+
+#: src/labels.ts
+msgid "Song"
+msgstr "노래"
+
+#. Label before the choices of an order
+#: src/LastFmImporter.tsx
+msgid "Sort"
+msgstr "정렬"
+
+#: src/dialogViews.tsx
+msgid "Sort The Beatles under B. Names and playlist order stay unchanged."
+msgstr "The Beatles를 B에 정렬해요. 이름과 플레이리스트 순서는 바뀌지 않아요."
+
+#: src/App.tsx
+msgid "sorted by {columnName}"
+msgstr "{columnName} 기준 정렬"
+
+#: src/dialogViews.tsx
+msgid "Sorting"
+msgstr "정렬"
+
+#: src/spotifyViews.tsx
+msgid "Spotify · \"{query}\""
+msgstr "Spotify · “{query}”"
+
+#: src/LastFmImporter.tsx
+msgid "Spotify album match"
+msgstr "Spotify 앨범 후보"
+
+#: src/LastFmImporter.tsx
+msgid "Spotify album matches"
+msgstr "Spotify 앨범 후보"
+
+#: src/LastFmImporter.tsx
+msgid "SPOTIFY ALBUM MATCHES"
+msgstr "SPOTIFY 앨범 후보"
+
+#: src/messages.ts
+msgid "Spotify allows no more requests for now."
+msgstr "Spotify가 지금은 요청을 더 받지 않아요."
+
+#: src/messages.ts
+msgid "Spotify allows no more requests until {time}."
+msgstr "Spotify가 {time}까지 요청을 더 받지 않아요."
+
+#: src/dialogViews.tsx
+msgid "Spotify app (Connect)"
+msgstr "Spotify 앱(Connect)"
+
+#: src/dialogViews.tsx
+msgid "Spotify app Client ID"
+msgstr "Spotify 앱 Client ID"
+
+#: src/messages.ts
+msgid "Spotify authorization failed."
+msgstr "Spotify 로그인에 실패했어요."
+
+#: src/messages.ts
+msgid "Spotify authorization is already in progress."
+msgstr "Spotify 로그인이 이미 진행 중이에요."
+
+#: src/messages.ts
+msgid "Spotify authorization timed out."
+msgstr "Spotify 로그인 시간이 초과됐어요."
+
+#: src/messages.ts
+msgid "Spotify authorization was denied."
+msgstr "Spotify 로그인이 거부됐어요."
+
+#: src/dialogViews.tsx
+msgid "Spotify client ID"
+msgstr "Spotify Client ID"
+
+#: src/messages.ts
+msgid "Spotify Client ID is missing. Add it in Preferences, then try again."
+msgstr "Spotify Client ID가 없어요. 환경설정에서 추가한 후 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Spotify connection"
+msgstr "Spotify 연결"
+
+#: src/messages.ts
+msgid "Spotify could not be reached."
+msgstr "Spotify에 연결할 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "Spotify Development Mode quota is cooling down."
+msgstr "Spotify Development Mode 할당량이 회복되는 중이에요."
+
+#: src/LastFmImporter.tsx
+msgid "Spotify did not provide a reset time for this limit."
+msgstr "Spotify가 이 제한이 풀리는 시간을 알려 주지 않았어요."
+
+#: src/App.tsx
+msgid "Spotify disconnected"
+msgstr "Spotify 연결 해제됨"
+
+#: src/App.tsx
+msgid "Spotify does not make this playlist’s tracks available to Retune."
+msgstr "Spotify가 이 플레이리스트의 노래를 Retune에 제공하지 않아요."
+
+#: src/messages.ts
+msgid "Spotify has a problem. Try again later."
+msgstr "Spotify에 문제가 있어요. 잠시 후 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "Spotify has no page for this."
+msgstr "Spotify에는 이에 대한 페이지가 없어요."
+
+#: src/dialogViews.tsx
+msgid "Spotify ID"
+msgstr "Spotify ID"
+
+#: src/App.tsx
+msgid "Spotify is connected and your library still syncs. Reconnect to allow following artists."
+msgstr "Spotify는 연결되어 있고 보관함도 계속 동기화돼요. 아티스트를 팔로우하려면 다시 연결하세요."
+
+#: src/App.tsx
+msgid "Spotify is connected and your library still syncs. Reconnect to allow playlists and following artists."
+msgstr "Spotify는 연결되어 있고 보관함도 계속 동기화돼요. 플레이리스트와 아티스트 팔로우를 쓰려면 다시 연결하세요."
+
+#: src/App.tsx
+msgid "Spotify is connected and your library still syncs. Reconnect to allow playlists."
+msgstr "Spotify는 연결되어 있고 보관함도 계속 동기화돼요. 플레이리스트를 쓰려면 다시 연결하세요."
+
+#: src/App.tsx
+msgid "Spotify is limiting requests until {pauseEnd}"
+msgstr "Spotify가 {pauseEnd}까지 요청을 제한하고 있어요"
+
+#: src/LastFmImporter.tsx
+msgid "Spotify is rate limited."
+msgstr "Spotify가 요청을 제한하고 있어요."
+
+#: src/LastFmImporter.tsx
+msgid "SPOTIFY MATCH"
+msgstr "SPOTIFY 일치 항목"
+
+#: src/LastFmImporter.tsx
+msgid "Spotify match for {track}"
+msgstr "Spotify 일치 항목: {track}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Spotify membership incomplete · sync to check all sources"
+msgstr "Spotify 저장 상태가 불완전해요 · 동기화하면 모든 출처를 확인해요"
+
+#: src/App.tsx
+msgid "Spotify order · click to restore"
+msgstr "Spotify 순서 · 클릭해서 되돌리기"
+
+#: src/messages.ts
+msgid "Spotify playback needs one-time authorization before this track can play."
+msgstr "이 노래를 재생하려면 Spotify 재생을 한 번 허용해야 해요."
+
+#: src/messages.ts
+msgid "Spotify playback was reauthorized. Try again."
+msgstr "Spotify 재생이 다시 허용됐어요. 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "Spotify refused the request (HTTP {status})."
+msgstr "Spotify가 요청을 거부했어요(HTTP {status})."
+
+#: src/messages.ts
+msgid "Spotify rejected playback authorization. Spotify Premium is required; authorize playback again before retrying this track."
+msgstr "Spotify가 재생을 거부했어요. Spotify Premium이 필요해요. 이 노래를 다시 재생하기 전에 재생을 다시 허용하세요."
+
+#: src/dialogViews.tsx
+msgid "Spotify reports this as “{originalGenre}”. Your overlay wins in Retune."
+msgstr "Spotify 표기: “{originalGenre}”. Retune에서는 내 설정이 우선이에요."
+
+#: src/spotifyViews.tsx
+msgid "Spotify result filters"
+msgstr "Spotify 결과 필터"
+
+#: src/messages.ts
+msgid "Spotify was disconnected."
+msgstr "Spotify 연결이 해제됐어요."
+
+#: src/LastFmImporter.tsx
+msgid "Spotify’s reported wait has ended; retry now."
+msgstr "Spotify가 알려 준 대기 시간이 끝났어요. 지금 다시 시도하세요."
+
+#: src/lastfmImportState.ts
+msgid "Start import"
+msgstr "가져오기 시작"
+
+#: src/messages.ts
+msgid "Start Last.fm authorization first."
+msgstr "먼저 Last.fm 로그인을 시작하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Starting Last.fm import…"
+msgstr "Last.fm 가져오기 시작하는 중…"
+
+#: src/lastfmImportState.ts
+msgid "starting with the oldest plays"
+msgstr "가장 오래된 재생 기록부터"
+
+#: src/App.tsx
+msgid "Stop following “{confirmingName}”?"
+msgstr "“{confirmingName}” 팔로우를 취소할까요?"
+
+#: src/App.tsx
+msgid "Stop shadowing"
+msgstr "미러링 중단"
+
+#: src/dialogViews.tsx
+msgid "Streaming quality"
+msgstr "스트리밍 음질"
+
+#: src/LastFmImporter.tsx
+msgid "STRONG MATCH"
+msgstr "강한 일치"
+
+#. A match that is only a suggestion
+#: src/LastFmImporter.tsx
+msgid "SUGGESTED"
+msgstr "추천"
+
+#. Play counts are added up
+#: src/LastFmImporter.tsx
+msgid "Sum"
+msgstr "합계"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Sum (recommended)"
+msgstr "합계(권장)"
+
+#. Below a number of plays: how it was made from the counts of several Last.fm names
+#: src/lastfmImportState.ts
+msgid "summed onto the match"
+msgstr "일치 항목에 합산"
+
+#. A release with all songs of the one on Last.fm, and more
+#: src/LastFmImporter.tsx
+msgid "Superset"
+msgstr "노래가 더 많음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Surviving details"
+msgstr "남길 정보"
+
+#. Button: start syncing
+#: src/dialogViews.tsx
+msgid "Sync"
+msgstr "동기화"
+
+#: src/App.tsx
+msgid "Sync available in {pause}"
+msgstr "{pause} 후 동기화 가능"
+
+#: src/messages.ts
+msgid "Sync from Spotify"
+msgstr "Spotify에서 동기화"
+
+#: src/LastFmSync.tsx
+msgid "Sync new Last.fm plays into your library."
+msgstr "새 Last.fm 재생 기록을 보관함에 동기화해요."
+
+#: src/App.tsx
+#: src/LastFmSync.tsx
+msgid "Sync now"
+msgstr "지금 동기화"
+
+#: src/messages.ts
+msgid "Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums."
+msgstr "저장한 노래를 제거하기 전에 Spotify와 동기화하세요. 그래야 저장한 앨범의 노래를 Retune이 남길 수 있어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Sync Spotify to check membership before removing this track."
+msgstr "이 노래를 제거하기 전에 Spotify와 동기화해서 출처를 확인하세요."
+
+#: src/dialogViews.tsx
+msgid "Syncing"
+msgstr "동기화"
+
+#: src/App.tsx
+msgid "Syncing from Spotify…"
+msgstr "Spotify에서 동기화 중…"
+
+#: src/App.tsx
+msgid "Syncing Last.fm plays…"
+msgstr "Last.fm 재생 기록 동기화 중…"
+
+#: src/LastFmImporter.tsx
+msgid "Syncing new Last.fm plays"
+msgstr "새 Last.fm 재생 기록 동기화 중"
+
+#: src/LastFmSync.tsx
+msgid "Syncing…"
+msgstr "동기화 중…"
+
+#. Theme: the same as the system
+#: src/dialogViews.tsx
+msgid "System"
+msgstr "시스템"
+
+#: src/dialogViews.tsx
+msgid "Text size"
+msgstr "글자 크기"
+
+#: src/LastFmImporter.tsx
+msgid "That batch is already done."
+msgstr "그 묶음은 이미 완료됐어요."
+
+#: src/LastFmImporter.tsx
+msgid "That batch is already ignored."
+msgstr "그 묶음은 이미 무시됐어요."
+
+#: src/messages.ts
+msgid "That Last.fm sign-in expired. Connect again."
+msgstr "Last.fm 로그인이 만료됐어요. 다시 연결하세요."
+
+#: src/messages.ts
+msgid "That Last.fm sign-in was cancelled or replaced."
+msgstr "Last.fm 로그인이 취소되었거나 바뀌었어요."
+
+#: src/messages.ts
+msgid "That Spotify link does not point to a track."
+msgstr "그 Spotify 링크는 노래로 연결되지 않아요."
+
+#: src/messages.ts
+msgid "That Spotify link does not point to an album."
+msgstr "그 Spotify 링크는 앨범으로 연결되지 않아요."
+
+#: src/messages.ts
+msgid "That Spotify link points to a track, not to an album."
+msgstr "그 Spotify 링크는 앨범이 아니라 노래로 연결돼요."
+
+#: src/messages.ts
+msgid "That Spotify link points to an album, not to a track."
+msgstr "그 Spotify 링크는 노래가 아니라 앨범으로 연결돼요."
+
+#: src/messages.ts
+msgid "That Spotify link points to something else."
+msgstr "그 Spotify 링크는 다른 것으로 연결돼요."
+
+#: src/messages.ts
+msgid "That Spotify match is not supported by the source track set."
+msgstr "그 Spotify 일치 항목은 Last.fm 노래와 맞지 않아요."
+
+#: src/dialogViews.tsx
+msgid "The app must have the Web API scope turned on in its dashboard settings."
+msgstr "앱의 Dashboard 설정에서 Web API가 켜져 있어야 해요."
+
+#: src/messages.ts
+msgid "The backup could not be read."
+msgstr "백업을 읽지 못했어요."
+
+#: src/messages.ts
+msgid "The backup could not be written."
+msgstr "백업을 저장하지 못했어요."
+
+#: src/messages.ts
+msgid "The batch name is invalid."
+msgstr "묶음 이름이 올바르지 않아요."
+
+#: src/messages.ts
+msgid "The browser could not be opened."
+msgstr "브라우저를 열지 못했어요."
+
+#: src/messages.ts
+msgid "The change could not be saved."
+msgstr "변경 사항을 저장하지 못했어요."
+
+#: src/messages.ts
+msgid "The change may have reached Spotify. Check before trying again."
+msgstr "변경 사항이 Spotify에 반영됐을 수 있어요. 확인한 후 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "The chosen recording is no longer available."
+msgstr "선택한 음원을 더 이상 사용할 수 없어요."
+
+#: src/messages.ts
+msgid "The importer does not respond. Close its window first."
+msgstr "가져오기 창이 응답하지 않아요. 먼저 그 창을 닫으세요."
+
+#: src/messages.ts
+msgid "The Last.fm review batch changed. Refresh before editing."
+msgstr "Last.fm 묶음이 바뀌었어요. 편집하기 전에 새로 고치세요."
+
+#: src/messages.ts
+msgid "The queue has changed. Try again."
+msgstr "재생 대기열이 바뀌었어요. 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "The saved Last.fm import belongs to a different account; it is suspended for safety."
+msgstr "저장된 Last.fm 가져오기는 다른 계정의 것이에요. 안전을 위해 멈춰 두었어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "The selected entries now share one Retune recording. Your Spotify library and local files are unchanged."
+msgstr "선택한 항목이 이제 하나의 Retune 음원을 함께 써요. Spotify 보관함과 로컬 파일은 바뀌지 않았어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "The selected tracks could not be loaded."
+msgstr "선택한 노래를 불러오지 못했어요."
+
+#: src/messages.ts
+msgid "The Spotify connection changed. Try again."
+msgstr "Spotify 계정이 바뀌었어요. 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "The Spotify Development Mode quota is used up. Try again after {time}."
+msgstr "Spotify Development Mode 할당량을 다 썼어요. {time} 이후 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "The Spotify Development Mode quota is used up. Try again after Spotify resets it."
+msgstr "Spotify Development Mode 할당량을 다 썼어요. Spotify가 초기화하면 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "The Spotify sign-in could not be read or saved."
+msgstr "Spotify 로그인 정보를 읽거나 저장하지 못했어요."
+
+#: src/messages.ts
+msgid "The Spotify sign-in has expired. Connect again."
+msgstr "Spotify 로그인이 만료됐어요. 다시 연결하세요."
+
+#: src/messages.ts
+msgid "The streaming quality has changed. Nothing was deleted."
+msgstr "스트리밍 음질이 바뀌었어요. 지운 것은 없어요."
+
+#: src/messages.ts
+msgid "The text is too long."
+msgstr "텍스트가 너무 길어요."
+
+#: src/dialogViews.tsx
+msgid "Theme"
+msgstr "테마"
+
+#: src/messages.ts
+msgid "There is nothing to review."
+msgstr "확인할 항목이 없어요."
+
+#: src/messages.ts
+msgid "These tracks changed while the dialog was open. Reload the merge preview and review the updated history."
+msgstr "창이 열려 있는 동안 이 노래들이 바뀌었어요. ‘미리 보기 다시 불러오기’를 누르고 업데이트된 기록을 확인하세요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "This action applies to the chosen recording only. Other merged Spotify recordings keep their current saved status."
+msgstr "이 작업은 선택한 음원에만 적용돼요. 병합된 다른 Spotify 음원의 저장 상태는 그대로예요."
+
+#: src/App.tsx
+msgid "This album has no Spotify tracks to open."
+msgstr "이 앨범에는 열 수 있는 Spotify 노래가 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "This album is done or ignored; nothing changed."
+msgstr "이 앨범은 완료되었거나 무시됐어요. 바뀐 것은 없어요."
+
+#: src/App.tsx
+msgid "This artist has no Spotify tracks to open."
+msgstr "이 아티스트에게는 열 수 있는 Spotify 노래가 없어요."
+
+#: src/messages.ts
+msgid "This backup was made by another version of Retune, which this one cannot read."
+msgstr "이 백업은 다른 버전의 Retune에서 만들어져 읽을 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "This batch failed and its choices are frozen."
+msgstr "이 묶음은 실패했고 선택이 고정되어 있어요."
+
+#: src/LastFmImporter.tsx
+msgid "This batch is out of the import queue and excluded from Accept All. Unarchive it to keep matching or import it."
+msgstr "이 묶음은 가져오기 대기열에서 빠졌고 ‘모든 가져오기 수락’에서도 제외돼요. 계속 일치시키거나 가져오려면 보관을 해제하세요."
+
+#: src/LastFmImporter.tsx
+msgid "This choice applies to all unlocked count merges"
+msgstr "이 선택은 잠기지 않은 모든 합산에 적용돼요"
+
+#: src/messages.ts
+msgid "This file is not a Retune backup, or it is damaged."
+msgstr "이 파일은 Retune 백업이 아니거나 손상됐어요."
+
+#: src/messages.ts
+msgid "This is unavailable after switching to album matches."
+msgstr "앨범 후보로 바꾼 뒤에는 사용할 수 없어요."
+
+#: src/messages.ts
+msgid "This is unavailable for this kind of batch."
+msgstr "이런 종류의 묶음에서는 사용할 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "This Last.fm release started with one Spotify match. Added Spotify albums can narrow and rerank its track choices."
+msgstr "이 Last.fm 발매작은 처음에 Spotify 일치 항목이 하나였어요. Spotify 앨범을 추가하면 노래 선택지를 좁히고 다시 정렬할 수 있어요."
+
+#: src/messages.ts
+msgid "This Last.fm review batch is already queued for application."
+msgstr "이 Last.fm 묶음은 이미 적용 대기 중이에요."
+
+#: src/LastFmImporter.tsx
+msgid "This may take a few moments."
+msgstr "잠시 걸릴 수 있어요."
+
+#: src/messages.ts
+msgid "This playlist contains items Retune does not support."
+msgstr "이 플레이리스트에는 Retune이 지원하지 않는 항목이 있어요."
+
+#: src/App.tsx
+msgid "This playlist has no enabled, playable tracks."
+msgstr "이 플레이리스트에는 체크된 재생 가능한 노래가 없어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "This recording is not individually saved in Spotify."
+msgstr "이 음원은 Spotify에 개별 저장되어 있지 않아요."
+
+#: src/messages.ts
+msgid "This Retune build cannot use Last.fm because its app identity was rejected."
+msgstr "앱 식별 정보가 거부되어 이 버전의 Retune은 Last.fm을 사용할 수 없어요."
+
+#: src/messages.ts
+msgid "This revision of the review list has expired."
+msgstr "확인 목록이 그사이에 바뀌었어요. 다시 열어 주세요."
+
+#: src/messages.ts
+msgid "This shadow belongs to another Spotify account."
+msgstr "이 미러는 다른 Spotify 계정의 것이에요."
+
+#: src/LastFmImporter.tsx
+msgid "This source track cannot be selected."
+msgstr "이 Last.fm 노래는 선택할 수 없어요."
+
+#: src/LastFmImporter.tsx
+msgid "This source track is already done or ignored."
+msgstr "이 Last.fm 노래는 이미 완료되었거나 무시됐어요."
+
+#: src/messages.ts
+msgid "This Spotify target's play-count strategy is locked after import."
+msgstr "이 Spotify 일치 항목의 집계 방식은 가져온 뒤 잠겨요."
+
+#: src/App.tsx
+msgid "This track can’t be played because its source isn’t supported."
+msgstr "지원하지 않는 형식이라 이 노래를 재생할 수 없어요."
+
+#: src/messages.ts
+msgid "This track has no merge to undo."
+msgstr "이 노래에는 취소할 병합이 없어요."
+
+#: src/messages.ts
+msgid "This track is no longer in Removed tracks."
+msgstr "이 노래는 더 이상 ‘제거한 노래’에 없어요."
+
+#: src/messages.ts
+msgid "This track is not from Spotify."
+msgstr "이 노래는 Spotify에서 온 것이 아니에요."
+
+#: src/LastFmImporter.tsx
+msgid "This will save <0>{trackEntities, plural, one {# track entity} other {# track entities}}</0> and <1>{albumEntities, plural, one {# album entity} other {# album entities}}</1> using the current choices."
+msgstr "현재 선택으로 <0>{trackEntities, plural, other {노래 #곡}}</0>과 <1>{albumEntities, plural, other {앨범 #개}}</1>를 저장해요."
+
+#: src/labels.ts
+msgid "Time"
+msgstr "시간"
+
+#. The name of a track
+#: src/trackDecisionDialogs.tsx
+msgid "Title"
+msgstr "이름"
+
+#: src/LastFmImporter.tsx
+msgid "Toggle whole-album import or select a source row"
+msgstr "앨범 전체 가져오기 전환 또는 Last.fm 행 선택"
+
+#. Column heading: number of the track on its album
+#: src/App.tsx
+msgid "Track"
+msgstr "트랙"
+
+#: src/spotifyViews.tsx
+#: src/ui.ts
+msgid "Track · {name}"
+msgstr "노래 · {name}"
+
+#. In place of the name of a track
+#: src/LastFmImporter.tsx
+msgid "Track {number}"
+msgstr "트랙 {number}"
+
+#: src/LastFmImporter.tsx
+msgid "Track + album in library"
+msgstr "노래 + 앨범이 보관함에 있음"
+
+#: src/LastFmImporter.tsx
+msgid "Track A–Z"
+msgstr "노래 A–Z"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Track and artist"
+msgstr "노래 및 아티스트"
+
+#: src/LastFmImporter.tsx
+msgid "Track in library"
+msgstr "보관함에 있는 노래"
+
+#: src/LastFmImporter.tsx
+msgid "Track library metadata"
+msgstr "보관함의 노래 정보"
+
+#: src/LastFmImporter.tsx
+msgid "Track match state is shown above."
+msgstr "노래의 일치 상태는 위에 나와 있어요."
+
+#: src/LastFmImporter.tsx
+msgid "Track order"
+msgstr "노래 순서"
+
+#. How often the tracks of an album were played
+#: src/LastFmImporter.tsx
+msgid "Track plays: {count}"
+msgstr "노래 재생 횟수: {count}"
+
+#: src/dialogViews.tsx
+msgid "Track Rating"
+msgstr "노래 별점"
+
+#. In place of the album of a suggested track
+#: src/LastFmImporter.tsx
+msgid "Track result"
+msgstr "개별 노래"
+
+#: src/App.tsx
+msgid "Track totals unavailable"
+msgstr "합계를 볼 수 없음"
+
+#: src/libraryViews.tsx
+#: src/spotifySearch.ts
+msgid "Tracks"
+msgstr "노래"
+
+#: src/LastFmImporter.tsx
+msgid "Tracks from selected album matches"
+msgstr "선택한 앨범 후보의 노래"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Tracks merged"
+msgstr "노래 병합됨"
+
+#: src/App.tsx
+msgid "Tracks unavailable in Retune"
+msgstr "Retune에서 쓸 수 없는 노래"
+
+#: src/labels.ts
+msgid "Tracks without genre metadata"
+msgstr "장르 정보가 없는 노래"
+
+#: src/LastFmImporter.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Try again"
+msgstr "다시 시도해 주세요."
+
+#: src/LastFmImporter.tsx
+msgid "Unarchive Batch"
+msgstr "보관 해제"
+
+#: src/LastFmImporter.tsx
+msgid "Unarchive that batch before resuming it."
+msgstr "다시 시작하기 전에 그 묶음의 보관을 해제하세요."
+
+#: src/dialogViews.tsx
+#: src/labels.ts
+#: src/trackDecisionDialogs.tsx
+msgid "Uncategorized"
+msgstr "카테고리 없음"
+
+#: src/labels.ts
+msgid "Uncheck to skip during sequential playback"
+msgstr "체크를 해제하면 연속 재생에서 건너뛰어요"
+
+#. How a release compares to the one on Last.fm is not known
+#: src/LastFmImporter.tsx
+msgid "Unclassified"
+msgstr "미분류"
+
+#: src/LastFmImporter.tsx
+msgid "Undecided rows use their best match. Sum is the default for each fuzzy target unless you chose another strategy. Retune applies this page by page and keeps partial progress if you leave or stop."
+msgstr "정하지 않은 행에는 가장 잘 맞는 항목이 쓰여요. 다른 방식을 고르지 않으면 불확실한 항목마다 ‘합계’가 적용돼요. Retune은 페이지 단위로 적용하고, 도중에 멈춰도 진행 상황을 남겨요."
+
+#: src/dialogViews.tsx
+msgid "Undo last merge"
+msgstr "마지막 병합 취소"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Undo merge"
+msgstr "병합 취소"
+
+#. Button: stop following the playlist
+#: src/App.tsx
+msgid "Unfollow"
+msgstr "팔로우 취소"
+
+#: src/App.tsx
+msgid "Unfollow Playlist?"
+msgstr "플레이리스트 팔로우를 취소할까요?"
+
+#: src/App.tsx
+msgid "Unfollow Playlist…"
+msgstr "플레이리스트 팔로우 취소…"
+
+#. In place of a date
+#: src/dialogViews.tsx
+msgid "Unknown"
+msgstr "알 수 없음"
+
+#: src/messages.ts
+msgid "Unknown Last.fm import review batch."
+msgstr "알 수 없는 Last.fm 묶음이에요."
+
+#: src/messages.ts
+msgid "Unknown playlist."
+msgstr "알 수 없는 플레이리스트예요."
+
+#: src/App.tsx
+msgid "Unknown Track"
+msgstr "알 수 없는 노래"
+
+#. A track without a match
+#: src/LastFmImporter.tsx
+msgid "Unmapped"
+msgstr "일치 안 함"
+
+#. How sure a match is
+#: src/LastFmImporter.tsx
+msgid "Unmatched"
+msgstr "일치 안 함"
+
+#: src/LastFmImporter.tsx
+msgid "Unmerge {track}"
+msgstr "합산 해제: {track}"
+
+#: src/LastFmImporter.tsx
+msgid "Unmerge all"
+msgstr "모두 해제"
+
+#: src/viewShared.tsx
+msgid "Unrated"
+msgstr "별점 없음"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Unsave this individual recording in Spotify and move its Retune entry to Removed tracks. Its metadata and history are preserved."
+msgstr "이 음원을 Spotify 저장 목록에서 빼고 Retune 항목을 ‘제거한 노래’로 옮겨요. 정보와 기록은 남아요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "Unsave this individual recording in Spotify. Other saved sources still supply the Retune entry, so it will remain in the library and be excluded from sequential playback."
+msgstr "이 음원을 Spotify 저장 목록에서 빼요. 다른 저장 출처가 있어서 Retune 항목은 보관함에 남고, 연속 재생에서는 건너뛰어요."
+
+#: src/App.tsx
+msgid "Updated {updated}"
+msgstr "업데이트: {updated}"
+
+#: src/trackDecisionDialogs.tsx
+msgid "Use {name} from {album}"
+msgstr "{album}의 {name} 사용"
+
+#. The highest play count is used
+#: src/LastFmImporter.tsx
+msgid "Use highest"
+msgstr "최댓값 사용"
+
+#: src/LastFmImporter.tsx
+msgid "Use Import full album on each match to choose full albums."
+msgstr "앨범 전체를 고르려면 각 일치 항목에서 ‘앨범 전체 가져오기’를 사용하세요."
+
+#: src/LastFmImporter.tsx
+msgid "Use This Album"
+msgstr "이 앨범 사용"
+
+#: src/LastFmImporter.tsx
+msgid "Use This Track"
+msgstr "이 노래 사용"
+
+#: src/dialogViews.tsx
+msgid "Uses the running Spotify desktop app."
+msgstr "실행 중인 Spotify 데스크톱 앱을 사용해요."
+
+#. Streaming quality
+#: src/dialogViews.tsx
+msgid "Very High"
+msgstr "매우 높음"
+
+#: src/spotifyViews.tsx
+msgid "View {name}"
+msgstr "{name} 보기"
+
+#: src/libraryViews.tsx
+msgid "View album in Spotify"
+msgstr "Spotify에서 앨범 보기"
+
+#: src/libraryViews.tsx
+msgid "View artist albums in Spotify"
+msgstr "Spotify에서 아티스트 앨범 보기"
+
+#: src/App.tsx
+msgid "Volume"
+msgstr "음량"
+
+#: src/messages.ts
+msgid "Volume was saved, but could not be applied: {cause}"
+msgstr "음량은 저장됐지만 적용되지 않았어요: {cause}"
+
+#: src/dialogViews.tsx
+msgid "Web API enabled"
+msgstr "Web API 켜짐"
+
+#: src/LastFmImporter.tsx
+msgid "WHAT I’M IMPORTING"
+msgstr "내가 가져오는 것"
+
+#: src/LastFmImporter.tsx
+msgid "WHAT LAST.FM SUPPLIED"
+msgstr "LAST.FM이 준 것"
+
+#: src/messages.ts
+msgid "What was synced from Spotify could not be loaded."
+msgstr "Spotify에서 동기화한 내용을 불러오지 못했어요."
+
+#: src/dialogViews.tsx
+msgid "When finished"
+msgstr "끝까지 재생했을 때"
+
+#: src/App.tsx
+#: src/dialogViews.tsx
+#: src/trackDecisionDialogs.tsx
+msgid "Working…"
+msgstr "처리 중…"
+
+#: src/dialogViews.tsx
+msgid "Yes"
+msgstr "예"
+
+#: src/LastFmImporter.tsx
+msgid "You accepted this batch, but it hasn’t been saved yet. Retune will keep retrying it, or you can retry it now."
+msgstr "이 묶음을 수락했지만 아직 저장되지 않았어요. Retune이 계속 다시 시도하며, 지금 바로 다시 시도할 수도 있어요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "You can also undo this merge later from Get Info."
+msgstr "이 병합은 나중에 ‘정보 가져오기’에서도 취소할 수 있어요."
+
+#: src/LastFmImporter.tsx
+msgid "You can close this window; Retune will resume the queue after a restart."
+msgstr "이 창을 닫아도 돼요. 다시 시작하면 Retune이 대기열을 이어 가요."
+
+#: src/LastFmImporter.tsx
+msgid "You can leave this running — Retune keeps playing, and Spotify is contacted only when you open a review batch."
+msgstr "이대로 두어도 돼요. Retune은 계속 재생하고, Spotify에는 묶음을 열 때만 연락해요."
+
+#: src/trackDecisionDialogs.tsx
+msgid "You chose a different recording. Playback will use “{trackName}” ({duration})."
+msgstr "다른 음원을 골랐어요. 재생할 음원: “{trackName}”({duration})"
+
+#: src/LastFmImporter.tsx
+msgid "You combined these Last.fm batches. Added Spotify albums constrain and rerank all of their track choices together."
+msgstr "이 Last.fm 묶음들을 합쳤어요. Spotify 앨범을 추가하면 모든 노래 선택지를 함께 좁히고 다시 정렬해요."
+
+#: src/spotifyViews.tsx
+msgid "Your cached library is unchanged. Try another network or VPN, then retry."
+msgstr "캐시된 보관함은 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 시도해 주세요."
+
+#: src/LastFmImporter.tsx
+msgid "Your import queue is unchanged. Try again."
+msgstr "가져오기 대기열은 바뀌지 않았어요. 다시 시도해 주세요."
+
+#: src/messages.ts
+msgid "Your Last.fm session expired. Reconnect Last.fm to resume scrobbling."
+msgstr "Last.fm 세션이 만료됐어요. 스크로블을 계속하려면 Last.fm을 다시 연결하세요."
+
+#: src/libraryViews.tsx
+msgid "Your library is empty"
+msgstr "보관함이 비어 있어요"
+
+#: src/messages.ts
+msgid "Your own playlists already sync with Retune."
+msgstr "내 플레이리스트는 이미 Retune과 동기화돼요."
+
+#: src/LastFmImporter.tsx
+msgid "Your review batches will appear when they’re ready."
+msgstr "확인할 묶음은 준비되는 대로 나타나요."
+
+#: src/spotifyViews.tsx
+msgid "Your search results are unchanged. Try another network or VPN, then retry."
+msgstr "검색 결과는 바뀌지 않았어요. 다른 네트워크나 VPN으로 다시 시도해 주세요."
+
+#: src/dialogViews.tsx
+msgid "Your Spotify library access remains connected."
+msgstr "Spotify 보관함 접근은 계속 연결되어 있어요."
+
+#. Play counts are ignored
+#: src/LastFmImporter.tsx
+msgid "Zero"
+msgstr "0"

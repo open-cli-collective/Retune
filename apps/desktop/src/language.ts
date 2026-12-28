@@ -21,6 +21,7 @@ export const languages: Readonly<Record<string, readonly [name: string, catalog:
   es: ['Español', () => import('./locales/es.po')],
   it: ['Italiano', () => import('./locales/it.po')],
   ja: ['日本語', () => import('./locales/ja.po')],
+  ko: ['한국어', () => import('./locales/ko.po')],
   ...(import.meta.env.DEV && { 'en-XA': ['Pseudo (en-XA)', () => import('./locales/pseudo.ts')] }),
 }
 
