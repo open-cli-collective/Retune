@@ -258,16 +258,19 @@ usable while signed out of Last.fm or Spotify.
 - Built-in Spotify uses librespot with the stored reusable playback credential,
   a login5 preflight, normalization, gapless playback,
   compressed-audio read-ahead, and an app-data audio cache. Its quality tiers
-  are Normal (96 kbps), High (160 kbps), and Very High (320 kbps). librespot
-  fixes the cache limit when a session starts, so a new limit recreates the
-  session like other audio settings. Opening the cache trims it. A lowered
+  are Normal (96 kbps), High (160 kbps), and Very High (320 kbps). A new cache
+  limit recreates the session like other audio settings. Opening the cache trims it. A lowered
   limit is applied directly when no session does so. Clearing
-  deletes files through the live session's cache, so its eviction accounting
+  uses the same cache as live sessions and outstanding writers, so eviction accounting
   stays correct and playback continues from the already open file. Opening,
-  clearing and trimming run one at a time. Each played track's file IDs are
+  clearing and trimming run one at a time. Without a live cache, clearing
+  counts retained files during the same visit. With one, the player checks
+  usage again afterward to include files published during the clear. Each
+  played track's file IDs are
   recorded with the quality settings that play them, so that files for other
-  settings can be cleared on their own. A cache holding symlinks is not
-  used, because eviction would follow them.
+  settings can be cleared on their own. The same traversal collects file
+  IDs and builds librespot's eviction queue. A symlink or scan error disables
+  the cache before any eviction. The inventory reflects files before pruning.
 - Spotify Connect controls the active Spotify device through the Web API and
   polls its state. Queue requests read at most 200 URIs directly from active
   playback order. Longer runs start at the requested position with offset zero.
@@ -392,6 +395,37 @@ This needs no timer. The downloader still withholds the last batch until
 the response ends cleanly. The decoded queue remains about half a second
 so pause, seek, and track changes stay responsive.
 
+When play starts or resumes, an Ogg page may already be in the decoder.
+Waiting for the next read can leave too little time to refill. The fork
+starts the same asynchronous window early when the measured response
+delay consumes the startup budget after applying the prefetch factor.
+It also starts early if measured throughput falls below twice the
+nominal byte rate and less than one nominal second remains downloaded
+at the reader. Without a response measurement it waits for the next
+read. Preload hints alone do not trigger this window.
+
+Pausing stops the downloader from filling the rest of the file on its
+own. Outstanding ranges can still finish, and a seek while paused can
+request a new playback window. An immediately queued resume keeps the
+same download policy. A paused track may therefore take longer to become
+a complete cache hit, especially if connectivity drops before resuming.
+
+If a foreground Ogg open has already taken 80 ms when its headers arrive,
+the fork also requests the last 65,307 bytes (one maximum-size Ogg page).
+This overlaps the decoder's end probe with the prefix and any outstanding
+key request. No timer delays a fast open. Cache hits, small files whose
+ranges would overlap, passthrough, preload hints and selections replacing
+another pending load skip this optimization. A switch after the request
+starts can still waste up to one tail. The ordinary range checks, retry
+and cancellation rules apply.
+
+During preparation, the fork measures how many bytes the reader uses
+between jumps. After a probe consumes at least one minimum request, a
+new, unreserved probe can request that span plus a quarter block, up to
+two blocks and the end of the file. This applies only when the measured
+throughput times the estimated round trip covers at least three eighths
+of a minimum block. Streaming reads keep the ordinary playback window.
+
 The AP session and player have separate lifetimes. If the session becomes
 invalid, Retune leaves current playback alone. Before the next Spotify load or
 preload, it reconnects the session and installs it on the existing player,
@@ -433,7 +467,10 @@ the output immediately on pause. The player passes an explicit pause to
 the sink so it keeps its queue even when a rapid resume has already released
 the hold. If Play is already next in the command queue when the player
 receives Pause during playback, it reports both transitions without stopping
-the device. It never waits for a possible resume. A natural stop drains
+the device. It never waits for a possible resume. Selecting another Spotify
+track while paused keeps the device silent until the player discards the old
+queue and starts the replacement. A pause during loading also pauses a sink
+left running by a gapless transition. A natural stop drains
 the last samples. The player discards the queue on its decoder thread
 before seeking. This keeps a delayed caller from discarding the first
 samples at the new position.
@@ -443,6 +480,9 @@ For built-in Spotify, Retune sends interactive seeks through the fork’s
 a pending position and wake a decoder blocked on a missing range. A new
 seek can reuse the stream and downloaded bytes. The fetcher prioritizes
 the first missing byte even if an earlier read already reserved that range.
+The downloader merges adjacent pending ranges, serves the urgent byte,
+then follows the playback cursor before returning to earlier holes.
+An interrupted response gives back only its unpublished suffix.
 Predictive preload hints allow cancellation across a press and release.
 A manual switch, interactive seek or stop can also wake an ordinary packet
 read waiting for network data. Pause, resume and automatic loads preserve
@@ -451,7 +491,12 @@ PCM on the player thread. Natural completion still drains the final samples.
 Stopping releases speculative downloads as well as the current decoder.
 Manual replacements can supersede a replay that is still seeking. The player
 still publishes one request ID per load so the reducer can match each intent.
-A subsequent scrub applies to the selected track and keeps its load alive.
+A scrub during startup keeps that ID. A repeat selection of the same URI
+can reuse the opening stream while binding a new intent. Only the worker
+owns the decoder. It accepts a new starting position while opening, and can
+interrupt an uncached Spotify seek until it commits the result. After that,
+a different target needs fresh positioning. Failed opens can retry. Changing
+the session invalidates speculative work from the old credentials.
 Both frontends share this behavior through retune-app. Spotify Connect
 and local files keep their own seek paths.
 

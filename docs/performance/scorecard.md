@@ -498,6 +498,79 @@ These separate experiments stay outside the fixed interaction totals.
 - With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
 - With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
 
+### [#245](https://github.com/open-cli-collective/Retune/pull/245) · Spotify streaming and cache follow-up
+
+Retune `8c5cdd02` → `66853be7`, [librespot 4063529 → 2934cc0](https://github.com/rianjs/librespot/compare/4063529...2934cc0). The [experiment report](audio-cache.md) has the four direct comparisons, profiles, controls, individual commits and tradeoffs. These supplemental measurements overlap the next section and stay outside the fixed totals.
+
+| Operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Ordinary open, 160 ms response | 509.86 ms | 446.63 ms | 12.4% |
+| Repeat selection during opening, same link | 512.54 ms | 266.44 ms | 48.0% |
+| Five startup seeks, 55 ms response | 1,399.78 ms | 909.15 ms | 35.1% |
+| Requests for that burst | 20 | 11 | 45.0% |
+| Five startup seeks, delayed metadata and key | 1,165.66 ms | 600.33 ms | 48.5% |
+| Bytes sent during a five-second pause, 55 ms response | 8,123,810 | 279,325 | 96.6% |
+| Mean requests through cache completion after four seeks | 83 | 56 | 32.5% |
+| Inventory and index, 10,000 files, directory-entry metadata reuse and path moves | 30.51 ms | 23.87 ms | 21.8% |
+
+The first five rows use both measured endpoint builds with a shared loopback bandwidth limit and a silent Retune sink. The remaining rows isolate changes. An ordinary 55 ms open remained flat at 183.80 → 185.44 ms. During two pairs of full-file seek runs, short callbacks in the eight post-seek windows fell from 110 to zero. Mean time to the first post-seek write was flat. Pausing delays full cache completion, and a speculative end-page read can cost extra bytes on a skipped track.
+
+In the first three seconds, 27 of 40 constrained starts on the original fork had at least one short callback (185 total). Immediately before the final refill fix, 29 of 40 did (226 total). The measured build at `2934cc0` had zero in 40. The fast control had zero in ten on each revision. The original runs were separate. The latter two alternated. A 360 ms skip on the 180 / 95 ms profile cost one additional request and 8 KiB. The measured build at `2934cc0` completed a six-minute track with repeated three-second outages and eight pauses, then replayed from a byte-identical cache without another request.
+
+### [#245](https://github.com/open-cli-collective/Retune/pull/245) · Reusing Spotify opens and keeping cache accounting consistent
+
+Retune `8c5cdd02` → `a4b617ce` and [librespot 4063529 → 03b49c1](https://github.com/rianjs/librespot/compare/4063529...03b49c1). Exploratory release runs on Apple Silicon, AC power, with other build, VM and indexing activity. These supplemental measurements share work with other rows and stay outside the fixed totals.
+
+| Cold operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Same-track hint during opening, target bytes sent | 261,686 | 130,843 | 50.0% |
+| Second selection while opening, 55 ms response delay | 185.94 ms | 125.91 ms | 32.3% |
+| Five startup seeks, 55 ms response delay | 1,382.39 ms | 1,130.09 ms | 18.3% |
+| Same burst, target range requests | 20 | 15 | 25.0% |
+| Second selection while opening, 160 ms response delay | 502.02 ms | 335.31 ms | 33.2% |
+| Five startup seeks, 160 ms response delay | 3,456.18 ms | 3,097.57 ms | 10.4% |
+| Five startup seeks, delayed metadata and key | 1,196.03 ms | 850.09 ms | 28.9% |
+| Five startup seeks, 300 ms response delay | 6,727.51 ms | 6,083.86 ms | 9.6% |
+
+The release harness drove the fork's player with Retune's sink, resampler and silent 48 kHz consumer. A loopback HTTP range server supplied six minutes of seeded noise. Measure from the second selection or first scrub until the first observed sink write after the target Playing event. This excludes UI and physical device latency. A burst targets 40, 60, 80, 100 and 137 seconds, 42 ms apart. The two playback builds used the same harness, differing in the player through `09b6cf0`. Retune already filters most active hints, so the first row primarily covers direct player callers.
+
+Medians of 13, 9, 9 and 5 alternating pairs respectively. Response delay / pacing per 8 KiB / time before acting were 55/4/55, 160/11/165, 30/3/140 and 300/26/410 ms. The third profile also added 85 ms of metadata work and a 180 ms key response. Ordinary cold selections showed no clear gain. They took 182.41 → 184.06 ms and 496.03 → 504.55 ms in the first two profiles. The first attempted fix locked the destination too early and increased bytes in the 55 ms burst. Interrupting the worker's seek through handoff kept a single opening request and reduced median target traffic from 695.8 to 687.8 KiB.
+
+Correctness checks included five request boundaries and eight destination positions. Across 40 groups the first five decoded packet timestamps, lengths and sample hashes agreed with the reference, including a return to the original target. Switch and stop cases emitted no stale target packets. Tests targeting the eighth and eleventh requests originally fired after the initial position was already playing. Those cases were excluded and repeated at an initial position still seeking at both boundaries. A separate run of 240 two-second synthetic tracks with repeated hints and 400 ms handoffs consumed all 46,543,936 samples with zero short buffers.
+
+A seek during opening no longer announces a second request ID. Selecting another track from pause also keeps the old queue muted until the cut. With 0/2/20 ms injected between caller release and dispatch, the baseline silent callback took old samples in 0/3/12 of 12 switches respectively. The paired fix in `03b49c1` and `a4b617ce` had zero in all three groups. The injected delay models an adverse scheduling window. Its frequency in ordinary use is unknown.
+
+| Cache operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Eviction index, 10,000 synthetic paths | 4,098,416 B | 2,442,424 B | 40.4% |
+| Insert those paths, index only | 3.535 ms | 1.395 ms | 60.5% |
+| Open directory and collect 10,000 IDs | 34.950 ms | 30.598 ms | 12.5% |
+| Read 10,000 quality records | 1.166 ms | 0.403 ms | 65.4% |
+| Read 50,000 quality records | 5.691 ms | 2.090 ms | 63.3% |
+| Clear 41 of 4,096 files and count survivors, no live session | 18.028 ms | 12.589 ms | 30.2% |
+
+The index benchmark used 21 alternating pairs with the extracted eviction structure and a counting allocator. Bytes are live allocation requests for the structure alone. The directory test used the actual cache and inventory modules, 256 buckets of empty files, seven alternating runs of 15 warm scans. Quality reads used seven alternating runs of 13 reads per size with deterministic mixed IDs. A 50,000-record read took 3.320 ms after just the ID change. Reserving space and reading rows directly brought it to 2.090 ms. No change to the file format, generation checks or syncs. Clearing used five pairs of five trials. The live path still rescans so it can include concurrent publications.
+
+Four concurrent publishers raced across four IDs with a 4,000-byte cache limit. In three pairs of 200 trials, stale index totals fell from 376/600 to 0/600. Ordering final renames and removals increased median time for 200 contested trials from 764 to 999 ms. Ordinary operations stayed close in 15 pairs of 128 samples on a sparse 8 MiB download with a separate open reader. Median publication took 112.1 → 113.0 µs, a cache hit 10.17 → 10.27 µs and removal 683.1 → 683.6 µs. The lock excludes payload copies and cache hits.
+
+### [#245](https://github.com/open-cli-collective/Retune/pull/245) · Spotify audio cache publication and quality tracking
+
+Retune `d530c0c4` → `5146482d` with [librespot e18adbf → 4063529](https://github.com/rianjs/librespot/compare/e18adbf...4063529). These background operations stay outside the fixed interaction totals.
+
+| Operation | Before (ms) | After (ms) | Time saved |
+| --- | ---: | ---: | ---: |
+| Publish 1 MiB | 1.025 | 0.143 | 86.0% |
+| Publish 8 MiB | 5.132 | 0.119 | 97.7% |
+| Publish 32 MiB | 21.335 | 0.149 | 99.3% |
+| Open a 10,000-file audio cache | 43.167 | 35.841 | 17.0% |
+| Add a quality record to 100 IDs | 8.997 | 8.059 | 10.4% |
+| Add a quality record to 10,000 IDs | 17.039 | 8.968 | 47.4% |
+| Add a quality record to 50,000 IDs | 50.977 | 8.969 | 82.4% |
+
+Release builds on Apple Silicon, AC power, temporary directories, concurrent build and VM activity. Exploratory median of run medians with alternating order. The publication comparison used three pairs of 13 samples per size, with the playback reader still open. It measures the synchronous cache operation on the same volume, excluding download, scheduling and file verification. An atomic move avoids a full payload copy. If moving fails, the cache still copies the payload into a staging file before replacement.
+
+Five Retune pairs used 11 opens per run (10,000 empty entries across 256 buckets, warm filesystem, no eviction) and 21 additions per starting size. Each addition changed one file ID. The first addition upgrades the old snapshot. The rest write a bounded set of new IDs. At 50,000 IDs, those 21 saves serialize 2,159,451 bytes instead of 45,159,933, based on the record layout. This excludes filesystem metadata. Full snapshots also occur on compaction, pruning or expanding the mask of a shared snapshot entry. All writes preserve file and parent synchronization.
+
 ### [#231](https://github.com/open-cli-collective/Retune/pull/231) · Interactive Spotify seeks and track changes
 
 [librespot changes](https://github.com/rianjs/librespot/compare/def6853...e18adbf) with Retune `0afe241a` → `36dd46c4`. These are exploratory measurements on battery with other processes active. They stay outside the fixed interaction totals.
