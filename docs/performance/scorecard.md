@@ -498,6 +498,25 @@ These separate experiments stay outside the fixed interaction totals.
 - With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
 - With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
 
+### Spotify streaming and cache follow-up
+
+Retune `8c5cdd02` → `66853be7`, [librespot 4063529 → 2934cc0](https://github.com/rianjs/librespot/compare/4063529...2934cc0). The [experiment report](audio-cache.md) has the four direct comparisons, profiles, controls, individual commits and tradeoffs. These supplemental measurements overlap the next section and stay outside the fixed totals.
+
+| Operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Ordinary open, 160 ms response | 509.86 ms | 446.63 ms | 12.4% |
+| Repeat selection during opening, same link | 512.54 ms | 266.44 ms | 48.0% |
+| Five startup seeks, 55 ms response | 1,399.78 ms | 909.15 ms | 35.1% |
+| Requests for that burst | 20 | 11 | 45.0% |
+| Five startup seeks, delayed metadata and key | 1,165.66 ms | 600.33 ms | 48.5% |
+| Bytes sent during a five-second pause, 55 ms response | 8,123,810 | 279,325 | 96.6% |
+| Mean requests through cache completion after four seeks | 83 | 56 | 32.5% |
+| Inventory and index, 10,000 files, directory-entry change alone | 30.51 ms | 23.87 ms | 21.8% |
+
+The first five rows use both endpoint builds with a shared loopback bandwidth limit and a silent Retune sink. The remaining rows isolate changes. An ordinary 55 ms open remained flat at 183.80 → 185.44 ms. During two pairs of full-file seek runs, short callbacks in the eight post-seek windows fell from 110 to zero. Mean time to the first post-seek write was flat. Pausing delays full cache completion, and a speculative end-page read can cost extra bytes on a skipped track.
+
+In the first three seconds, 27 of 40 constrained starts on the original fork had at least one short callback (185 total). Immediately before the final refill fix, 29 of 40 did (226 total). The pinned build had zero in 40. The fast control had zero in ten on each revision. The original runs were separate. The latter two alternated. A 360 ms skip on the 180 / 95 ms profile cost one additional request and 8 KiB. The pinned build completed a six-minute track with repeated three-second outages and eight pauses, then replayed from a byte-identical cache without another request.
+
 ### Reusing Spotify opens and keeping cache accounting consistent
 
 Retune `8c5cdd02` → `a4b617ce` and [librespot 4063529 → 03b49c1](https://github.com/rianjs/librespot/compare/4063529...03b49c1). Exploratory release runs on Apple Silicon, AC power, with other build, VM and indexing activity. These supplemental measurements share work with other rows and stay outside the fixed totals.
