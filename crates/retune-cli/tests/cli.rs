@@ -105,7 +105,7 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     assert_eq!(ask("tracks 'open")["error"], "Unfinished quote.");
     assert_eq!(
         ask("track 5"),
-        json!({ "error": "unknown track id 5", "code": "other" })
+        json!({ "error": "unknown track id 5", "code": "track-not-in-library" })
     );
     ask(r#"settings set '{"language":"pt-BR"}'"#);
     assert_eq!(ask("settings show")["language"], "pt-BR");

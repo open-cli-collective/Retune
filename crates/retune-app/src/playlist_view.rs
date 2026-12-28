@@ -1,6 +1,7 @@
 //! Playlist membership, catalog references and fallback metadata for any host.
 use crate::{
     library_view::{rating_view, RatingView},
+    message::{MessageCode, UserMessage},
     playlists,
 };
 use retune_core::model::SourceId;
@@ -118,12 +119,12 @@ pub fn playlist_track_views<'a>(
     id: &str,
     source: Option<SourceId>,
     preview: impl FnOnce(&[PlaylistRow<'a>]),
-) -> Result<Vec<PlaylistRow<'a>>, String> {
+) -> Result<Vec<PlaylistRow<'a>>, UserMessage> {
     let playlist = playlists
         .playlists
         .iter()
         .find(|playlist| playlist.id == id)
-        .ok_or_else(|| format!("Unknown playlist {id}"))?;
+        .ok_or(MessageCode::PlaylistNotFound)?;
     // Consume metadata only as far as needed for the visible prefix. Keep
     // the first occurrence even for duplicates and reordered playlists.
     let mut metadata = playlist.spotify_tracks.iter().peekable();

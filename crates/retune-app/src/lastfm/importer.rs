@@ -151,11 +151,12 @@ pub async fn history_cutoff(
                     .lastfm_scrobbling_profile
                     .as_ref()
                     .map(|profile| profile.started_at)
-                    .ok_or_else(|| "Could not establish the Last.fm history cutoff.".to_string())
+                    .ok_or_else(|| "Could not establish the Last.fm history cutoff.".into())
             },
             |_, _| Ok(()),
         )
-        .await?;
+        .await
+        .map_err(|error| error.message)?;
     Ok(cutoff)
 }
 

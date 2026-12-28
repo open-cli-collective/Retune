@@ -14,7 +14,7 @@ use std::{
 
 struct Policy;
 impl WritePolicy for Policy {
-    fn ensure_allowed(&self) -> Result<(), String> {
+    fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
         Ok(())
     }
     fn mark_recovery_required(&self) {

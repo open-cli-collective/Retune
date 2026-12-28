@@ -310,7 +310,9 @@ impl Service {
             drop(persistence_gate);
             return Ok(());
         }
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         let session_pending = self.session_writes.pending.lock().await.is_some();
         let review_pending = *self.review_writes.pending.lock().await;
         if session_pending
@@ -707,7 +709,9 @@ impl Service {
             return Ok(LastFmMappings::default());
         }
         if mappings.dormant {
-            self.restore_mutations.ensure_allowed()?;
+            self.restore_mutations
+                .ensure_allowed()
+                .map_err(|error| error.message)?;
             let mut active = mappings.clone();
             active.dormant = false;
             if let Err(error) = self
@@ -777,7 +781,9 @@ impl Service {
         let current_sync = Arc::clone(&self.sync_state);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
-        restore_mutations.ensure_allowed()?;
+        restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         crate::tasks::spawn(async move {
             let _sync_gate = sync_gate.lock_owned().await;
             let recovered = match crate::tasks::spawn_blocking(move || {
@@ -846,7 +852,9 @@ impl Service {
         if session_unchanged && previous_mappings == next_mappings {
             return Ok(result);
         }
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         let transaction = ReviewTransaction::new(Some(next_session), next_mappings);
         let files = self.review_files();
         let current_session = Arc::clone(&self.session);
@@ -917,7 +925,9 @@ impl Service {
             drop(persistence_gate);
             return Ok(result);
         }
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         self.store.require_full_checkpoint();
         self.session
             .lock()
@@ -941,7 +951,9 @@ impl Service {
             .recover_pending_review_transaction(persistence_gate)
             .await?;
         let current = self.mappings.lock().await.clone();
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         if current
             .lastfm_username
             .as_deref()
@@ -974,7 +986,9 @@ impl Service {
             .recover_pending_review_transaction(persistence_gate)
             .await?;
         let current = Arc::clone(&self.mappings).lock_owned().await;
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         Ok(MappingsRestore {
             current,
             _persistence_gate: persistence_gate,
@@ -1380,7 +1394,9 @@ impl Service {
         let (commit, result) = prepare(previous.as_deref())?;
         drop(previous);
         if let Some(commit) = commit {
-            self.restore_mutations.ensure_allowed()?;
+            self.restore_mutations
+                .ensure_allowed()
+                .map_err(|error| error.message)?;
             // No cancellation point between publication and scheduling persistence.
             let mut pending = self.session_writes.pending.lock().await;
             let has_session = {
@@ -1617,7 +1633,9 @@ impl Service {
         if next_mappings.spotify_account_id.as_deref() == Some(legacy_id) {
             next_mappings.spotify_account_id = Some(account_id.to_owned());
         }
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         let transaction = ReviewTransaction::migration(next_session, next_sync, next_mappings);
         let files = self.review_files();
         let current_session = Arc::clone(&self.session);
@@ -2413,7 +2431,9 @@ impl Service {
         let SessionResidency::Resident(Some(session), changes) = &mut *slot else {
             return Err("No Last.fm import session is active.".into());
         };
-        self.restore_mutations.ensure_allowed()?;
+        self.restore_mutations
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         let binding = session.spotify_account_id.is_none();
         if edit.publish(
             session,

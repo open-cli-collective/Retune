@@ -2,7 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     local_files::{self, ImportSummary, PreparedImport},
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     store::LibraryState,
 };
 use std::{
@@ -21,9 +21,9 @@ impl Services {
         paths: Vec<PathBuf>,
     ) -> Result<ImportSummary, UserMessage> {
         let Some(claim) = LocalImportClaim::acquire(Arc::clone(&self.local_import_active)) else {
-            let error = "A local import is already running.".to_string();
+            let error = UserMessage::from(MessageCode::ImportRunning);
             self.notify_error(error.clone());
-            return Err(error.into());
+            return Err(error);
         };
         let _ = self.emit(AppEvent::LocalImportStarted);
         let services = Arc::clone(self);
@@ -36,10 +36,9 @@ impl Services {
         })
         .await
         .map_err(|error| error.to_string())?
-        .map_err(Into::into)
     }
 
-    fn run_local_import(&self, paths: &[PathBuf]) -> Result<ImportSummary, String> {
+    fn run_local_import(&self, paths: &[PathBuf]) -> Result<ImportSummary, UserMessage> {
         let summary =
             prepare_and_commit_import(&self.library, || local_files::prepare_paths(paths))?;
         for failure in &summary.failed {
@@ -51,7 +50,7 @@ impl Services {
         }
         self.emit(AppEvent::LibraryChanged)?;
         if let Some(error) = format_import_failures(&summary) {
-            self.emit(AppEvent::OperationError(error.into()))?;
+            self.emit(AppEvent::OperationError(error))?;
         }
         self.emit(AppEvent::LocalImportComplete(summary.clone()))?;
         Ok(summary)
@@ -61,7 +60,7 @@ impl Services {
 fn prepare_and_commit_import(
     library: &LibraryState,
     prepare: impl FnOnce() -> PreparedImport,
-) -> Result<ImportSummary, String> {
+) -> Result<ImportSummary, UserMessage> {
     let prepared = prepare();
     library.mutate(move |library| Ok(local_files::commit_prepared(library, prepared)))
 }
@@ -84,7 +83,7 @@ impl Drop for LocalImportClaim {
     }
 }
 
-fn format_import_failures(summary: &ImportSummary) -> Option<String> {
+fn format_import_failures(summary: &ImportSummary) -> Option<UserMessage> {
     if summary.failure_count == 0 {
         return None;
     }
@@ -97,10 +96,15 @@ fn format_import_failures(summary: &ImportSummary) -> Option<String> {
     if summary.failure_count > lines.len() {
         lines.push(format!("+ {} more", summary.failure_count - lines.len()));
     }
-    Some(format!(
+    let paths = summary.failed.iter().take(5);
+    let code = MessageCode::FilesNotImported {
+        count: summary.failure_count,
+        paths: paths.map(|failure| failure.path.clone()).collect(),
+    };
+    Some(code.saying(format!(
         "Some files could not be imported:\n{}",
         lines.join("\n")
-    ))
+    )))
 }
 
 #[cfg(test)]
@@ -184,7 +188,7 @@ mod tests {
             failed: failures,
             ..local_files::ImportSummary::default()
         };
-        let message = format_import_failures(&summary).unwrap();
+        let message = format_import_failures(&summary).unwrap().message;
         assert!(message.contains("file-1 — bad"));
         assert!(message.contains("file-5 — bad"));
         assert!(!message.contains("file-6 — bad"));

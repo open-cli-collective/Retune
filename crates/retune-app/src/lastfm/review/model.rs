@@ -666,6 +666,12 @@ impl From<String> for ApplyFailure {
     }
 }
 
+impl From<crate::message::UserMessage> for ApplyFailure {
+    fn from(message: crate::message::UserMessage) -> Self {
+        Self::apply_failed(message.message)
+    }
+}
+
 impl From<&str> for ApplyFailure {
     fn from(message: &str) -> Self {
         Self::apply_failed(message)

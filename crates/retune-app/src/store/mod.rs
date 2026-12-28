@@ -1218,7 +1218,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(error.contains("Settings were saved"));
+        assert!(error.message.contains("Settings were saved"));
         assert_eq!(settings.snapshot().volume, 23);
         assert_eq!(
             FsSettingsStore::new(dir.path())

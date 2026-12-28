@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::message::{MessageCode, UserMessage};
 use crate::playlists::{
     reorder_uris, CachedPlaylist, CachedTrack, PlaylistCache, PlaylistOrder, TRACK_METADATA_VERSION,
 };
@@ -17,8 +18,6 @@ pub const MAX_PLAYLIST_NAME_BYTES: usize = 1024;
 pub const MAX_PLAYLIST_ID_BYTES: usize = 1024;
 pub const MAX_PLAYLIST_URI_BYTES: usize = 4096;
 
-pub const STALE_PLAYLIST: &str = "Playlist changed elsewhere — reloaded.";
-
 pub fn validate_playlist_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > MAX_PLAYLIST_ID_BYTES {
         return Err("Playlist ID is invalid or too long.".into());
@@ -26,9 +25,9 @@ pub fn validate_playlist_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_playlist_name(name: &str) -> Result<(), String> {
+pub fn validate_playlist_name(name: &str) -> Result<(), MessageCode> {
     if name.trim().is_empty() || name.len() > MAX_PLAYLIST_NAME_BYTES {
-        return Err("Playlist name is required and must not be too long.".into());
+        return Err(MessageCode::PlaylistNameInvalid);
     }
     Ok(())
 }
@@ -237,7 +236,8 @@ pub async fn create<T: Transport>(
     cache: &mut PlaylistCache,
     name: &str,
 ) -> retune_spotify::Result<()> {
-    validate_playlist_name(name).map_err(Error::InvalidRequest)?;
+    validate_playlist_name(name)
+        .map_err(|code| Error::InvalidRequest(UserMessage::from(code).message))?;
     let created = client.create_playlist(name).await?;
     cache.playlists.push(CachedPlaylist {
         id: created.id,
@@ -277,7 +277,7 @@ pub async fn add<T: Transport>(
         .playlists
         .iter()
         .position(|playlist| playlist.id == id)
-        .ok_or_else(|| PlaylistAddError::Unknown(id.into()))?;
+        .ok_or(PlaylistAddError::Unknown)?;
     if !cache.playlists[index].owned {
         return Err(PlaylistAddError::ReadOnly);
     }
@@ -296,8 +296,8 @@ pub async fn add<T: Transport>(
 
 #[derive(Debug)]
 pub enum PlaylistAddError {
-    Local(String),
-    Unknown(String),
+    Local(UserMessage),
+    Unknown,
     ReadOnly,
     Refresh(Error),
     Spotify(Error),
@@ -306,7 +306,7 @@ pub enum PlaylistAddError {
 pub fn reject_local_uris(
     uris: &[String],
     mut name: impl FnMut(&str) -> Option<String>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let local = uris
         .iter()
         .filter(|uri| uri.starts_with("file:"))
@@ -326,17 +326,8 @@ pub fn reject_local_uris(
         return Ok(());
     }
     let count = local.len();
-    let remaining = count.saturating_sub(3);
-    let mut message = format!(
-        "{count} local file track{} can't be added to Spotify: {}",
-        if count == 1 { "" } else { "s" },
-        local.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
-    );
-    if remaining > 0 {
-        message.push_str(&format!(" + {remaining} more"));
-    }
-    message.push_str(". Local files stay local.");
-    Err(message)
+    let names = local.into_iter().take(3).collect();
+    Err(MessageCode::FilesNotForSpotify { count, names }.into())
 }
 
 impl From<Error> for PlaylistAddError {
@@ -353,20 +344,21 @@ pub async fn reorder<T: Transport>(
     insert_before: u32,
     range_length: u32,
 ) -> Result<(), PlaylistMutationError> {
-    validate_playlist_id(id).map_err(PlaylistMutationError::Other)?;
+    validate_playlist_id(id).map_err(|message| PlaylistMutationError::Other(message.into()))?;
     let playlist = cache
         .playlists
         .iter()
         .find(|playlist| playlist.id == id)
-        .ok_or_else(|| PlaylistMutationError::Other(format!("Unknown playlist {id}")))?;
+        .ok_or_else(|| PlaylistMutationError::Other(MessageCode::PlaylistNotFound.into()))?;
     if !playlist.owned {
         return Err(PlaylistMutationError::Other(
-            "Only your playlists can be reordered.".into(),
+            MessageCode::PlaylistNotOwned.saying("Only your playlists can be reordered."),
         ));
     }
     if playlist.tracks.len() != playlist.track_count {
         return Err(PlaylistMutationError::Other(
-            "This playlist contains items Retune cannot safely reorder.".into(),
+            MessageCode::PlaylistItemsUnsupported
+                .saying("This playlist contains items Retune cannot safely reorder."),
         ));
     }
     validate_reorder(
@@ -375,7 +367,7 @@ pub async fn reorder<T: Transport>(
         insert_before,
         range_length,
     )
-    .map_err(PlaylistMutationError::Other)?;
+    .map_err(|message| PlaylistMutationError::Other(message.into()))?;
     let snapshot_id = playlist.snapshot_id.clone();
     let result = client
         .reorder_playlist_tracks(id, range_start, insert_before, range_length, &snapshot_id)
@@ -401,7 +393,7 @@ pub enum PlaylistMutationError {
     Reloaded,
     Refresh(Error),
     Spotify(Error),
-    Other(String),
+    Other(UserMessage),
 }
 
 impl From<Error> for PlaylistMutationError {
@@ -442,25 +434,26 @@ pub async fn remove<T: Transport>(
     id: &str,
     indices: &[u32],
 ) -> Result<(), PlaylistMutationError> {
-    validate_playlist_id(id).map_err(PlaylistMutationError::Other)?;
+    validate_playlist_id(id).map_err(|message| PlaylistMutationError::Other(message.into()))?;
     let playlist = cache
         .playlists
         .iter()
         .find(|playlist| playlist.id == id)
-        .ok_or_else(|| PlaylistMutationError::Other(format!("Unknown playlist {id}")))?;
+        .ok_or_else(|| PlaylistMutationError::Other(MessageCode::PlaylistNotFound.into()))?;
     if !playlist.owned {
         return Err(PlaylistMutationError::Other(
-            "Only your playlists can be changed.".into(),
+            MessageCode::PlaylistNotOwned.into(),
         ));
     }
     if playlist.tracks.len() != playlist.track_count {
         return Err(PlaylistMutationError::Other(
-            "This playlist contains items Retune cannot safely remove.".into(),
+            MessageCode::PlaylistItemsUnsupported
+                .saying("This playlist contains items Retune cannot safely remove."),
         ));
     }
     if indices.is_empty() {
         return Err(PlaylistMutationError::Other(
-            "Select at least one track to remove.".into(),
+            MessageCode::NoTrackChosen.saying("Select at least one track to remove."),
         ));
     }
     let selected = indices
@@ -485,7 +478,7 @@ pub async fn remove<T: Transport>(
         .any(|(index, uri)| selected_uris.contains(uri.as_str()) && !selected.contains(&index))
     {
         return Err(PlaylistMutationError::Other(
-            "Select every occurrence of a duplicate track before removing it.".into(),
+            MessageCode::PlaylistDuplicatesNotChosen.into(),
         ));
     }
     let mut seen = HashSet::new();

@@ -24,7 +24,7 @@ use tokio::sync::{Mutex as Gate, MutexGuard};
 #[derive(Default)]
 struct Policy;
 impl WritePolicy for Policy {
-    fn ensure_allowed(&self) -> Result<(), String> {
+    fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
         Ok(())
     }
     fn mark_recovery_required(&self) {

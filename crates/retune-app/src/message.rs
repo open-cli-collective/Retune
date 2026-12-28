@@ -6,6 +6,7 @@ use crate::{
     spotify_sync::{LibraryKind, SectionProgress},
     unix_now,
 };
+use retune_core::model::DecisionError;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::fmt;
@@ -138,6 +139,59 @@ pub enum MessageCode {
     PlaybackNotResumed {
         cause: Box<UserMessage>,
     },
+
+    /// A change is lost, because its file could not be written.
+    ChangeNotSaved,
+    /// Files may be in an unknown state. Nothing can be saved until Retune
+    /// has been restarted.
+    RecoveryRequired,
+    /// Something long is changing the library. Try again after it.
+    LibraryBusy,
+    TrackNotInLibrary,
+    TooFewTracksToMerge,
+    /// Music and podcasts, for example, cannot become one track.
+    MixedMediaToMerge,
+    MergeTargetGone,
+    MergeTargetInvalid,
+    /// The tracks changed after the preview was made.
+    MergePreviewOutdated,
+    /// It is among the removed tracks. Restore it first.
+    TrackRemoved,
+    TrackNotRemoved,
+    TrackNotMerged,
+    TextTooLong,
+    ImportRunning,
+    /// `paths` has the first of them.
+    FilesNotImported {
+        count: usize,
+        paths: Vec<String>,
+    },
+    /// Files cannot be in a Spotify playlist. `names` has the first of them.
+    FilesNotForSpotify {
+        count: usize,
+        names: Vec<String>,
+    },
+    NotFromSpotify,
+    /// Spotify has no album or artist for this track.
+    SpotifyItemUnavailable,
+    /// The library has to be synced with Spotify before this.
+    SpotifyNotSynced,
+    PlaylistNameInvalid,
+    PlaylistNotOwned,
+    /// The playlist has items that Retune does not know, so it leaves it alone.
+    PlaylistItemsUnsupported,
+    /// Spotify removes all copies of a track, so all have to be chosen.
+    PlaylistDuplicatesNotChosen,
+    /// The playlist was changed elsewhere. The new one is shown, without the
+    /// change that was asked for.
+    PlaylistReloaded,
+    /// Playlists have to be read from Spotify again before they can change.
+    PlaylistsOutdated,
+    /// The user's own playlists are in Retune without shadowing them.
+    PlaylistAlreadySynced,
+    /// Reading playlists of others needs the permission for built-in playback.
+    ShadowingNotAuthorized,
+    ShadowOfOtherAccount,
 }
 
 impl MessageCode {
@@ -215,6 +269,34 @@ impl MessageCode {
             Self::PlaybackNotResumed { cause } => {
                 return format!("Could not go on with what was playing: {cause}")
             }
+            Self::ChangeNotSaved => "The change could not be saved.",
+            Self::RecoveryRequired => "Restore recovery is required before changes can be saved. Restart Retune to recover.",
+            Self::LibraryBusy => "Another library transaction is already applying.",
+            Self::TrackNotInLibrary => "Choose tracks that are still in the Retune library.",
+            Self::TooFewTracksToMerge => "Select at least two distinct tracks to merge.",
+            Self::MixedMediaToMerge => "Choose tracks of the same media type.",
+            Self::MergeTargetGone => "The chosen recording is no longer available.",
+            Self::MergeTargetInvalid => "Choose an existing library entry or a Spotify track.",
+            Self::MergePreviewOutdated => "These tracks changed while the dialog was open. Reload the merge preview and review the updated history.",
+            Self::TrackRemoved => "Restore this track before undoing its merge.",
+            Self::TrackNotRemoved => "This track is no longer in Removed tracks.",
+            Self::TrackNotMerged => "This track has no merge to undo.",
+            Self::TextTooLong => "The text is too long.",
+            Self::ImportRunning => "A local import is already running.",
+            Self::FilesNotImported { count, .. } => return format!("{count} files could not be imported."),
+            Self::FilesNotForSpotify { count, names } => return files_not_for_spotify(*count, names),
+            Self::NotFromSpotify => "This track is not from Spotify.",
+            Self::SpotifyItemUnavailable => "Spotify has no page for this.",
+            Self::SpotifyNotSynced => "Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.",
+            Self::PlaylistNameInvalid => "Playlist name is required and must not be too long.",
+            Self::PlaylistNotOwned => "Only your playlists can be changed.",
+            Self::PlaylistItemsUnsupported => "This playlist contains items Retune does not support.",
+            Self::PlaylistDuplicatesNotChosen => "Select every occurrence of a duplicate track before removing it.",
+            Self::PlaylistReloaded => "Playlist changed elsewhere — reloaded.",
+            Self::PlaylistsOutdated => "Playlist data must be refreshed from Spotify before another change.",
+            Self::PlaylistAlreadySynced => "Your own playlists already sync with Retune.",
+            Self::ShadowingNotAuthorized => "Connect to Spotify and authorize built-in playback in File → Account to shadow playlists.",
+            Self::ShadowOfOtherAccount => "This shadow belongs to another Spotify account.",
         }
         .into()
     }
@@ -251,6 +333,33 @@ impl From<&str> for UserMessage {
     fn from(message: &str) -> Self {
         message.to_owned().into()
     }
+}
+
+impl From<DecisionError> for UserMessage {
+    fn from(error: DecisionError) -> Self {
+        match error {
+            DecisionError::NotInLibrary => MessageCode::TrackNotInLibrary,
+            DecisionError::TooFewTracks => MessageCode::TooFewTracksToMerge,
+            DecisionError::MixedMedia => MessageCode::MixedMediaToMerge,
+            DecisionError::TargetGone => MessageCode::MergeTargetGone,
+            DecisionError::TargetNotNew => MessageCode::MergeTargetInvalid,
+            DecisionError::Removed => MessageCode::TrackRemoved,
+            DecisionError::NotMerged => MessageCode::TrackNotMerged,
+        }
+        .into()
+    }
+}
+
+fn files_not_for_spotify(count: usize, names: &[String]) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    let more = match count - names.len() {
+        0 => String::new(),
+        more => format!(" + {more} more"),
+    };
+    format!(
+        "{count} local file track{plural} can't be added to Spotify: {}{more}. Local files stay local.",
+        names.join(", ")
+    )
 }
 
 /// Keeps the text, which has details for the log that no code carries.
@@ -411,6 +520,22 @@ mod tests {
                 } },
                 "message": "Volume was saved, but could not be applied: Open Spotify on your desktop",
             })
+        );
+    }
+
+    #[test]
+    fn files_that_stay_local_are_counted_and_the_first_ones_named() {
+        let message = |count, names: &[&str]| {
+            let names = names.iter().map(|&name| name.into()).collect();
+            UserMessage::from(MessageCode::FilesNotForSpotify { count, names }).message
+        };
+        assert_eq!(
+            message(1, &["One"]),
+            "1 local file track can't be added to Spotify: One. Local files stay local."
+        );
+        assert_eq!(
+            message(5, &["One", "Two", "Three"]),
+            "5 local file tracks can't be added to Spotify: One, Two, Three + 2 more. Local files stay local."
         );
     }
 

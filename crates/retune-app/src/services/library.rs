@@ -2,7 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     library_view::TrackInfoView,
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     spotify_sync::PublishedMembership,
     track_edits::{
         notify_edit, validate_metadata, DecisionTrack, GetInfoEdit, GetInfoTargets, MergeEdit,
@@ -27,7 +27,7 @@ impl Services {
             .map_err(|error| error.to_string())?
     }
 
-    async fn publish_edit<T, E: From<String> + Into<UserMessage>>(
+    async fn publish_edit<T, E: From<String> + From<UserMessage> + Into<UserMessage>>(
         &self,
         edit: impl Future<Output = Result<T, E>>,
     ) -> Result<T, UserMessage> {
@@ -55,9 +55,9 @@ impl Services {
         self.blocking(move |services| {
             let membership = services.spotify_membership.published();
             let library = services.library.read_snapshot();
-            let track = library
-                .get(TrackId(id))
-                .ok_or_else(|| format!("unknown track id {id}"))?;
+            let track = library.get(TrackId(id)).ok_or_else(|| {
+                MessageCode::TrackNotInLibrary.saying(format!("unknown track id {id}"))
+            })?;
             Ok(TrackInfoView::from_track(&library, track, &membership))
         })
         .await
@@ -67,7 +67,7 @@ impl Services {
     /// already knows which row changed.
     pub async fn click_track_star(self: &Arc<Self>, id: u64, stars: u8) -> Result<(), UserMessage> {
         let rating = rating(stars)?;
-        self.blocking(move |services| Ok(services.library.click_track_star(TrackId(id), rating)?))
+        self.blocking(move |services| services.library.click_track_star(TrackId(id), rating))
             .await
     }
 
@@ -83,9 +83,9 @@ impl Services {
         validate_metadata("Album", &alb)?;
         let rating = stars.map(rating).transpose()?;
         self.blocking(move |services| {
-            Ok(services
+            services
                 .library
-                .set_album_rating(AlbumKey { source, art, alb }, rating)?)
+                .set_album_rating(AlbumKey { source, art, alb }, rating)
         })
         .await
     }
@@ -97,10 +97,8 @@ impl Services {
         id: u64,
         enabled: bool,
     ) -> Result<(), UserMessage> {
-        self.blocking(move |services| {
-            Ok(services.library.set_track_enabled(TrackId(id), enabled)?)
-        })
-        .await?;
+        self.blocking(move |services| services.library.set_track_enabled(TrackId(id), enabled))
+            .await?;
         if !enabled {
             self.playback.exclude_track(id).await;
         }
@@ -113,7 +111,7 @@ impl Services {
         edit: GetInfoEdit,
     ) -> Result<(), UserMessage> {
         self.publish_edit(
-            self.blocking(move |services| Ok(services.library.save_get_info(targets, edit)?)),
+            self.blocking(move |services| services.library.save_get_info(targets, edit)),
         )
         .await
     }

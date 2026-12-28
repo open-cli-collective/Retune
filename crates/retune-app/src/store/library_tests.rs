@@ -94,7 +94,7 @@ fn owner_reconciles_after_parent_sync_failure() {
             Ok(())
         })
         .unwrap_err();
-    assert!(error.contains("injected atomic-write failure"));
+    assert!(error.message.contains("injected atomic-write failure"));
     assert_eq!(state.snapshot().tracks().len(), 1);
     assert_eq!(store.load().unwrap(), Some(state.snapshot()));
 }

@@ -14,7 +14,9 @@ pub use plays::PlayBatch;
 #[path = "tracks.rs"]
 mod tracks;
 use decisions::TrackDecisions;
-pub use decisions::{MergePlayCount, MergeRecord, TrackMergeOptions, TrackMergeTarget};
+pub use decisions::{
+    DecisionError, MergePlayCount, MergeRecord, TrackMergeOptions, TrackMergeTarget,
+};
 pub use fingerprint::LibraryFingerprint;
 pub use tracks::Tracks;
 

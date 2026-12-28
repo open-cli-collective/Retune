@@ -128,7 +128,7 @@ impl Services {
         Ok(())
     }
 
-    pub(super) async fn set_lastfm_scrobbling(&self, enabled: bool) -> Result<(), String> {
+    pub(super) async fn set_lastfm_scrobbling(&self, enabled: bool) -> Result<(), UserMessage> {
         let username = if enabled {
             self.lastfm.state().await.username
         } else {
@@ -149,7 +149,7 @@ impl Services {
         Ok(())
     }
 
-    pub(super) async fn set_auto_connect(&self, auto_connect: bool) -> Result<(), String> {
+    pub(super) async fn set_auto_connect(&self, auto_connect: bool) -> Result<(), UserMessage> {
         self.settings
             .mutate(
                 |settings| {

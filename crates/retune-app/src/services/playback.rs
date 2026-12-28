@@ -19,7 +19,7 @@ impl PlaybackSources for Services {
         self.library.browse_snapshot(None)
     }
     fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
-        Ok(self.playlists.read_snapshot()?)
+        self.playlists.read_snapshot()
     }
     async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, UserMessage> {
         self.playlists

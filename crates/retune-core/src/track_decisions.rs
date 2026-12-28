@@ -5,6 +5,19 @@ use std::sync::Arc;
 
 /// User decisions are library data, not provider membership. Archived records
 /// preserve overlays and identity while staying outside every normal projection.
+/// Why tracks cannot be removed, merged or separated again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecisionError {
+    NotInLibrary,
+    TooFewTracks,
+    MixedMedia,
+    TargetGone,
+    TargetNotNew,
+    /// The merged track was removed from the library.
+    Removed,
+    NotMerged,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct TrackDecisions {
     #[serde(default)]
@@ -50,7 +63,9 @@ impl MergeRecord {
     }
 
     pub fn replay(self, library: &mut Library) -> Result<(), String> {
-        let (positions, before) = library.merge_inputs(&self.originals)?;
+        let (positions, before) = library
+            .merge_inputs(&self.originals)
+            .map_err(|error| format!("Invalid merge recording: {error:?}"))?;
         let after = self.after;
         if after.uri.is_empty() || after.source != before[0].source {
             return Err("Invalid merge recording".into());
@@ -305,12 +320,12 @@ impl Library {
     }
 
     /// Local removal never writes to the provider or deletes a source file.
-    pub fn remove_tracks(&mut self, ids: &[TrackId]) -> Result<(), String> {
+    pub fn remove_tracks(&mut self, ids: &[TrackId]) -> Result<(), DecisionError> {
         let unique = ids.iter().copied().collect::<HashSet<_>>();
         let positions = self
             .active_positions(&unique.into_iter().collect::<Vec<_>>())
             .filter(|v| !v.is_empty())
-            .ok_or("Choose tracks that are still in the Retune library.")?;
+            .ok_or(DecisionError::NotInLibrary)?;
         Arc::make_mut(&mut self.decisions)
             .removed
             .extend(self.tracks.extract(positions));
@@ -373,26 +388,29 @@ impl Library {
         ids: &[TrackId],
         target: TrackMergeTarget,
         options: TrackMergeOptions,
-    ) -> Result<TrackId, String> {
+    ) -> Result<TrackId, DecisionError> {
         self.merge_recorded(ids, target, options)
             .map(|record| record.target())
     }
 
-    fn merge_inputs(&self, ids: &[TrackId]) -> Result<(Vec<usize>, Vec<TrackRecord>), String> {
+    fn merge_inputs(
+        &self,
+        ids: &[TrackId],
+    ) -> Result<(Vec<usize>, Vec<TrackRecord>), DecisionError> {
         let unique = ids.iter().copied().collect::<HashSet<_>>();
         if unique.len() < 2 || unique.len() != ids.len() {
-            return Err("Select at least two distinct tracks to merge.".into());
+            return Err(DecisionError::TooFewTracks);
         }
         let positions = self
             .active_positions(ids)
-            .ok_or("A selected track is no longer in the library.")?;
+            .ok_or(DecisionError::NotInLibrary)?;
         let before = positions
             .iter()
             .map(|&pos| self.tracks[pos].clone())
             .collect::<Vec<_>>();
         let source = before[0].source;
         if before.iter().any(|track| track.source != source) {
-            return Err("Tracks from different media types cannot be merged.".into());
+            return Err(DecisionError::MixedMedia);
         }
         Ok((positions, before))
     }
@@ -402,17 +420,17 @@ impl Library {
         ids: &[TrackId],
         target: TrackMergeTarget,
         options: TrackMergeOptions,
-    ) -> Result<MergeRecord, String> {
+    ) -> Result<MergeRecord, DecisionError> {
         let (positions, mut before) = self.merge_inputs(ids)?;
         let source = before[0].source;
         let target_id = match target {
             TrackMergeTarget::Existing(id) => {
                 let pos = self
                     .active_positions(&[id])
-                    .ok_or("The chosen recording is no longer in the library.")?[0];
+                    .ok_or(DecisionError::TargetGone)?[0];
                 let track = &self.tracks[pos];
                 if track.source != source {
-                    return Err("Choose a recording of the same media type.".into());
+                    return Err(DecisionError::MixedMedia);
                 }
                 if !ids.contains(&id) {
                     before.push(track.clone());
@@ -424,10 +442,7 @@ impl Library {
                     || track.uri.is_empty()
                     || self.known_tracks().any(|known| known.uri == track.uri)
                 {
-                    return Err(
-                        "The chosen recording must be a new identity of the same media type."
-                            .into(),
-                    );
+                    return Err(DecisionError::TargetNotNew);
                 }
                 self.push(*track)
             }
@@ -482,17 +497,15 @@ impl Library {
 
     /// Undo the latest merge of this live entry. Later overlay edits and added
     /// plays remain on the chosen recording; the other originals are restored.
-    pub fn undo_track_merge(&mut self, id: TrackId) -> Result<Vec<TrackId>, String> {
-        let pos = self
-            .active_positions(&[id])
-            .ok_or("Restore this track before undoing its merge.")?[0];
+    pub fn undo_track_merge(&mut self, id: TrackId) -> Result<Vec<TrackId>, DecisionError> {
+        let pos = self.active_positions(&[id]).ok_or(DecisionError::Removed)?[0];
         let current = self.tracks[pos].clone();
         let index = self
             .decisions
             .merges
             .iter()
             .rposition(|merge| merge.after.id == id)
-            .ok_or("This track has no merge to undo.")?;
+            .ok_or(DecisionError::NotMerged)?;
         let decisions = Arc::make_mut(&mut self.decisions);
         let merge = decisions.merges.remove(index);
         let previous = merge.before.iter().find(|track| track.id == id);
