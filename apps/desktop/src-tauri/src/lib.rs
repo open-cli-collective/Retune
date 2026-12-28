@@ -8,7 +8,6 @@ mod lastfm_import;
 mod library_commands;
 mod library_track_commands;
 mod main_events;
-mod media_keys;
 mod playback_commands;
 mod playlist_commands;
 mod settings_commands;
@@ -22,13 +21,12 @@ use std::{
     },
 };
 
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 #[cfg(unix)]
 use retune_app::api::chosen_frontend;
 use retune_app::api::{
     credentials_from, data_folder, installed_frontend, load, AppEvent, Background, BackupImport,
-    ConnectionState, Cover, CoverImage, FirstLibrary, Host, PlayerStateEvent, Services,
-    SettingsView, StartupFiles, Theme, IMPORTER_WINDOW,
+    ConnectionState, FirstLibrary, Host, MediaKeys, Services, SettingsView, StartupFiles, Theme,
+    IMPORTER_WINDOW,
 };
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
@@ -69,7 +67,7 @@ struct AppState {
     services: Arc<Services>,
     menu_checks: Option<MenuChecks>,
     main_events: main_events::MainEventSink,
-    media_keys: media_keys::MediaKeys,
+    media_keys: MediaKeys,
     shutdown_state: AtomicU8,
 }
 
@@ -120,9 +118,7 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
         }
         AppEvent::Player(event) => {
             let sent = send(main_events::MainEvent::PlayerState(event.clone()));
-            if state.media_keys.update(&event) && event.uri.is_some() {
-                tauri::async_runtime::spawn(publish_media_artwork(app.clone(), event));
-            }
+            state.media_keys.update(&event);
             sent
         }
         AppEvent::PlaybackAuthorizationRequired(prompt) => send(
@@ -181,30 +177,6 @@ pub(crate) fn emit_main<R: tauri::Runtime, S: serde::Serialize + Clone>(
     payload: S,
 ) -> tauri::Result<()> {
     app.emit_to("main", event, payload)
-}
-
-fn local_artwork_data_url(artwork: CoverImage) -> String {
-    let mime = artwork
-        .mime
-        .as_deref()
-        .unwrap_or("application/octet-stream");
-    let mut data_url = String::with_capacity(13 + mime.len() + artwork.bytes.len().div_ceil(3) * 4);
-    data_url.push_str("data:");
-    data_url.push_str(mime);
-    data_url.push_str(";base64,");
-    BASE64_STANDARD.encode_string(&artwork.bytes, &mut data_url);
-    data_url
-}
-
-pub(crate) async fn publish_media_artwork(app: tauri::AppHandle, event: PlayerStateEvent) {
-    let state = app.state::<AppState>();
-    let uri = event.uri.as_deref().unwrap_or_default();
-    let url = match state.artwork(uri, 300).await {
-        Ok(Some(Cover::Url(url))) => url,
-        Ok(Some(Cover::Image(image))) => local_artwork_data_url(image),
-        _ => return,
-    };
-    state.media_keys.update_artwork(&event, &url);
 }
 
 fn import_local_paths(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
@@ -434,7 +406,10 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         let retune = CheckMenuItemBuilder::with_id("player_retune", "Retune")
             .checked(true)
             .build(app)?;
-        let retroamp = CheckMenuItemBuilder::with_id("player_retroamp", "Retroamp").build(app)?;
+        // Items are checked unless they say otherwise.
+        let retroamp = CheckMenuItemBuilder::with_id("player_retroamp", "Retroamp")
+            .checked(false)
+            .build(app)?;
         let player = SubmenuBuilder::new(app, "Player")
             .items(&[&retune, &retroamp])
             .build()?;
@@ -648,18 +623,14 @@ fn finish_startup(
         },
     )
     .map_err(|error| error as Box<dyn std::error::Error>)?;
-    let media_control_app = app.clone();
-    let media_keys = media_keys::MediaKeys::spawn(app, move |control| {
-        let app = media_control_app.clone();
-        tauri::async_runtime::spawn(async move {
-            if app.try_state::<AppState>().is_none() {
-                return;
-            }
-            if let Err(error) = playback_commands::handle_media_control(&app, control).await {
-                notify_error(&app, error);
-            }
-        });
-    });
+    #[cfg(target_os = "windows")]
+    let window = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+        .map(|hwnd| hwnd.0 as usize as u64);
+    #[cfg(not(target_os = "windows"))]
+    let window = None;
+    let media_keys = MediaKeys::new(&services, window);
     services.prepare_first_view();
     app.manage(AppState {
         services: Arc::clone(&services),
@@ -1026,14 +997,5 @@ mod tests {
         );
         assert!(spotify_item_link("playlist", "", SpotifyOpenTarget::App).is_err());
         assert!(spotify_item_link("playlist", "../account", SpotifyOpenTarget::Web).is_err());
-    }
-
-    #[test]
-    fn local_covers_become_data_urls_for_media_keys() {
-        let image = CoverImage {
-            mime: Some("image/png".into()),
-            bytes: vec![1, 2, 3],
-        };
-        assert_eq!(local_artwork_data_url(image), "data:image/png;base64,AQID");
     }
 }

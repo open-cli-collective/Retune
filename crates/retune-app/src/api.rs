@@ -1,6 +1,8 @@
 //! Everything a frontend can use. Open a data folder with `load`, connect the
 //! services with `Services::open`, then `start` them. Actions are methods of
 //! `Services`; what happens meanwhile arrives as `AppEvent`s.
+#[cfg(feature = "media-keys")]
+pub use crate::media_keys::MediaKeys;
 pub use crate::{
     artwork::Cover,
     durable_file::atomic_write,

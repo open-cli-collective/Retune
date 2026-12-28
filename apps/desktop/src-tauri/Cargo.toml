@@ -18,11 +18,9 @@ dev-token-store = []
 tauri-build = { version = "2.6.3", features = [] }
 
 [dependencies]
-base64 = "0.22"
-retune-app = { path = "../../../crates/retune-app" }
+retune-app = { path = "../../../crates/retune-app", features = ["media-keys"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
-playwire = "1.0"
 log = "0.4"
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2"

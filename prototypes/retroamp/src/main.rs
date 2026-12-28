@@ -162,7 +162,8 @@ fn main() -> ExitCode {
         let opened = open_player(Arc::clone(&services), messages, data.clone(), cx);
         let opening = Arc::clone(&services);
         cx.spawn(async move |cx| match opened.await {
-            Ok(_) => {
+            Ok(window) => {
+                let _ = window.update(cx, |player, _, _| player.use_media_keys());
                 let remember = async move { opening.remember_frontend().await };
                 if let Ok(Err(error)) = tasks::spawn(remember).await {
                     eprintln!("{error}");

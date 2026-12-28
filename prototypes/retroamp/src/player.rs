@@ -27,8 +27,8 @@ use gpui::{
 };
 use retune_app::{
     api::{
-        AppEvent, ConnectionState, ListSource, PlayOutcome, PlayerStateEvent, RepeatMode, Services,
-        SettingsView, TrackRef, TransportPreference,
+        AppEvent, ConnectionState, ListSource, MediaKeys, PlayOutcome, PlayerStateEvent,
+        RepeatMode, Services, SettingsView, TrackRef, TransportPreference,
     },
     tasks,
 };
@@ -65,6 +65,7 @@ pub enum Slider {
 
 pub struct Player {
     pub services: Arc<Services>,
+    media_keys: Option<MediaKeys>,
     focus: FocusHandle,
     pub playlist: Playlist,
     pub lastfm: Lastfm,
@@ -181,6 +182,7 @@ impl Player {
         let mut this = Self {
             settings: services.settings(),
             services,
+            media_keys: None,
             focus,
             playlist: Playlist::new(&layout, screen),
             lastfm: Lastfm::new(layout.lastfm),
@@ -227,12 +229,23 @@ impl Player {
         this
     }
 
+    /// Not part of `new`, because tests must not take the keys of the computer.
+    pub fn use_media_keys(&mut self) {
+        // Only Windows needs a window for this, and Retroamp is not made for it.
+        let keys = MediaKeys::new(&self.services, None);
+        keys.update(&self.state);
+        self.media_keys = Some(keys);
+    }
+
     fn receive(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         if let Some(library) = self.library {
             let _ = library.update(cx, |library, _, cx| library.receive(&event, cx));
         }
         match event {
             AppEvent::Player(state) => {
+                if let Some(keys) = &self.media_keys {
+                    keys.update(&state);
+                }
                 let new_track = state.uri != self.state.uri;
                 self.state = state;
                 if new_track {
