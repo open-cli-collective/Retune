@@ -10,6 +10,7 @@ use crate::{
     frame::Side,
     info::Info,
     label::{lit, switch},
+    language::{self, t},
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
     menus,
@@ -18,6 +19,7 @@ use crate::{
     preferences::Preferences,
     resize::{self, Pull},
     rows::along,
+    words::words,
     Message,
 };
 use gpui::{
@@ -103,7 +105,8 @@ pub struct Player {
     pub state: PlayerStateEvent,
     pub settings: SettingsView,
     pub stars: u8,
-    quality: SharedString,
+    /// In kilobits per second.
+    quality: Option<u32>,
     /// Shown instead of the title for a few seconds.
     pub message: Option<SharedString>,
     show_remaining: bool,
@@ -209,7 +212,7 @@ impl Player {
             info: Side::default(),
             state: PlayerStateEvent::default(),
             stars: 0,
-            quality: SharedString::default(),
+            quality: None,
             message: None,
             show_remaining: false,
             drag: None,
@@ -265,7 +268,12 @@ impl Player {
             }
             AppEvent::ConnectionChanged(_) => self.look_for_music(cx),
             AppEvent::PlaylistsChanged => self.reload_playlist(false, cx),
-            AppEvent::SettingsChanged(_) => self.settings = self.services.settings(),
+            AppEvent::SettingsChanged(_) => {
+                self.settings = self.services.settings();
+                if language::choose(self.settings.language.as_deref()) {
+                    self.speak(cx);
+                }
+            }
             AppEvent::OperationError(message) | AppEvent::Notice(message) => {
                 self.say(words(message), cx)
             }
@@ -281,21 +289,37 @@ impl Player {
                 });
             }
             AppEvent::PlaybackAuthorizationRequired(_) => {
-                self.say("Spotify needs one more OK to play", cx);
+                self.say(t!("says-allow-playing"), cx);
                 self.show_library(Some(Tab::Spotify), cx);
             }
             // Only of a sync that someone waits for.
             AppEvent::SyncProgress(Some(message)) if self.syncing => self.say(words(message), cx),
-            AppEvent::LocalImportStarted => self.say("Adding music...", cx),
+            AppEvent::LocalImportStarted => self.say(t!("says-adding"), cx),
             // Failures were already reported, and must stay readable.
             AppEvent::LocalImportComplete(summary)
                 if summary.failure_count == 0 && !summary.added.is_empty() =>
             {
-                self.say(format!("Added {} tracks", summary.added.len()), cx)
+                self.say(t!("says-added", count = summary.added.len()), cx)
             }
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Everything is worded when it is drawn, but the system keeps the menus and
+    /// the names of windows.
+    fn speak(&mut self, cx: &mut Context<Self>) {
+        menus::show(self.connection.as_ref(), cx);
+        self.read_track(cx);
+        if let Some(window) = self.preferences.window {
+            let title = t!("preferences-title");
+            let _ = window.update(cx, |_, window, _| window.set_window_title(&title));
+        }
+        if let Some(window) = self.info.window {
+            let title = t!("info-title");
+            let _ = window.update(cx, |_, window, _| window.set_window_title(&title));
+        }
+        cx.refresh_windows();
     }
 
     /// Decides what the empty player suggests.
@@ -316,14 +340,14 @@ impl Player {
         }));
     }
 
-    /// Nothing scrolls while nothing plays, so these have at most 33 letters.
-    fn suggestion(&self) -> &'static str {
+    /// Nothing scrolls while nothing plays, so these have to fit.
+    fn suggestion(&self) -> String {
         let connected = self.connection.as_ref().map(|to| to.connected);
         match (self.has_music, connected) {
-            (None, _) | (_, None) => "",
-            (Some(true), _) => "Press play",
-            (Some(false), Some(true)) => "Press ML to find music",
-            (Some(false), Some(false)) => "Connect Spotify to start",
+            (None, _) | (_, None) => String::new(),
+            (Some(true), _) => t!("suggest-playing"),
+            (Some(false), Some(true)) => t!("suggest-finding"),
+            (Some(false), Some(false)) => t!("suggest-connecting"),
         }
     }
 
@@ -632,9 +656,7 @@ impl Player {
         self.stars = track
             .and_then(|track| track.rating)
             .map_or(0, |rating| rating.stars);
-        self.quality = track
-            .and_then(|track| track.bitrate_kbps)
-            .map_or_else(SharedString::default, |rate| format!("{rate} kbps").into());
+        self.quality = track.and_then(|track| track.bitrate_kbps);
     }
 
     pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -715,14 +737,23 @@ impl Player {
     where
         F: Future<Output = Result<PlayOutcome, UserMessage>> + Send + 'static,
     {
-        let done = |this: &mut Self, outcome, cx: &mut Context<Self>| {
-            // An event tells about a missing permission.
-            if outcome == PlayOutcome::Connect {
-                this.say("Connect Spotify to start", cx);
-                this.show_library(Some(Tab::Spotify), cx);
-            }
+        self.ask(work, Self::started, cx);
+    }
+
+    fn started(&mut self, outcome: PlayOutcome, cx: &mut Context<Self>) {
+        // An event tells about a missing permission.
+        if outcome == PlayOutcome::Connect {
+            self.say(t!("suggest-connecting"), cx);
+            self.show_library(Some(Tab::Spotify), cx);
+        }
+    }
+
+    fn play_library(&mut self, cx: &mut Context<Self>) {
+        let done = |this: &mut Self, outcome, cx: &mut Context<Self>| match outcome {
+            Some(outcome) => this.started(outcome, cx),
+            None => this.say(t!("suggest-finding"), cx),
         };
-        self.ask(work, done, cx);
+        self.ask(play_library, done, cx);
     }
 
     pub fn play(&mut self, cx: &mut Context<Self>) {
@@ -730,7 +761,7 @@ impl Player {
             // The chosen list if it is in view, or all music.
             (false, _) => match (self.playlist.open, self.playlist.rows.selected) {
                 (true, Some(row)) => self.play_row(row, cx),
-                _ => self.start(play_library, cx),
+                _ => self.play_library(cx),
             },
             (true, false) => self.run(|on| async move { on.set_playing(true).await }, cx),
             (true, true) => self.run(|on| async move { on.seek(0).await }, cx),
@@ -854,7 +885,7 @@ impl Player {
             files: true,
             directories: true,
             multiple: true,
-            prompt: Some("Add".into()),
+            prompt: Some(t!("add-files-button").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = chosen.await {
@@ -922,18 +953,19 @@ impl Player {
         if let Some((Slider::Seek, at)) = self.drag {
             let to = seconds_at(at, self.state.duration_secs);
             let all = self.state.duration_secs.unwrap_or(0);
-            return format!("Seek to {} / {}", minutes(to), minutes(all));
+            return t!("seek-to", time = minutes(to), length = minutes(all));
         }
         if let Some((Slider::Volume, _)) = self.drag {
-            return format!("Volume: {}%", self.settings.volume);
+            return t!("volume-percent", percent = self.settings.volume);
         }
         if let Some(message) = &self.message {
             return message.to_string();
         }
         let Some(name) = &self.state.name else {
-            return self.suggestion().into();
+            return self.suggestion();
         };
         let artist = self.state.art.as_deref().filter(|art| !art.is_empty());
+        let artist = artist.map(|artist| language::often().name(artist));
         let by = artist.map_or(String::new(), |artist| format!("{artist} - "));
         let number = self.state.queue_index.map_or(0, |index| index + 1);
         let length = minutes(self.state.duration_secs.unwrap_or(0));
@@ -959,15 +991,14 @@ impl Player {
     }
 }
 
-async fn play_library(services: Arc<Services>) -> Result<PlayOutcome, UserMessage> {
+/// Nothing without any music.
+async fn play_library(services: Arc<Services>) -> Result<Option<PlayOutcome>, UserMessage> {
     let music = services.track_list(ListSource::Library).await?;
     if !music.is_empty() {
-        return services.play_list(&music, None).await;
+        return services.play_list(&music, None).await.map(Some);
     }
-    match services.connection().await?.connected {
-        true => Err("Press ML to find music".into()),
-        false => Ok(PlayOutcome::Connect),
-    }
+    let connected = services.connection().await?.connected;
+    Ok((!connected).then_some(PlayOutcome::Connect))
 }
 
 /// Stays off the very end, which would start the next track.
@@ -998,11 +1029,6 @@ pub fn place((x, y, w, h): Area) -> Div {
         .top(px(y * SCALE))
         .w(px(w * SCALE))
         .h(px(h * SCALE))
-}
-
-/// The one place that turns a message of the services into what the user reads.
-pub fn words(message: UserMessage) -> SharedString {
-    message.message.into()
 }
 
 /// Ends with an ellipsis if it is too long for its place.
@@ -1049,12 +1075,13 @@ impl Render for Player {
             (Some(_), _) if !self.state.stopped => art::PAUSE,
             _ => art::STOP,
         };
-        // At most 10 letters.
         let place_name = match self.state.uri.as_deref() {
-            Some(uri) if uri.starts_with("file:") => "LOCAL",
-            Some(_) => "SPOTIFY",
-            None => "",
+            Some(uri) if uri.starts_with("file:") => t!("playing-local"),
+            Some(_) => "SPOTIFY".into(),
+            None => String::new(),
         };
+        let quality = self.quality.map(|rate| t!("bitrate", rate = rate));
+        let quality = quality.unwrap_or_default();
         let stars = (1..=5u8).map(|star| {
             let color = if star <= self.stars {
                 art::GOLD
@@ -1066,10 +1093,9 @@ impl Render for Player {
                 .child(art::icon(art::STAR, color))
                 .on_click(cx.listener(move |this, _, _, cx| this.rate(star, cx)))
         });
-        // At most 8 letters, and 9 for SHUFFLE.
         let repeat = match self.settings.repeat {
-            RepeatMode::Off | RepeatMode::All => "REPEAT",
-            RepeatMode::One => "REP 1",
+            RepeatMode::Off | RepeatMode::All => t!("repeat-switch"),
+            RepeatMode::One => t!("repeat-one-switch"),
         };
         let volume = f32::from(self.settings.volume) / 100.;
 
@@ -1136,18 +1162,13 @@ impl Render for Player {
                 art::GREEN,
                 scroll(&self.title(), self.scrolled),
             ))
-            .child(text(
-                (112., 38., 60., 12.),
-                6.5,
-                art::GREEN,
-                self.quality.clone(),
-            ))
+            .child(text((112., 38., 60., 12.), 6.5, art::GREEN, quality))
             .child(text((176., 38., 40., 12.), 6.5, art::GREEN, place_name))
             .child(text(
                 (222., 38., 44., 12.),
                 6.5,
                 art::GREEN,
-                format!("VOL {}", self.settings.volume),
+                t!("volume-short", percent = self.settings.volume),
             ))
             .child(self.slider(Slider::Volume, VOLUME, volume, cx))
             .child(self.slider(Slider::Seek, SEEK, seek.min(1.), cx))
@@ -1197,7 +1218,7 @@ impl Render for Player {
                 switch(
                     "shuffle",
                     (168., 90., 45., 16.),
-                    "SHUFFLE",
+                    t!("shuffle-switch"),
                     self.settings.shuffle,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_shuffle(cx))),

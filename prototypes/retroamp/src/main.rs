@@ -9,6 +9,7 @@ mod frame;
 mod icon;
 mod info;
 mod label;
+mod language;
 mod lastfm;
 mod layout;
 mod menus;
@@ -16,8 +17,10 @@ mod places;
 mod player;
 mod playlist;
 mod preferences;
+mod region;
 mod resize;
 mod rows;
+mod words;
 
 use gpui::{
     point, prelude::*, px, App, Bounds, Pixels, SharedString, Task, TitlebarOptions, WindowBounds,

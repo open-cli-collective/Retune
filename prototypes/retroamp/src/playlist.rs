@@ -3,10 +3,12 @@
 use crate::{
     art,
     info::About,
+    language::{self, t},
     lastfm::STRIP_HEIGHT,
     layout::Layout,
-    player::{lettering, minutes, place, text, words, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
+    player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
     rows::Rows,
+    words::words,
 };
 use gpui::{
     div, prelude::*, px, rgb, uniform_list, Bounds, ClickEvent, Context, Div, MouseButton,
@@ -26,20 +28,26 @@ pub const FEWEST_ROWS: usize = 4;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
 pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
 pub const CHOOSE: Area = (7., 242., 140., 15.);
-/// At most 33 letters, like the other names of lists.
-const NOW_PLAYING: &str = "Now playing";
-const ALL_MUSIC: &str = "All music";
 
 struct Choice {
     source: ListSource,
+    /// What the user called it. The others say what they are.
     name: SharedString,
     available: bool,
+}
+
+fn name_of(source: &ListSource, name: &SharedString) -> SharedString {
+    match source {
+        ListSource::Queue => t!("now-playing").into(),
+        ListSource::Library => t!("all-music").into(),
+        ListSource::Playlist(_) => name.clone(),
+    }
 }
 
 pub struct Playlist {
     pub open: bool,
     source: ListSource,
-    pub name: SharedString,
+    named: SharedString,
     pub list: Option<Arc<TrackList>>,
     /// Shown instead of the tracks while picking another list.
     choices: Option<Vec<Choice>>,
@@ -66,7 +74,7 @@ impl Playlist {
         Self {
             open: layout.playlist,
             source: ListSource::Library,
-            name: ALL_MUSIC.into(),
+            named: SharedString::default(),
             list: None,
             choices: None,
             rows: Rows::new(rows, ROW_HEIGHT),
@@ -76,6 +84,10 @@ impl Playlist {
             loading: None,
             choosing: None,
         }
+    }
+
+    pub fn name(&self) -> SharedString {
+        name_of(&self.source, &self.named)
     }
 
     pub fn len(&self) -> usize {
@@ -140,9 +152,9 @@ impl Player {
         let playing = self.state.queue_index.is_some();
         if playing || self.playlist.source == ListSource::Queue {
             self.playlist.list = None;
-            (self.playlist.source, self.playlist.name) = match playing {
-                true => (ListSource::Queue, NOW_PLAYING.into()),
-                false => (ListSource::Library, ALL_MUSIC.into()),
+            self.playlist.source = match playing {
+                true => ListSource::Queue,
+                false => ListSource::Library,
             };
         }
         self.reload_playlist(true, cx);
@@ -286,13 +298,10 @@ impl Player {
                     this.say(words(error), cx);
                     Vec::new()
                 });
-                let own = [
-                    (ListSource::Queue, NOW_PLAYING),
-                    (ListSource::Library, ALL_MUSIC),
-                ];
-                let own = own.map(|(source, name)| Choice {
+                let own = [ListSource::Queue, ListSource::Library];
+                let own = own.map(|source| Choice {
                     source,
-                    name: name.into(),
+                    name: SharedString::default(),
                     available: true,
                 });
                 let mut choices = Vec::from(own);
@@ -318,10 +327,10 @@ impl Player {
             return cx.notify();
         };
         let Some(choice) = choices.get(row).filter(|choice| choice.available) else {
-            return self.say("Spotify does not share this playlist's tracks", cx);
+            return self.say(t!("playlist-not-shared"), cx);
         };
         self.playlist.source = choice.source.clone();
-        self.playlist.name = choice.name.clone();
+        self.playlist.named = choice.name.clone();
         self.playlist.choices = None;
         self.playlist.list = None;
         self.playlist.rows.selected = None;
@@ -364,13 +373,15 @@ impl Player {
                         (_, true) => art::GREEN,
                         (_, false) => art::FAINT,
                     };
-                    line(row, color, choice.name.clone(), None).on_click(click(row))
+                    line(row, color, name_of(&choice.source, &choice.name), None)
+                        .on_click(click(row))
                 })
                 .collect();
         }
         let Some(list) = &self.playlist.list else {
             return Vec::new();
         };
+        let often = language::often();
         shown
             .filter_map(|row| list.get(row).map(|track| (row, track)))
             .map(|(row, track)| {
@@ -385,7 +396,7 @@ impl Player {
                 };
                 let artist = match track.art {
                     "" => String::new(),
-                    artist => format!("{artist} - "),
+                    artist => format!("{} - ", often.name(artist)),
                 };
                 let label = format!("{}. {artist}{}", row + 1, track.name);
                 line(row, color, label, Some(minutes(track.duration_secs)))
@@ -403,14 +414,10 @@ impl Player {
         let (left, top, width, height) = LIST;
         let area = (left, top, width, height + extra);
         let choose = (CHOOSE.0, CHOOSE.1 + extra, CHOOSE.2, CHOOSE.3);
-        // At most 30 letters, with the numbers.
         let totals = match (&playlist.choices, &playlist.list) {
-            (Some(_), _) => "Choose a list".to_owned(),
-            (None, Some(list)) => {
-                let tracks = if list.len() == 1 { "track" } else { "tracks" };
-                format!("{} {tracks}, {}", list.len(), hours(list.duration_secs()))
-            }
-            (None, None) => "Loading...".to_owned(),
+            (Some(_), _) => t!("choose-a-list"),
+            (None, Some(list)) => tracks(list.len(), list.duration_secs()),
+            (None, None) => t!("loading"),
         };
         let list = uniform_list(
             "rows",
@@ -446,7 +453,7 @@ impl Player {
                         (16., 0., CHOOSE.2 - 19., CHOOSE.3),
                         6.,
                         art::BRIGHT,
-                        playlist.name.clone(),
+                        playlist.name(),
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.choose_list(cx))),
             )
@@ -472,9 +479,17 @@ fn line(
         .children(time.map(|time| div().flex_none().pl_2().child(time)))
 }
 
+/// How many, and how long they play.
+pub fn tracks(count: usize, seconds: u64) -> String {
+    t!("tracks-and-length", count = count, length = hours(seconds))
+}
+
 pub fn hours(seconds: u64) -> String {
     match seconds / 3600 {
         0 => minutes(seconds),
-        hours => format!("{hours}h {:02}m", seconds / 60 % 60),
+        hours => {
+            let minutes = format!("{:02}", seconds / 60 % 60);
+            t!("hours-and-minutes", hours = hours, minutes = minutes)
+        }
     }
 }

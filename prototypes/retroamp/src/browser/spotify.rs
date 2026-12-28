@@ -1,16 +1,18 @@
 //! The SPOTIFY tab: connecting, searching, and the pages of artists and albums.
 use super::{
-    cell, choice, columns::Heading, inside, mine::count, Action, Browser, Cell, Choice, Column,
-    Extra, Pane, Row, Tab, HEIGHT, SIDE_ROW, WIDTH,
+    cell, choice, columns::Heading, inside, Action, Browser, Cell, Choice, Column, Extra, Pane,
+    Row, Tab, HEIGHT, SIDE_ROW, WIDTH,
 };
 use crate::{
     art,
     field::{field, Field},
     info::About,
     label::{labelled, lit, width_of, width_of_lit},
-    player::{minutes, place, text, words, Area},
-    playlist::hours,
+    language::{self, t},
+    player::{minutes, place, text, Area},
+    playlist::tracks,
     rows::Rows,
+    words::words,
 };
 use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::{
@@ -21,21 +23,17 @@ use retune_app::api::{
 use std::{sync::Arc, time::Duration};
 
 const SEARCH: Area = (140., 16., 196., 14.);
-/// At most 14 letters.
 const SEARCH_BUTTON: Area = (339., 16., 54., 14.);
-/// At most 10 letters, with the arrow.
 const BACK: Area = (103., 38., 40., 12.);
 /// What belongs to the artist or album in view, and not to the selected line. At
 /// least that wide.
 pub const PAGE_BUTTON: Area = (162., 89., 62., 14.);
-/// These have at most 23 letters, and PASTE 11.
 pub const OPEN_SITE: Area = (72., 98., 86., 14.);
 pub const COPY_ADDRESS: Area = (162., 98., 86., 14.);
 pub const PASTE: Area = (266., 140., 44., 14.);
 pub const CONNECT: Area = (72., 176., 86., 14.);
 pub const ALLOW: Area = (110., 130., 86., 14.);
 pub const LATER: Area = (204., 130., 86., 14.);
-const WAITING: &str = "Waiting for Spotify in your browser...";
 /// How many searches the side list remembers.
 const SEARCHES: usize = 8;
 /// Covers are a few hundred kilobytes at most.
@@ -347,8 +345,8 @@ impl Spotify {
 
     fn follow_choice(&self, id: &str) -> Choice {
         let (label, light) = match self.follows(id) {
-            true => ("FOLLOWING", art::AMBER),
-            false => ("FOLLOW", art::AMBER_DIM),
+            true => (t!("following-switch"), art::AMBER),
+            false => (t!("follow-switch"), art::AMBER_DIM),
         };
         Choice {
             action: Action::Follow,
@@ -374,87 +372,104 @@ impl Spotify {
         let mut choices = vec![];
         let row = self.selected();
         if let Some(album) = self.album() {
-            choices.push(choice(Action::Open, "OPEN"));
-            choices.push(choice(Action::Play, "PLAY"));
-            choices.push(choice(Action::Add, "+ ADD"));
+            choices.push(choice(Action::Open, t!("open-button")));
+            choices.push(choice(Action::Play, t!("play-button")));
+            choices.push(choice(Action::Add, t!("add-button")));
             // Taking it out again is on its page, which knows exactly.
             if !album.in_library {
-                choices.push(choice(Action::Save, "SAVE ALBUM"));
+                choices.push(choice(Action::Save, t!("save-album-button")));
             }
         } else if let (Some(Page::Album(album)), Some(row)) = (self.pages.last(), row) {
-            choices.push(choice(Action::Play, "PLAY"));
-            choices.push(choice(Action::Add, "+ ADD"));
+            choices.push(choice(Action::Play, t!("play-button")));
+            choices.push(choice(Action::Add, t!("add-button")));
             let track = album.view.as_ref().and_then(|view| view.tracks.get(row));
             choices.extend(track.map(|track| {
                 let label = match track.saved_individually {
-                    true => "REMOVE TRACK",
-                    false => "SAVE TRACK",
+                    true => t!("remove-track-button"),
+                    false => t!("save-track-button"),
                 };
                 choice(Action::Save, label)
             }));
         } else if let (true, Some(found), Some(row)) = (self.pages.is_empty(), &self.found, row) {
             if found.active == Pane::Artists {
-                choices.push(choice(Action::Open, "OPEN ARTIST"));
+                choices.push(choice(Action::Open, t!("open-artist-button")));
                 let artist = found.results.artists.items.get(row);
                 choices.extend(artist.map(|artist| self.follow_choice(&artist.id)));
             } else if let Some(track) = found.results.tracks.items.get(row) {
-                choices.push(choice(Action::Play, "PLAY"));
-                choices.push(choice(Action::Add, "+ ADD"));
+                choices.push(choice(Action::Play, t!("play-button")));
+                choices.push(choice(Action::Add, t!("add-button")));
                 if !track.in_library {
-                    choices.push(choice(Action::Save, "SAVE TRACK"));
+                    choices.push(choice(Action::Save, t!("save-track-button")));
                 }
                 if track.album_uri.is_some() {
-                    choices.push(choice(Action::Open, "OPEN ALBUM"));
+                    choices.push(choice(Action::Open, t!("open-album-button")));
                 }
             }
         }
         if self.next().is_some() {
-            choices.push(choice(Action::More, "MORE"));
+            choices.push(choice(Action::More, t!("more-button")));
         }
         choices
     }
 
     pub fn info(&self) -> String {
         if self.waiting {
-            return WAITING.into();
+            return t!("says-waiting-for-browser");
         }
         if self.searching.is_some() {
-            return "Searching...".into();
+            return t!("says-searching");
         }
         match (self.pages.last(), &self.found) {
             (Some(Page::Artist(artist)), _) => match (artist.total, artist.next) {
-                (None, _) => "Loading...".into(),
-                (Some(total), Some(_)) => format!("{} of {total}", artist.albums.len()),
+                (None, _) => t!("loading"),
+                (Some(total), Some(_)) => {
+                    t!("some-releases", shown = artist.albums.len(), count = total)
+                }
                 _ => String::new(),
             },
-            (Some(Page::Album(album)), _) if album.view.is_none() => "Loading...".into(),
+            (Some(Page::Album(album)), _) if album.view.is_none() => t!("loading"),
             (None, Some(found)) => {
                 let results = &found.results;
-                let (shown, total, what) = match found.active {
-                    Pane::Artists => (results.artists.items.len(), results.artists.total, "artist"),
-                    Pane::Albums => (results.albums.items.len(), results.albums.total, "album"),
-                    _ => (results.tracks.items.len(), results.tracks.total, "track"),
-                };
-                format!("{shown} of {}", count(total as usize, what))
+                match found.active {
+                    Pane::Artists => {
+                        let (shown, all) = (results.artists.items.len(), results.artists.total);
+                        t!("some-artists", shown = shown, count = all)
+                    }
+                    Pane::Albums => {
+                        let (shown, all) = (results.albums.items.len(), results.albums.total);
+                        t!("some-albums", shown = shown, count = all)
+                    }
+                    _ => {
+                        let (shown, all) = (results.tracks.items.len(), results.tracks.total);
+                        t!("some-tracks", shown = shown, count = all)
+                    }
+                }
             }
             _ => String::new(),
         }
     }
 
     pub fn row(&self, pane: Pane, row: usize, playing: Option<&str>) -> Option<Row> {
+        let often = language::often();
         let mine = |mine| if mine { art::GREEN } else { art::AMBER };
         let album = |album: &SearchAlbum| {
-            let kind = album.album_type.clone().unwrap_or_default();
+            let kind = album.album_type.as_deref().unwrap_or_default();
             let year = album.year.clone().unwrap_or_default();
-            (cell(album.name.clone()), cell(kind), cell(year))
+            (
+                cell(album.name.clone()),
+                cell(often.release(kind)),
+                cell(year),
+            )
         };
         let (cells, color) = match (pane, self.pages.last(), &self.found) {
             (Pane::Side, _, _) => {
                 let after = row.checked_sub(self.searches.len() + 1);
                 let (name, color) = match (row, after) {
-                    (0, _) => ("▾ SEARCHES".into(), art::BRIGHT),
-                    (_, Some(0)) => ("▾ FOLLOWING".into(), art::BRIGHT),
-                    (_, Some(_)) if self.needs_follow() => ("  Connect again".into(), art::GOLD),
+                    (0, _) => (format!("▾ {}", t!("searches")), art::BRIGHT),
+                    (_, Some(0)) => (format!("▾ {}", t!("following")), art::BRIGHT),
+                    (_, Some(_)) if self.needs_follow() => {
+                        (format!("  {}", t!("connect-again")), art::GOLD)
+                    }
                     (_, Some(row)) => {
                         let artist = self.following.get(row - 1)?;
                         (format!("  {}", artist.name), art::AMBER)
@@ -483,8 +498,10 @@ impl Spotify {
                         true => Cell::Stars(stars),
                         false => cell(""),
                     },
-                    // At most 8 letters.
-                    cell(if known { "SAVED" } else { "" }),
+                    match known {
+                        true => cell(often.saved.clone()),
+                        false => cell(""),
+                    },
                 ];
                 let color = match playing == Some(track.uri.as_str()) {
                     true => art::WHITE,
@@ -682,7 +699,7 @@ impl Browser {
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         let client_id = self.spotify.client_id.read(cx).text().trim().to_owned();
         if client_id.is_empty() {
-            return self.say("Paste the Client ID first", cx);
+            return self.say(t!("says-paste-id-first"), cx);
         }
         let known = self.services.settings().spotify_client_id == client_id;
         let work = move |on: Arc<Services>| async move {
@@ -722,7 +739,7 @@ impl Browser {
     pub fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.spotify.search.read(cx).text().trim().to_owned();
         if query.is_empty() {
-            return self.say("Type what to look for first", cx);
+            return self.say(t!("says-type-first"), cx);
         }
         let asked = query.clone();
         let work = move |on: Arc<Services>| async move { on.search_spotify(&asked, 0).await };
@@ -935,6 +952,19 @@ impl Browser {
         }
     }
 
+    /// Spotify answers nobody in a test, and says so whenever it likes.
+    #[cfg(test)]
+    pub fn forget_what_was_asked(&mut self) {
+        self.spotify.reading_following = None;
+        self.spotify.reading_connection = None;
+        for page in &mut self.spotify.pages {
+            match page {
+                Page::Artist(artist) => artist.reading.clear(),
+                Page::Album(album) => album.reading.clear(),
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn show_artist(&mut self, id: &str, albums: ArtistAlbumsPage, picture: art::Picture) {
         let page = self.spotify.artist_page(id).unwrap();
@@ -1044,7 +1074,11 @@ impl Browser {
                 }
                 this.spotify.mark_track(&uri, save);
                 this.reread_album(cx);
-                this.say(if save { "Track saved" } else { "Track removed" }, cx);
+                let how = match save {
+                    true => t!("says-track-saved"),
+                    false => t!("says-track-removed"),
+                };
+                this.say(how, cx);
             };
         self.ask(work, then, cx).detach();
     }
@@ -1071,7 +1105,11 @@ impl Browser {
                 }
                 this.spotify.mark_album(&uri, save);
                 this.reread_album(cx);
-                this.say(if save { "Album saved" } else { "Album removed" }, cx);
+                let how = match save {
+                    true => t!("says-album-saved"),
+                    false => t!("says-album-removed"),
+                };
+                this.say(how, cx);
             };
         self.ask(work, then, cx).detach();
     }
@@ -1099,19 +1137,18 @@ impl Browser {
             return;
         };
         if self.spotify.needs_follow() {
-            return self.say("Connect again in the list to follow artists", cx);
+            return self.say(t!("says-connect-to-follow"), cx);
         }
         let follow = !self.spotify.follows(&id);
         let work = move |on: Arc<Services>| async move { on.follow_artist(&id, follow).await };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(()) => {
                 this.read_following(cx);
-                let what = if follow {
-                    "Following"
-                } else {
-                    "No longer following"
+                let how = match follow {
+                    true => t!("says-following", name = name),
+                    false => t!("says-not-following", name = name),
                 };
-                this.say(format!("{what} {name}"), cx);
+                this.say(how, cx);
             }
             Err(error) => this.say(words(error), cx),
         };
@@ -1127,10 +1164,10 @@ impl Browser {
         }
     }
 
-    fn footer(&self, info: &'static str) -> Div {
+    fn footer(&self, info: String) -> Div {
         let info = match &self.message {
             Some(message) => message.clone(),
-            None if self.spotify.waiting => WAITING.into(),
+            None if self.spotify.waiting => t!("says-waiting-for-browser").into(),
             None => info.into(),
         };
         let extra = self.extra;
@@ -1139,86 +1176,71 @@ impl Browser {
     }
 
     fn connect_panel(&self, cx: &mut Context<Self>) -> Div {
-        // At most 83 letters.
         let step = |y, line: String| text((62., y, 326., 10.), 6.5, art::AMBER, line);
         let steps = middle(self.extra)
-            .child(
-                text(
-                    (7., 52., 386., 14.),
-                    9.,
-                    art::AMBER,
-                    "CONNECT SPOTIFY TO START",
-                )
-                .text_center(),
-            )
-            .child(step(
-                76.,
-                "1. Create your own free app on Spotify's site.".into(),
-            ))
+            .child(text((7., 52., 386., 14.), 9., art::AMBER, t!("connect-heading")).text_center())
+            .child(step(76., t!("connect-step-1")))
             .child(step(
                 86.,
-                format!("   Choose Web API. Redirect URI: {SPOTIFY_REDIRECT_URI}"),
+                t!("connect-step-1-details", address = SPOTIFY_REDIRECT_URI),
             ))
             .child(
-                labelled("open site", OPEN_SITE, "OPEN THE SITE")
+                labelled("open site", OPEN_SITE, t!("open-site-button"))
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SPOTIFY_APPS_PAGE))),
             )
             .child(
-                labelled("copy address", COPY_ADDRESS, "COPY THE URI").on_click(cx.listener(
-                    |this, _, _, cx| {
+                labelled("copy address", COPY_ADDRESS, t!("copy-address-button")).on_click(
+                    cx.listener(|this, _, _, cx| {
                         let address = ClipboardItem::new_string(SPOTIFY_REDIRECT_URI.into());
                         cx.write_to_clipboard(address);
-                        this.say("Copied. Paste it on Spotify's site.", cx);
+                        this.say(t!("says-address-copied"), cx);
+                    }),
+                ),
+            )
+            .child(step(128., t!("connect-step-2")))
+            .child(field((72., 140., 190., 14.), &self.spotify.client_id))
+            .child(
+                labelled("paste", PASTE, t!("paste-button")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let to = this.spotify.client_id.clone();
+                        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+                        if let Some(pasted) = pasted {
+                            to.update(cx, |to, cx| to.set(pasted.trim(), cx));
+                        }
                     },
                 )),
             )
-            .child(step(128., "2. Paste its Client ID here.".into()))
-            .child(field((72., 140., 190., 14.), &self.spotify.client_id))
+            .child(step(164., t!("connect-step-3")))
             .child(
-                labelled("paste", PASTE, "PASTE").on_click(cx.listener(|this, _, _, cx| {
-                    let to = this.spotify.client_id.clone();
-                    let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-                    if let Some(pasted) = pasted {
-                        to.update(cx, |to, cx| to.set(pasted.trim(), cx));
-                    }
-                })),
-            )
-            .child(step(
-                164.,
-                "3. Allow Retune in the browser, then come back.".into(),
-            ))
-            .child(
-                labelled("connect", CONNECT, "CONNECT")
+                labelled("connect", CONNECT, t!("connect-button"))
                     .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
             );
         panel(self.extra)
             .child(steps)
-            .child(self.footer("Not connected. Playing needs Spotify Premium."))
+            .child(self.footer(t!("connect-note")))
     }
 
     fn allow_panel(&self, cx: &mut Context<Self>) -> Div {
-        // At most 98 letters.
-        let line = |y, line| text((7., y, 386., 10.), 6.5, art::AMBER, line).text_center();
+        let line = |y, line: String| text((7., y, 386., 10.), 6.5, art::AMBER, line).text_center();
         let question = middle(self.extra)
-            .child(text((7., 72., 386., 14.), 9., art::AMBER, "ONE MORE STEP").text_center())
-            .child(line(
-                96.,
-                "Spotify asks once more before Retune may play music.",
-            ))
-            .child(line(108., "Allow it in the browser, then come back."))
+            .child(text((7., 72., 386., 14.), 9., art::AMBER, t!("allow-heading")).text_center())
+            .child(line(96., t!("allow-why")))
+            .child(line(108., t!("allow-how")))
             .child(
-                labelled("allow", ALLOW, "ALLOW PLAYING")
+                labelled("allow", ALLOW, t!("allow-button"))
                     .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
             )
             .child(
-                labelled("later", LATER, "LATER").on_click(cx.listener(|this, _, _, cx| {
-                    this.spotify.later = true;
-                    cx.notify();
-                })),
+                labelled("later", LATER, t!("later-button")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.spotify.later = true;
+                        cx.notify();
+                    },
+                )),
             );
         panel(self.extra)
             .child(question)
-            .child(self.footer("Connected"))
+            .child(self.footer(t!("account-connected")))
     }
 
     fn browse(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1237,7 +1259,7 @@ impl Browser {
         let tab = gpui::div()
             .child(field(wider(SEARCH), &spotify.search))
             .child(
-                labelled("search", button, "SEARCH")
+                labelled("search", button, t!("search-button"))
                     .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
             )
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
@@ -1253,7 +1275,7 @@ impl Browser {
                         moved((103., 130. + (extra.height / 2.).floor(), 290. + lists, 14.)),
                         6.5,
                         art::AMBER,
-                        "Type a name above, then click SEARCH.",
+                        t!("search-hint"),
                     )
                     .text_center(),
                 ),
@@ -1267,28 +1289,25 @@ impl Browser {
                         let mine = artist.albums.iter().filter(|album| album.in_library);
                         let about = match (artist.total, artist.next) {
                             (None, _) => String::new(),
-                            (Some(total), None) => format!(
-                                "{}, {} in your library",
-                                count(total as usize, "release"),
-                                mine.count()
-                            ),
-                            (Some(total), _) => count(total as usize, "release"),
+                            (Some(total), None) => {
+                                t!("releases-and-mine", count = total, mine = mine.count())
+                            }
+                            (Some(total), _) => t!("releases", count = total),
                         };
                         (RELEASES, &artist.name, about, &artist.picture)
                     }
                     Page::Album(album) => {
                         let about = album.view.as_ref().map_or(String::new(), |view| {
-                            let tracks = count(view.tracks.len(), "track");
+                            let tracks = tracks(view.tracks.len(), view.total_duration_secs);
                             let year = view.year.as_ref();
                             let year = year.map_or(String::new(), |year| format!("{year}, "));
-                            let length = hours(view.total_duration_secs);
-                            format!("{}, {year}{tracks}, {length}", view.artist)
+                            format!("{}, {year}{tracks}", view.artist)
                         });
                         (ALBUM, &album.name, about, &album.picture)
                     }
                 };
                 tab.child(
-                    labelled("back", moved(BACK), "◂ BACK")
+                    labelled("back", moved(BACK), t!("back-button"))
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                 )
                 .child(text(
@@ -1334,17 +1353,17 @@ impl Browser {
                 let light = light.unwrap_or(art::AMBER_DIM);
                 (
                     Action::Follow,
-                    lit("page", area(width_of_lit(label, window)), label, light),
+                    lit("page", area(width_of_lit(&label, window)), label, light),
                 )
             }
             Page::Album(album) => {
                 let label = match album.view.as_ref()?.saved_album {
-                    true => "REMOVE ALBUM",
-                    false => "SAVE ALBUM",
+                    true => t!("remove-album-button"),
+                    false => t!("save-album-button"),
                 };
                 (
                     Action::SavePage,
-                    labelled("page", area(width_of(label, window)), label),
+                    labelled("page", area(width_of(&label, window)), label),
                 )
             }
         };

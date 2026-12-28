@@ -100,9 +100,9 @@ fn line((left, top, _, _): Area, pane: Pane, row: usize) -> (f32, f32) {
     )
 }
 
-fn labels(browser: &Browser) -> Vec<&'static str> {
+fn labels(browser: &Browser) -> Vec<String> {
     let choices = browser.choices();
-    choices.iter().map(|choice| choice.label).collect()
+    choices.into_iter().map(|choice| choice.label).collect()
 }
 
 /// What a list shows, a cell after the other.
@@ -647,7 +647,9 @@ fn spotify_pages_say_what_each_line_can_do() {
     // Without an account it says so, and nothing else changes.
     rig.choose(window, Action::Save);
     rig.until(window, "not saved", |browser, _| browser.message.is_some());
-    assert!(rig.see(window, |browser, _| labels(browser).contains(&"SAVE TRACK")));
+    assert!(rig.see(window, |browser, _| labels(browser)
+        .iter()
+        .any(|label| label == "SAVE TRACK")));
 
     let artists = area(&mut rig, Pane::Artists);
     let (x, y) = line(artists, Pane::Artists, 0);
@@ -1056,5 +1058,147 @@ fn a_larger_library_shows_more_of_it() {
             height: 90.
         }
     );
+    tasks::block_on(rig.services.shutdown());
+}
+
+/// In the made-up language, whatever has no brackets around it is not translated.
+fn untranslated(rig: &mut Rig) -> Vec<String> {
+    // Names, and what is written on the buttons of the player.
+    const KEPT: [&str; 10] = [
+        "RETROAMP",
+        "RETUNE",
+        "SPOTIFY",
+        "Spotify",
+        "ML",
+        "FM",
+        "PL",
+        "ENGLISH",
+        "PSEUDO (EN-XA)",
+        "DEUTSCH",
+    ];
+    let mut drawn: Vec<_> = rig.drawn().into_keys().collect();
+    let date = |text: &str| chrono::NaiveDate::parse_from_str(text, "%b %d, %Y").is_ok();
+    drawn.retain(|text| {
+        let words = text.contains(char::is_alphabetic) && !date(text);
+        words && !text.contains('[') && !KEPT.contains(&text.as_str())
+    });
+    drawn
+}
+
+/// Goes through all there is to see, and changes the language while it is open.
+#[test]
+fn every_language_reaches_every_window_and_fits() {
+    use crate::{
+        language::Language,
+        menus::{GetInfo, ShowPreferences},
+    };
+    let folder = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    silence(&folder.path().join("4.wav"), 90, &[]);
+    let mut rig = Rig::open();
+    rig.wait("the account", |p| p.connection.is_some());
+    rig.press(crate::player::tests::skin(117., 61.));
+    rig.let_go(crate::player::tests::skin(117., 61.));
+    rig.wait("volume 0", |p| p.settings.volume == 0);
+    let player = rig.at;
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.at = player;
+    rig.key("f");
+    rig.key("p");
+    rig.menu(ShowPreferences);
+    rig.wait("the preferences", |p| p.preferences.window.is_some());
+    let preferences = rig.read(|p| p.preferences.window).unwrap();
+
+    let look = |rig: &mut Rig, at: gpui::AnyWindowHandle, language: Language, what: &str| {
+        rig.at = at;
+        rig.cx.run_until_parked();
+        rig.picture(&format!("{}-{what}.png", language.tag()));
+        if language == Language::Pseudo {
+            assert_eq!(untranslated(rig), Vec::<String>::new(), "{what}");
+        }
+    };
+    for &language in Language::all() {
+        rig.speak(language);
+        look(&mut rig, player, language, "empty");
+        look(&mut rig, window.into(), language, "connect");
+        look(&mut rig, preferences.into(), language, "preferences");
+    }
+
+    rig.add_music(folder.path());
+    rig.wait("playing", |p| p.state.track_id.is_some());
+    rig.menu(GetInfo);
+    rig.wait("the info", |p| p.info.window.is_some());
+    let info = rig.read(|p| p.info.window).unwrap();
+    for &language in Language::all() {
+        rig.speak(language);
+        rig.with(|player, _, _| player.message = None);
+        look(&mut rig, player, language, "playing");
+        look(&mut rig, info.into(), language, "info");
+        let name = |rig: &mut Rig| rig.read(|p| p.playlist.name());
+        assert_eq!(name(&mut rig), crate::language::t!("all-music"));
+        rig.see(window, |browser, cx| {
+            browser.message = None;
+            browser.show(Tab::Library, cx);
+            browser.choosing = false;
+        });
+        rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 1);
+        // Files without tags have names that Retune made up.
+        let artists = rig.see(window, |browser, _| first(browser, Pane::Artists));
+        assert_eq!(artists[1], crate::language::t!("unknown-artist"));
+        look(&mut rig, window.into(), language, "library");
+        rig.see(window, |browser, cx| {
+            browser.choosing = true;
+            cx.notify();
+        });
+        look(&mut rig, window.into(), language, "columns");
+    }
+
+    let found = || SearchResults {
+        artists: group(vec![artist("4")], 214),
+        albums: group(vec![album("4", "Album", "1994", 11, false)], 214),
+        tracks: group(vec![track("4", "4", 306, false)], 214),
+    };
+    for &language in Language::all() {
+        rig.speak(language);
+        let mut page = |what: &str, show: &dyn Fn(&mut Browser, &mut Context<Browser>)| {
+            rig.see(window, |browser, cx| {
+                show(browser, cx);
+                browser.forget_what_was_asked();
+                browser.message = None;
+                cx.notify();
+            });
+            look(&mut rig, window.into(), language, what);
+        };
+        page("allow", &|browser, cx| {
+            browser.show(Tab::Spotify, cx);
+            browser.connection_changed(connection(false), cx);
+            browser.ask_to_allow();
+        });
+        page("no-search", &|browser, cx| {
+            browser.connection_changed(connection(true), cx)
+        });
+        page("artists", &|browser, _| {
+            browser.show_results("4".into(), found())
+        });
+        page("tracks", &|browser, cx| browser.select(Pane::Tracks, 0, cx));
+        page("albums", &|browser, cx| browser.select(Pane::Albums, 0, cx));
+        page("album", &|browser, cx| {
+            browser.act(Action::Open, cx);
+            let mut view = live(true);
+            (view.name, view.artist) = ("4".into(), "4".into());
+            browser.show_album("spotify:album:4", view);
+        });
+        page("artist", &|browser, cx| {
+            browser.show_results("4".into(), found());
+            browser.act(Action::Open, cx);
+            let albums = ArtistAlbumsPage {
+                albums: vec![album("4", "Album", "1994", 11, false)],
+                next_offset: None,
+                total: 1,
+            };
+            let picture = art::Picture::read(&art::tests::cover()).unwrap();
+            browser.show_artist("4", albums, picture);
+        });
+    }
     tasks::block_on(rig.services.shutdown());
 }

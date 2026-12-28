@@ -1,10 +1,10 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
-use crate::lastfm::STRIP_HEIGHT;
 use crate::places::tests::{screen, MadeUp};
 use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
+use crate::{language::Language, lastfm::STRIP_HEIGHT};
 use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
-use retune_app::api::{Background, LastFmState};
+use retune_app::api::{Background, LastFmState, SettingsPatch};
 use serde_json::json;
 use std::{cell::RefCell, collections::BTreeMap, path::Path, time::Instant};
 
@@ -68,19 +68,22 @@ fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
 }
 
 thread_local! {
-    /// The texts that were too long for their place, how wide they are, and how
-    /// wide that is.
-    static CUT: RefCell<BTreeMap<String, (f32, f32)>> = RefCell::default();
+    /// The texts that were drawn, how wide they are, and how wide their place is.
+    static DRAWN: RefCell<BTreeMap<String, (f32, f32)>> = RefCell::default();
 }
 
-/// Notes it if that text is cut off, when it is drawn.
+fn cut(drawn: BTreeMap<String, (f32, f32)>) -> BTreeMap<String, (f32, f32)> {
+    let mut cut = drawn;
+    // GPUI knows the width of the text better than half a skin pixel.
+    cut.retain(|_, (needed, room)| *needed > *room + 0.5);
+    cut
+}
+
+/// Notes how much room the text has, when it is drawn.
 pub fn watch(text: SharedString, letters: f32, room: f32) -> impl IntoElement {
     let measure = move |_, window: &mut Window, _: &mut App| {
         let needed = crate::label::width(&text, letters, window);
-        // GPUI knows the width of the text better than half a skin pixel.
-        if needed > room + 0.5 {
-            CUT.with_borrow_mut(|cut| cut.insert(text.to_string(), (needed, room)));
-        }
+        DRAWN.with_borrow_mut(|drawn| drawn.insert(text.to_string(), (needed, room)));
     };
     gpui::canvas(measure, |_, (), _, _| ()).absolute()
 }
@@ -284,12 +287,31 @@ impl Rig {
             .unwrap();
     }
 
+    /// Every text of the window, but not of its lists.
+    pub fn drawn(&mut self) -> BTreeMap<String, (f32, f32)> {
+        DRAWN.take();
+        self.redraw();
+        DRAWN.take()
+    }
+
+    /// As the preferences do.
+    pub fn speak(&mut self, language: Language) {
+        let patch = SettingsPatch {
+            language: Some(Some(language.tag().into())),
+            ..Default::default()
+        };
+        tasks::block_on(self.services.update_settings(patch)).unwrap();
+        self.wait(language.tag(), |_| language::chosen() == Some(language));
+    }
+
     /// Every text of the window has to fit. Saves what it looks like, if asked to.
     #[track_caller]
     pub fn picture(&mut self, name: &str) {
-        CUT.take();
-        self.redraw();
-        assert_eq!(CUT.take(), BTreeMap::new(), "cut off in {name}");
+        let drawn = self.drawn();
+        // What is made up is longer than any limit.
+        if self.services.settings().language.as_deref() != Some("en-XA") {
+            assert_eq!(cut(drawn), BTreeMap::new(), "cut off in {name}");
+        }
         let Some(folder) = std::env::var_os("RETROAMP_PICTURES") else {
             return;
         };
@@ -347,7 +369,7 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
             p.state.queue_index == Some(1)
                 && p.state.is_playing == playing
                 && (120..125).contains(&p.state.elapsed)
-                && p.playlist.name == "Now playing"
+                && p.playlist.name() == "Now playing"
                 && p.playlist.len() == 2
         });
         assert_eq!(rig.services.settings().volume, 0);
@@ -527,7 +549,7 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
             .height
     };
     assert_eq!(height(&mut rig), px((HEIGHT + 146.) * SCALE));
-    assert_eq!(rig.read(|p| p.playlist.name.clone()), "Now playing");
+    assert_eq!(rig.read(|p| p.playlist.name()), "Now playing");
     assert_eq!(rig.read(|p| p.playlist.rows.selected), Some(0));
     assert!(rig.read(follows));
     let order = rig.read(shown);

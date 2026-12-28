@@ -1,5 +1,8 @@
 //! The menu bar. An item is enabled while something handles its action.
-use crate::player::Player;
+use crate::{
+    language::{self, t},
+    player::Player,
+};
 #[cfg(not(target_os = "macos"))]
 use gpui::PromptLevel;
 use gpui::{actions, App, Context, KeyBinding, Menu, MenuItem, OsAction, Window};
@@ -87,8 +90,8 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| on_front(cx, |window| window.minimize_window()));
     cx.on_action(|_: &CloseWindow, cx| on_front(cx, |window| window.remove_window()));
     cx.on_action(|_: &ShowRetroamp, _| {});
-    let services = Arc::clone(services);
-    cx.on_action(move |_: &ShowRetune, cx| show_retune(Arc::clone(&services), cx));
+    let to_retune = Arc::clone(services);
+    cx.on_action(move |_: &ShowRetune, cx| show_retune(Arc::clone(&to_retune), cx));
     cx.bind_keys([
         KeyBinding::new(keys!(","), ShowPreferences, None),
         KeyBinding::new(keys!("i"), GetInfo, None),
@@ -103,84 +106,82 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
         KeyBinding::new(keys!("m"), Minimize, None),
         KeyBinding::new(keys!("w"), CloseWindow, None),
     ]);
+    language::choose(services.settings().language.as_deref());
     show(None, cx);
 }
 
-/// Menus have no other way to change.
+/// Menus have no other way to change, also to another language.
 pub fn show(connection: Option<&ConnectionState>, cx: &App) {
     cx.set_menus(menus(connection, api::installed_frontend(RETUNE).is_some()));
 }
 
 fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
     let mut file = vec![
-        MenuItem::action("Get Info", GetInfo),
+        MenuItem::action(t!("info-menu"), GetInfo),
         MenuItem::separator(),
-        MenuItem::action("Sync from Spotify", SyncSpotify),
+        MenuItem::action(t!("sync-menu"), SyncSpotify),
     ];
     if with_retune {
         // It is a window of that program.
-        file.push(MenuItem::action("Last.fm Importer…", OpenImporter));
+        file.push(MenuItem::action(t!("importer-menu"), OpenImporter));
     }
     file.extend([
         MenuItem::separator(),
-        MenuItem::action("Add Local Files or Folders…", AddMusic),
+        MenuItem::action(t!("add-files-menu"), AddMusic),
         MenuItem::separator(),
-        MenuItem::action("Export Library…", ExportLibrary),
-        MenuItem::action("Restore Library…", RestoreLibrary),
-        MenuItem::action("Merge Library…", MergeLibrary),
+        MenuItem::action(t!("export-menu"), ExportLibrary),
+        MenuItem::action(t!("restore-menu"), RestoreLibrary),
+        MenuItem::action(t!("merge-menu"), MergeLibrary),
     ]);
     let mut menus = vec![
         Menu::new("Retroamp").items([
-            MenuItem::action("About Retroamp", About),
+            MenuItem::action(t!("about-menu"), About),
             MenuItem::separator(),
-            MenuItem::action("Preferences…", ShowPreferences),
+            MenuItem::action(t!("preferences-menu"), ShowPreferences),
             MenuItem::separator(),
-            MenuItem::action("Hide Retroamp", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
+            MenuItem::action(t!("hide-menu"), Hide),
+            MenuItem::action(t!("hide-others-menu"), HideOthers),
+            MenuItem::action(t!("show-all-menu"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Retroamp", Quit),
+            MenuItem::action(t!("quit-menu"), Quit),
         ]),
-        Menu::new("File").items(file),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Cut", Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        Menu::new(t!("file-menu")).items(file),
+        Menu::new(t!("edit-menu")).items([
+            MenuItem::os_action(t!("cut-menu"), Cut, OsAction::Cut),
+            MenuItem::os_action(t!("copy-menu"), Copy, OsAction::Copy),
+            MenuItem::os_action(t!("paste-menu"), Paste, OsAction::Paste),
+            MenuItem::os_action(t!("select-all-menu"), SelectAll, OsAction::SelectAll),
         ]),
     ];
     if with_retune {
-        let player = Menu::new("Player").items([
+        let player = Menu::new(t!("player-menu")).items([
             MenuItem::action("Retune", ShowRetune),
             MenuItem::action("Retroamp", ShowRetroamp).checked(true),
         ]);
-        menus.push(Menu::new("View").items([MenuItem::submenu(player)]));
+        menus.push(Menu::new(t!("view-menu")).items([MenuItem::submenu(player)]));
     }
-    menus.push(Menu::new("Controls").items([
-        MenuItem::action("Play/Pause", PlayPause),
-        MenuItem::action("Previous", Previous),
-        MenuItem::action("Next", Next),
+    menus.push(Menu::new(t!("controls-menu")).items([
+        MenuItem::action(t!("play-pause-menu"), PlayPause),
+        MenuItem::action(t!("previous-menu"), Previous),
+        MenuItem::action(t!("next-menu"), Next),
     ]));
-    menus.push(Menu::new("Account").items(account(connection)));
-    menus.push(Menu::new("Window").items([
-        MenuItem::action("Minimize", Minimize),
-        MenuItem::action("Close", CloseWindow),
+    menus.push(Menu::new(t!("account-menu")).items(account(connection)));
+    menus.push(Menu::new(t!("window-menu")).items([
+        MenuItem::action(t!("minimize-menu"), Minimize),
+        MenuItem::action(t!("close-menu"), CloseWindow),
     ]));
     menus
 }
 
 /// Only what can be done now.
 fn account(connection: Option<&ConnectionState>) -> Vec<MenuItem> {
-    let connect = || MenuItem::action("Connect to Spotify…", ConnectSpotify);
-    let disconnect = || MenuItem::action("Disconnect from Spotify", DisconnectSpotify);
+    let connect = || MenuItem::action(t!("connect-menu"), ConnectSpotify);
+    let disconnect = || MenuItem::action(t!("disconnect-menu"), DisconnectSpotify);
     let (mut items, status) = match connection {
-        None => return vec![MenuItem::action("Looking for the account…", Status)],
-        Some(to) if to.needs_reauth => (
-            vec![connect(), disconnect()],
-            "Connected, new permissions needed",
-        ),
-        Some(to) if to.connected => (vec![disconnect()], "Connected"),
-        Some(_) => (vec![connect()], "Not connected"),
+        None => return vec![MenuItem::action(t!("status-looking"), Status)],
+        Some(to) if to.needs_reauth => (vec![connect(), disconnect()], t!("status-permissions")),
+        Some(to) if to.connected => (vec![disconnect()], t!("status-connected")),
+        Some(_) => (vec![connect()], t!("status-not-connected")),
     };
     items.extend([MenuItem::separator(), MenuItem::action(status, Status)]);
     items
@@ -255,8 +256,8 @@ fn about(_: &mut App) {
 #[cfg(not(target_os = "macos"))]
 fn about(cx: &mut App) {
     on_player(cx, |_, window, cx| {
-        let about = "Retroamp, a small player for Retune";
-        drop(window.prompt(PromptLevel::Info, about, None, &["OK"], cx));
+        let (about, ok) = (t!("about-text"), t!("ok-button"));
+        drop(window.prompt(PromptLevel::Info, &about, None, &[ok.as_str()], cx));
     });
 }
 
@@ -274,6 +275,7 @@ mod tests {
 
     #[test]
     fn the_account_menu_has_what_can_be_done_now() {
+        language::choose(Some("en"));
         let mut to = ConnectionState::default();
         let shown = |to: Option<&ConnectionState>| names(&account(to)).join(", ");
         assert_eq!(shown(None), "Looking for the account…");
@@ -289,6 +291,7 @@ mod tests {
 
     #[test]
     fn the_other_player_is_offered_only_if_it_is_there() {
+        language::choose(Some("en"));
         let shown = |with| menus(None, with).iter().any(|menu| menu.name == "View");
         assert!(shown(true));
         assert!(!shown(false));

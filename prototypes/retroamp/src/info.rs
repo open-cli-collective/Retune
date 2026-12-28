@@ -2,17 +2,17 @@
 use crate::{
     art,
     frame::frame,
+    language::{self, t},
     player::{lettering, minutes, place, text, Player, SCALE},
 };
 use chrono::{DateTime, Local};
 use gpui::{div, prelude::*, px, App, Context, Div, FocusHandle, Task, Window};
 use retune_app::{
-    api::{LibrarySources, Services, Track, TrackInfoView},
+    api::{LibrarySources, Services, Track, TrackInfoView, UNCATEGORIZED},
     tasks,
 };
 use std::sync::Arc;
 
-pub const TITLE: &str = "GET INFO";
 pub const WIDTH: f32 = 260.;
 /// Every line, and three for the last one.
 pub const HEIGHT: f32 = 16. * LINE + 51.;
@@ -32,17 +32,16 @@ pub struct About {
 }
 
 struct Line {
-    /// At most 14 letters.
-    label: &'static str,
+    label: String,
     value: String,
     /// The last one is long, and has the rest of the window.
     long: bool,
 }
 
-fn line(label: &'static str, value: impl Into<String>) -> Line {
+fn line(label: String, value: impl ToString) -> Line {
     Line {
         label,
-        value: value.into(),
+        value: value.to_string(),
         long: false,
     }
 }
@@ -50,13 +49,13 @@ fn line(label: &'static str, value: impl Into<String>) -> Line {
 /// Where the track is: a file, or something of Spotify.
 fn source(path: Option<&str>, uri: &str) -> Line {
     let line = match path {
-        Some(path) => line("File", path),
-        None => line("Spotify ID", uri),
+        Some(path) => line(t!("info-file"), path),
+        None => line(t!("info-spotify-id"), uri),
     };
     Line { long: true, ..line }
 }
 
-/// Of the library, or only what the list knew.
+/// Of the library, or only what the list knew, in the language of the user.
 struct Shown {
     lines: Vec<Line>,
     stars: u8,
@@ -72,43 +71,42 @@ pub struct Info {
     reading: Option<Task<()>>,
 }
 
-fn moment(at: Option<u64>, format: &str, none: &str) -> String {
-    let at = at.and_then(|at| DateTime::from_timestamp(at as i64, 0));
-    at.map_or(none.into(), |at| {
-        at.with_timezone(&Local).format(format).to_string()
-    })
+fn local(at: Option<u64>) -> Option<DateTime<Local>> {
+    let at = DateTime::from_timestamp(at? as i64, 0)?;
+    Some(at.with_timezone(&Local))
 }
 
 /// Why the track is in the library.
 fn sources(from: &LibrarySources) -> String {
     let mut sources = vec![];
     if from.local_file {
-        sources.push("Local file".into());
+        sources.push(t!("from-file"));
     }
     if from.saved_track == Some(true) {
-        sources.push("Saved in Spotify".into());
+        sources.push(t!("from-saved-track"));
     }
     let albums = from.saved_albums.iter();
-    sources.extend(albums.map(|album| format!("Saved album {album}")));
+    sources.extend(albums.map(|album| t!("from-saved-album", album = album.as_str())));
     if from.retained || (from.membership_known && sources.is_empty()) {
-        sources.push("Kept in Retune".into());
+        sources.push(t!("from-retune"));
     }
     if !from.membership_known && !from.local_file {
-        sources.push("Sync from Spotify to see all".into());
+        sources.push(t!("from-unknown"));
     }
     sources.join(", ")
 }
 
 /// What the list knew. For a track of the library, only until that is read.
 fn outside(about: &About) -> Shown {
+    let often = language::often();
     let mut lines = vec![
-        line("Name", &about.name),
-        line("Artist", &about.artist),
-        line("Album", &about.album),
-        line("Time", minutes(about.secs)),
+        line(t!("info-name"), &about.name),
+        line(t!("info-artist"), often.name(&about.artist)),
+        line(t!("info-album"), often.name(&about.album)),
+        line(t!("info-time"), minutes(about.secs)),
     ];
     if about.id.is_none() {
-        lines.push(line("In library", "No. Save it to see more"));
+        lines.push(line(t!("info-in-library"), t!("info-not-in-library")));
         lines.push(source(about.uri.strip_prefix("file://"), &about.uri));
     }
     lines.retain(|line| !line.value.is_empty());
@@ -120,38 +118,47 @@ fn outside(about: &About) -> Shown {
 }
 
 fn inside(track: Track, info: TrackInfoView) -> Shown {
-    let mut genre = info.cat;
-    if let Some(original) = info.orig_cat.filter(|original| *original != genre) {
-        genre = format!("{genre} (Spotify says {original})");
+    let often = language::often();
+    let genre = |name: String| match name.as_str() {
+        UNCATEGORIZED => often.no_genre.to_string(),
+        _ => name,
+    };
+    let original = info.orig_cat.filter(|original| *original != info.cat);
+    let mut genre = genre(info.cat);
+    if let Some(original) = original {
+        genre = t!("info-other-genre", genre = genre, original = original);
     }
     let number = match (track.disc, track.track) {
-        (Some(disc), Some(track)) => format!("{track} on disc {disc}"),
+        (Some(disc), Some(track)) => t!("info-on-disc", track = track, disc = disc),
         (None, Some(track)) => track.to_string(),
         _ => String::new(),
     };
-    let quality = track.bitrate_kbps.map(|rate| format!("{rate} kbps"));
-    let kind = [track.kind, quality].into_iter().flatten();
+    let quality = track.bitrate_kbps.map(|rate| t!("bitrate", rate = rate));
+    let kind = track.kind.map(|kind| often.kind(&kind).to_string());
+    let kind = [kind, quality].into_iter().flatten();
     let skipped = match info.enabled {
-        true => "",
-        false => "Plays only when you choose it",
+        true => String::new(),
+        false => t!("info-skipped-why"),
     };
+    let region = language::region();
+    let played = local(info.last_played_at).map(|at| region.moment(at));
+    let played = played.unwrap_or_else(|| t!("info-never"));
+    let added = local(info.added_at).map(|at| region.date(at));
+    let added = added.unwrap_or_else(|| t!("info-unknown-date"));
     let mut lines = vec![
-        line("Name", info.name),
-        line("Artist", info.art),
-        line("Album", info.alb),
-        line("Track", number),
-        line("Genre", genre),
-        line("Time", minutes(track.duration_secs)),
-        line("Released", track.release_date.unwrap_or_default()),
-        line("Kind", kind.collect::<Vec<_>>().join(", ")),
-        line("Plays", info.play_count.to_string()),
-        line(
-            "Last played",
-            moment(info.last_played_at, "%b %-d, %Y, %-H:%M", "Never"),
-        ),
-        line("Added", moment(info.added_at, "%b %-d, %Y", "Unknown")),
-        line("From", sources(&info.sources)),
-        line("Skipped", skipped),
+        line(t!("info-name"), info.name),
+        line(t!("info-artist"), often.name(&info.art)),
+        line(t!("info-album"), often.name(&info.alb)),
+        line(t!("info-track"), number),
+        line(t!("info-genre"), genre),
+        line(t!("info-time"), minutes(track.duration_secs)),
+        line(t!("info-released"), track.release_date.unwrap_or_default()),
+        line(t!("info-kind"), kind.collect::<Vec<_>>().join(", ")),
+        line(t!("info-plays"), info.play_count.to_string()),
+        line(t!("info-last-played"), played),
+        line(t!("info-added"), added),
+        line(t!("info-from"), sources(&info.sources)),
+        line(t!("info-skipped"), skipped),
         source(info.local_path.as_deref(), &info.uri),
     ];
     lines.retain(|line| !line.value.is_empty());
@@ -194,25 +201,29 @@ impl Info {
         cx.notify();
     }
 
-    /// Again after each change of the library.
+    /// Again after each change of the library, and of the language.
     pub fn read(&mut self, cx: &mut Context<Self>) {
         self.reading = None;
         let Some(id) = self.about.id else {
+            self.shown = outside(&self.about);
             return;
         };
         let services = Arc::clone(&self.services);
         let work = tasks::spawn(async move {
             let info = services.track_info(id).await.ok()?;
-            Some(inside(services.track(id)?, info))
+            Some((services.track(id)?, info))
         });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let shown = work.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
-                this.shown = shown.unwrap_or_else(|| {
+                this.shown = match shown {
+                    Some((track, info)) => inside(track, info),
                     // It was just removed.
-                    this.about.id = None;
-                    outside(&this.about)
-                });
+                    None => {
+                        this.about.id = None;
+                        outside(&this.about)
+                    }
+                };
                 cx.notify();
             });
         }));
@@ -223,7 +234,7 @@ impl Info {
         let label = (12., top, LEFT - 14., LINE);
         let value = (LEFT, top, WIDTH - LEFT - 12., LINE);
         div()
-            .child(text(label, 6., art::FAINT, line.label))
+            .child(text(label, 6., art::FAINT, line.label.clone()))
             .child(match line.long {
                 true => lettering(value, 6., art::GREEN)
                     .h(px(3. * LINE * SCALE))
@@ -248,16 +259,16 @@ impl Render for Info {
                 .child(art::icon(art::STAR, color))
         });
         let stars: Vec<_> = stars.collect();
-        frame(TITLE, (WIDTH, HEIGHT), &self.focus, window)
+        frame(t!("info-title"), (WIDTH, HEIGHT), &self.focus, window)
             .child(place((7., 19., WIDTH - 14., HEIGHT - 44.)).child(art::bevel(false, art::LCD)))
             .children(lines.map(|(at, line)| Self::line(at, line)))
             .when(self.about.id.is_some(), |view| {
                 let rating = (12., HEIGHT - 21., 50., 13.);
-                view.child(text(rating, 6., art::BRIGHT, "Rating"))
+                view.child(text(rating, 6., art::BRIGHT, t!("info-rating")))
                     .children(stars)
                     .when(shown.inherited, |view| {
                         let area = (LEFT + 70., HEIGHT - 21., 90., 13.);
-                        view.child(text(area, 6., art::BRIGHT, "from the album"))
+                        view.child(text(area, 6., art::BRIGHT, t!("info-album-rating")))
                     })
             })
     }
@@ -300,7 +311,7 @@ impl Player {
         let services = Arc::clone(&self.services);
         self.open_side(
             |this| &mut this.info,
-            (TITLE.into(), WIDTH, HEIGHT),
+            (t!("info-title").into(), WIDTH, HEIGHT),
             move |window, cx| Info::new(services, about, window, cx),
             cx,
         );
@@ -412,6 +423,7 @@ mod tests {
             album: String::new(),
             secs: 90,
         };
+        language::choose(Some("en"));
         let labels = |about: &About| -> Vec<_> {
             let lines = outside(about).lines;
             lines.into_iter().map(|line| line.label).collect()
@@ -423,6 +435,7 @@ mod tests {
 
     #[test]
     fn every_reason_to_be_in_the_library_is_named() {
+        language::choose(Some("en"));
         let mut from = LibrarySources {
             saved_track: None,
             saved_albums: vec![],

@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 chrono = "0.4"
+fluent-bundle = "0.16"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = [
     "font-kit",
@@ -18,16 +19,27 @@ gpui_platform = { version = "0.3.0", features = [
     "wayland",
     "x11",
 ] }
+i18n-embed = { version = "0.16", features = ["fluent-system"] }
+i18n-embed-fl = "0.10"
+# Retune sorts with these as well.
+icu_calendar = "2"
+icu_datetime = "2"
+icu_decimal = "2"
+icu_locale_core = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 retune-app = { path = "../../crates/retune-app", features = ["media-keys"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
 serde_json = "1"
+sys-locale = "0.3"
 tokio = { version = "1", features = ["sync"] }
+unic-langid = "0.9"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
 gpui_platform = { version = "0.3.0", features = ["test-support"] }
 retune-app = { path = "../../crates/retune-app", features = ["silent-output"] }
+fluent-syntax = "0.12"
 tempfile = "3"
 
 # GPUI cannot move a window. These are the versions it uses itself.
