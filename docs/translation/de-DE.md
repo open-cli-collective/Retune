@@ -43,7 +43,7 @@ one language may differ.
 | Headings, tabs, column heads | Noun | *Darstellung*, *Wiedergaben* |
 | Checkbox labels | Infinitive phrase or noun, no full stop | *Lautstärke angleichen* |
 | Explanatory lines | Full sentence with full stop | *Nur auf diesem Mac gespeichert.* |
-| Ellipsis (opens a dialog) | Space + `…` (U+2026), as in macOS German | *Verbinden …* |
+| Ellipsis (opens a dialog, or ongoing progress) | No-break space (U+00A0) + `…` (U+2026), as in macOS German | *Verbinden …*, *Wird synchronisiert …* |
 | Quotes | „…“ (U+201E, U+201C); nested ‚…‘ | „The“ am Anfang ignorieren |
 | Dash | Spaced en dash ` – `; track lines in Retroamp keep the skin's ` – ` | *Nightwish – Nemo* |
 | Decimals | Comma | *1,3 GB* |
@@ -54,6 +54,9 @@ one language may differ.
 | Durations | *7:33 Std.* in Retune totals; Retroamp *1:00 h* | *91 Titel, 7:33 Std.* |
 | Uppercase (Retroamp) | Labels are Menlo (monospaced), so Ä Ö Ü ß render; space is counted in characters, all equally wide. In caps write ß as SS (*GRÖSSE*), not ẞ | |
 | Plurals | German needs `one` and `other` only | `{count, plural, one {# Titel} other {# Titel}}` |
+| Counts after *von* | Dative plural: *von 5 Titeln*, *Hörbüchern*, *Einträgen* (Alben, Folgen, Podcasts unchanged) | `{done} von {total, plural, one {# Titel} other {# Titeln}}` |
+| Pre-formatted time | *ab {time}* works for both *14:30* and *29. Dez., 14:30*; *nach {time}* does not | |
+| Menu paths | macOS *Ablage*, Windows/Linux *Datei* for File; arrow ` → ` | *Ablage → Synchronisieren* (pending, see open questions) |
 | Placeholders | Avoid articles or adjective endings that depend on an unknown placeholder; reword with a colon or apposition | *Playlist: {name}* |
 
 ## Vocabulary
@@ -113,6 +116,19 @@ Same term in both players unless the Retroamp column says otherwise.
 | OK / Cancel | OK / Abbrechen | | |
 | backup / restore / merge | Sichern / Wiederherstellen / Zusammenführen | | |
 | podcasts / audiobooks | Podcasts / Hörbücher | | |
+| shadow (read-only, auto-updated copy of someone else's Spotify playlist) | spiegeln; gespiegelte Playlist; dialog *Playlists spiegeln*; button *Spiegeln* / *Spiegelt …* / *Gespiegelt* | | *Spiegeln* is the everyday German for keeping an updated copy; *Schatten* would be literal and meaningless. |
+| read-only | schreibgeschützt | | |
+| saved (in the Spotify library) | gespeichert | | Spotify German. |
+| episode / show / audiobook | Folge / Podcast / Hörbuch | | Spotify German says *Folge*; *shows* are Podcasts to users. |
+| item (unknown kind) | Eintrag, pl. Einträge | | |
+| pending (not read yet) | ausstehend | | *Podcasts ausstehend* |
+| partial import | Teilweise importiert | | Status opener, then en dash. |
+| rate limit (Spotify) | Anfragelimit von Spotify | | |
+| Development Mode quota | Development-Mode-Kontingent von Spotify | | *Development Mode* is Spotify's English dashboard term; keep it. |
+| review (Last.fm importer) | prüfen; review list → Prüfliste | | |
+| Language / Same as the system | Sprache / Systemsprache | | |
+| Done (closes dialog) | Fertig | | |
+| Discover Weekly / Release Radar | „Dein Mix der Woche“ / „Release Radar“ | | Names German Spotify shows. |
 | ML / PL / FM (Retroamp toggles) | — | ML / PL / FM | Skin glyphs from the original; keep. |
 
 ## Avoid
@@ -127,7 +143,10 @@ Same term in both players unless the Retroamp column says otherwise.
 
 ## Open questions
 
-None open.
+- Menu path in notices ("File → Sync"): German File menu is *Ablage* on macOS
+  but *Datei* on Windows and Linux. Batch 1 uses *Ablage → Synchronisieren*;
+  asked Desktop to make the path platform-dependent. Revisit when the menu
+  batch fixes the name of "Sync from Spotify".
 
 ## Settled questions
 
