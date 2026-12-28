@@ -7,6 +7,7 @@ use crate::{
         navigation_index, project_browse, BrowseReply, BrowseTracks, BrowseView, LibraryNavigation,
         NavigationHistory, Projection, SelectionDto, TrackView,
     },
+    message::{MessageCode, UserMessage},
     playback::QueueTracks,
     playback_resources::{resolve_library_display, LibraryOrder, LibraryQueue},
     playlists::{plan_rows, PlaylistSnapshot, RowPlan},
@@ -178,7 +179,7 @@ impl Application {
         request: BrowseRequest,
         filters: SelectionDto,
         keep: Option<&dyn Fn(&TrackView<'_>) -> bool>,
-    ) -> Result<LibraryQueue, String> {
+    ) -> Result<LibraryQueue, UserMessage> {
         let source = request.source;
         let (revision, indexes) = {
             let mut session = self.session.lock().expect("browse revision mutex poisoned");
@@ -187,7 +188,7 @@ impl Application {
         };
         let library = snapshot.library();
         let index =
-            navigation_index(&indexes, library, source).ok_or("Library view unavailable.")?;
+            navigation_index(&indexes, library, source).ok_or(MessageCode::LibraryChanged)?;
         let everything = filters.cat.is_empty()
             && filters.art.is_empty()
             && filters.alb.is_empty()
@@ -215,7 +216,7 @@ impl Application {
             ..
         }) = &reply.view
         else {
-            return Err("Library view unavailable.".into());
+            return Err(MessageCode::LibraryChanged.into());
         };
         let row = |id: u64| rows.get(&id).copied();
         let order: Vec<_> = match keep {
@@ -255,8 +256,10 @@ impl Application {
         snapshot: BrowseSnapshot,
         queue: LibraryQueue,
         start: Option<usize>,
-    ) -> Result<impl FnOnce() -> Result<(QueueTracks, usize), String> + Send + 'static, String>
-    {
+    ) -> Result<
+        impl FnOnce() -> Result<(QueueTracks, usize), UserMessage> + Send + 'static,
+        UserMessage,
+    > {
         let session = self.session.lock().expect("browse revision mutex poisoned");
         let slot = session.playback_index(queue.revision, &snapshot)?;
         let display = match &queue.order {
@@ -267,7 +270,7 @@ impl Application {
             let index = slot
                 .get()
                 .and_then(Option::as_ref)
-                .ok_or("Library view unavailable.")?;
+                .ok_or(MessageCode::LibraryChanged)?;
             let (positions, start) = resolve_library_display(
                 queue.order,
                 start,

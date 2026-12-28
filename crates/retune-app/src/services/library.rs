@@ -12,20 +12,19 @@ use crate::{
 use retune_core::model::{AlbumKey, NewTrack, Rating, SourceId, TrackId};
 use std::{future::Future, sync::Arc};
 
-fn rating(stars: u8) -> Result<Rating, String> {
-    Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string())
+fn rating(stars: u8) -> Result<Rating, UserMessage> {
+    Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".into())
 }
 
 impl Services {
     async fn blocking<T: Send + 'static>(
         self: &Arc<Self>,
-        work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+        work: impl FnOnce(&Self) -> Result<T, UserMessage> + Send + 'static,
     ) -> Result<T, UserMessage> {
         let services = Arc::clone(self);
         crate::tasks::spawn_blocking(move || work(&services))
             .await
             .map_err(|error| error.to_string())?
-            .map_err(Into::into)
     }
 
     async fn publish_edit<T, E: From<String> + Into<UserMessage>>(
@@ -68,7 +67,7 @@ impl Services {
     /// already knows which row changed.
     pub async fn click_track_star(self: &Arc<Self>, id: u64, stars: u8) -> Result<(), UserMessage> {
         let rating = rating(stars)?;
-        self.blocking(move |services| services.library.click_track_star(TrackId(id), rating))
+        self.blocking(move |services| Ok(services.library.click_track_star(TrackId(id), rating)?))
             .await
     }
 
@@ -84,9 +83,9 @@ impl Services {
         validate_metadata("Album", &alb)?;
         let rating = stars.map(rating).transpose()?;
         self.blocking(move |services| {
-            services
+            Ok(services
                 .library
-                .set_album_rating(AlbumKey { source, art, alb }, rating)
+                .set_album_rating(AlbumKey { source, art, alb }, rating)?)
         })
         .await
     }
@@ -98,8 +97,10 @@ impl Services {
         id: u64,
         enabled: bool,
     ) -> Result<(), UserMessage> {
-        self.blocking(move |services| services.library.set_track_enabled(TrackId(id), enabled))
-            .await?;
+        self.blocking(move |services| {
+            Ok(services.library.set_track_enabled(TrackId(id), enabled)?)
+        })
+        .await?;
         if !enabled {
             self.playback.exclude_track(id).await;
         }
@@ -112,12 +113,12 @@ impl Services {
         edit: GetInfoEdit,
     ) -> Result<(), UserMessage> {
         self.publish_edit(
-            self.blocking(move |services| services.library.save_get_info(targets, edit)),
+            self.blocking(move |services| Ok(services.library.save_get_info(targets, edit)?)),
         )
         .await
     }
 
-    async fn lookup(&self, id: String) -> Result<NewTrack, String> {
+    async fn lookup(&self, id: String) -> Result<NewTrack, UserMessage> {
         let provider = self.provider()?;
         let revision = self.spotify_session.revision_for(&provider)?;
         let track = match provider.track(&id).await {
@@ -145,7 +146,6 @@ impl Services {
         self.edits()
             .preview(ids, target_uri, |id| self.lookup(id))
             .await
-            .map_err(Into::into)
     }
 
     pub async fn merge_tracks(
@@ -174,7 +174,7 @@ impl Services {
     }
 
     pub async fn removed_tracks(&self) -> Result<Vec<DecisionTrack>, UserMessage> {
-        self.edits().removed().await.map_err(Into::into)
+        self.edits().removed().await
     }
 
     pub async fn restore_track(&self, uri: String) -> Result<u64, UserMessage> {

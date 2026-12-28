@@ -1,6 +1,7 @@
 //! One ordered persistence worker for listening facts and library play counts.
 //! The host runs the worker and supplies its durable storage adapters.
 use super::ListeningFact;
+use crate::message::UserMessage;
 use std::{future::Future, sync::Mutex};
 use tokio::sync::{mpsc, watch};
 
@@ -36,7 +37,7 @@ impl PlaybackEffects {
         )
     }
 
-    pub fn submit(&self, effect: PlaybackDurableEffect) -> Result<(), String> {
+    pub fn submit(&self, effect: PlaybackDurableEffect) -> Result<(), UserMessage> {
         let unavailable = "Playback persistence is unavailable.";
         self.sender
             .lock()
@@ -49,13 +50,13 @@ impl PlaybackEffects {
                     mpsc::error::TrySendError::Full(_) => "Playback persistence queue is full.",
                     mpsc::error::TrySendError::Closed(_) => unavailable,
                 }
-                .to_owned()
+                .into()
             })
     }
 
     /// Closing the sole sender orders all accepted work before completion.
     /// Concurrent callers and callers retrying after a timeout share the result.
-    pub async fn shutdown(&self) -> Result<(), String> {
+    pub async fn shutdown(&self) -> Result<(), UserMessage> {
         self.sender
             .lock()
             .expect("playback effects sender mutex poisoned")
@@ -65,7 +66,7 @@ impl PlaybackEffects {
             .wait_for(|done| *done)
             .await
             .map(|_| ())
-            .map_err(|_| "Playback persistence stopped before draining.".to_string())
+            .map_err(|_| "Playback persistence stopped before draining.".into())
     }
 }
 
@@ -99,7 +100,7 @@ mod tests {
             effects.submit(play()).unwrap();
         }
         assert_eq!(
-            effects.submit(play()).unwrap_err(),
+            effects.submit(play()).unwrap_err().message,
             "Playback persistence queue is full."
         );
         let mut count = 0;
@@ -120,7 +121,11 @@ mod tests {
         let (effects, worker) = PlaybackEffects::channel();
         effects.submit(play()).unwrap();
         drop(worker);
-        assert!(effects.submit(play()).unwrap_err().contains("unavailable"));
+        assert!(effects
+            .submit(play())
+            .unwrap_err()
+            .message
+            .contains("unavailable"));
         assert!(effects.shutdown().await.is_err());
     }
     #[tokio::test]

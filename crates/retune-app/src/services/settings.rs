@@ -26,10 +26,7 @@ impl Services {
         bitrate: Option<u16>,
     ) -> Result<AudioCacheUsage, UserMessage> {
         let bitrate = bitrate.unwrap_or_else(|| self.settings.shared().streaming_bitrate);
-        self.playback
-            .audio_cache_usage(bitrate)
-            .await
-            .map_err(Into::into)
+        self.playback.audio_cache_usage(bitrate).await
     }
 
     pub async fn clear_audio_cache(
@@ -45,7 +42,6 @@ impl Services {
                 current,
             )
             .await
-            .map_err(Into::into)
     }
 
     pub(super) fn settings_changed(

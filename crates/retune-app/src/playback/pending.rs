@@ -23,9 +23,9 @@ pub struct PlaylistRevision {
 }
 
 impl PlaylistRevision {
-    pub fn validate(&self, generation: u64, metadata: u64) -> Result<(), String> {
+    pub fn validate(&self, generation: u64, metadata: u64) -> Result<(), UserMessage> {
         if (self.generation, self.metadata) != (generation, metadata) {
-            return Err("Playlist changed before playback. Select the track again.".into());
+            return Err(MessageCode::PlaylistChanged.into());
         }
         Ok(())
     }
@@ -76,7 +76,7 @@ impl Playback {
         &self,
         request: PlayRequest,
         disconnected_target: Option<&str>,
-    ) -> Result<Option<(PlayRequest, u64)>, String> {
+    ) -> Result<Option<(PlayRequest, u64)>, UserMessage> {
         let intent = self.begin_play_intent();
         if disconnected_target.is_some_and(|uri| uri.starts_with("spotify:")) {
             use crate::playback_resources::{validate_request, validate_size, LibraryOrder};
@@ -231,7 +231,7 @@ impl Playback {
         &self,
         retry: AuthorizedRetry,
         client: Arc<LiveClient>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let mut backend = self.backend.lock().await;
         let Some(snapshot) = self.consume_claim(&retry) else {
             return Ok(PlayOutcome::Started);

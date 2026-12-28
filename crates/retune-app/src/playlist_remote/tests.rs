@@ -10,6 +10,7 @@ use retune_spotify::{
 };
 
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 use crate::playlists::{CachedPlaylist, CachedTrack, PlaylistCache, TRACK_METADATA_VERSION};
 
 fn cached() -> PlaylistCache {
@@ -261,16 +262,17 @@ fn forbidden_with_missing_scopes_is_typed_reconnect_regardless_of_body() {
 
 #[test]
 fn spotify_failure_containing_reconnect_copy_remains_spotify_failure() {
+    let hint = UserMessage::from(MessageCode::SpotifyPermissionsMissing).message;
     let error = Error::Http {
         endpoint: "/playlists/id/tracks".into(),
         status: 500,
-        body: RECONNECT_HINT.into(),
+        body: hint.clone(),
     };
 
     assert!(matches!(
         classify_error(error, None),
         PlaylistFailure::Spotify(Error::Http { status: 500, body, .. })
-            if body == RECONNECT_HINT
+            if body == hint
     ));
 }
 

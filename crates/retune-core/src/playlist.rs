@@ -32,6 +32,13 @@ pub fn positions(
     Ok((0..len).map(move |row| positions.map_or(row, |order| order[row])))
 }
 
+/// Why rows cannot be played.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotPlayable {
+    StartOutOfRange,
+    NothingEnabled,
+}
+
 /// Filter in display order. A direct start keeps exactly the selected
 /// occurrence even if disabled. A collection start skips all disabled rows.
 /// Returns the playable rows and the adjusted zero-based starting offset.
@@ -39,10 +46,10 @@ pub fn retain_playable<T>(
     mut rows: Vec<T>,
     start: Option<usize>,
     mut enabled: impl FnMut(usize, &T) -> bool,
-) -> Result<(Vec<T>, usize), &'static str> {
+) -> Result<(Vec<T>, usize), NotPlayable> {
     let selected = start.unwrap_or(0);
     if selected >= rows.len() {
-        return Err("Playback start index is out of range.");
+        return Err(NotPlayable::StartOutOfRange);
     }
     let mut resolved = 0;
     let mut index = 0;
@@ -55,7 +62,7 @@ pub fn retain_playable<T>(
         keep
     });
     if rows.is_empty() {
-        return Err("Choose an enabled track to play.");
+        return Err(NotPlayable::NothingEnabled);
     }
     Ok((rows, resolved))
 }
@@ -69,8 +76,11 @@ mod tests {
         let plan = |start| retain_playable(vec![1, 2, 1, 1, 3], start, |_, &id| id != 1);
         assert_eq!(plan(Some(2)), Ok((vec![2, 1, 3], 1)));
         assert_eq!(plan(None), Ok((vec![2, 3], 0)));
-        assert!(plan(Some(5)).is_err());
-        assert!(retain_playable(vec![1], None, |_, _| false).is_err());
+        assert_eq!(plan(Some(5)), Err(NotPlayable::StartOutOfRange));
+        assert_eq!(
+            retain_playable(vec![1], None, |_, _| false),
+            Err(NotPlayable::NothingEnabled)
+        );
     }
 
     #[test]

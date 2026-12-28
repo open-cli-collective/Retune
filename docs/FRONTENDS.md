@@ -209,7 +209,12 @@ does brings its own translations. Whatever Retune says comes as a `UserMessage`:
 - `message` is the text in English. Show it for every code you do not know, such
   as a newer one. Its wording can change at any time.
 
-Most problems still have the code `other`, which means that there is only the
+A code can come with a more detailed text than usual, such as what Spotify
+answered. An argument called `cause` is a message too, with a code of its own:
+`volume-not-applied`, for example, says that the volume was saved, and its `cause`
+why the player does not follow it yet.
+
+Many problems still have the code `other`, which means that there is only the
 text. They get a code of their own over time.
 
 The events `notice`, `operationError` and `syncProgress` carry the same. A
@@ -219,6 +224,8 @@ CLI print a failure as `{"error":"<message>","code":"…","args":{…}}`.
 The `language` setting is what the user chose for the interface, or `null` for the
 language of the system. All frontends share it, but each reads it for itself: Retune
 keeps the text without looking at it. `settingsChanged` tells when it has changed.
+`api::saved_language` reads it before the services are open, and the window of the
+importer gets it as `RETUNE_LANGUAGE`, which is not set for `null`.
 
 Some text is data and must not be translated before it is sent back, such as
 `Uncategorized`, the genre of tracks without one (`api::UNCATEGORIZED`). Translate it

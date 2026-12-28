@@ -2,7 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     library::BrowseSnapshot,
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     playback::{
         PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackDurableEffect,
         PlaybackEffect, PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest,
@@ -18,10 +18,10 @@ impl PlaybackSources for Services {
     fn library(&self) -> BrowseSnapshot {
         self.library.browse_snapshot(None)
     }
-    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
-        self.playlists.read_snapshot()
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
+        Ok(self.playlists.read_snapshot()?)
     }
-    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, UserMessage> {
         self.playlists
             .authorized_playlist(&self.spotify_session, id)
             .await
@@ -49,7 +49,6 @@ impl Services {
                 self.handle_playback(effect)
             })
             .await
-            .map_err(Into::into)
     }
 
     /// Plays what `find` returns, unless something newer plays by then.
@@ -71,21 +70,19 @@ impl Services {
         self.requests()
             .set_playing(Some(playing), |effect| self.handle_playback(effect))
             .await
-            .map_err(Into::into)
     }
 
     pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), UserMessage> {
         self.requests()
             .set_playing(None, |effect| self.handle_playback(effect))
             .await
-            .map_err(Into::into)
     }
 
     /// Stops at the current track and keeps the queue.
     pub async fn stop(&self) -> Result<(), UserMessage> {
         let client = self.provider().ok();
         let intent = self.playback.stop(client.as_deref()).await?;
-        self.abandon_start(intent, "Playback was stopped.");
+        self.abandon_start(intent, MessageCode::PlaybackStopped);
         Ok(())
     }
 
@@ -98,13 +95,12 @@ impl Services {
         self.requests()
             .play_queued(revision, index, |effect| self.handle_playback(effect))
             .await
-            .map_err(Into::into)
     }
 
     pub(super) async fn add_resources(
         &self,
         resources: Vec<PlaybackResource>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.requests().add(resources).await
     }
 
@@ -113,15 +109,11 @@ impl Services {
         self.requests()
             .step(direction, |effect| self.handle_playback(effect))
             .await
-            .map_err(Into::into)
     }
 
     pub async fn seek(&self, seconds: u64) -> Result<(), UserMessage> {
         let client = self.provider().ok();
-        self.playback
-            .seek(client.as_deref(), seconds)
-            .await
-            .map_err(Into::into)
+        self.playback.seek(client.as_deref(), seconds).await
     }
 
     /// A play request that waits until the user allows Spotify playback.
@@ -144,7 +136,6 @@ impl Services {
                 |event| self.emit(AppEvent::Player(event)),
             )
             .await
-            .map_err(Into::into)
     }
 
     pub(super) async fn resume_pending(self: &Arc<Self>, claim: Option<PendingRetry>) {

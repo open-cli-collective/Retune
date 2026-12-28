@@ -6,7 +6,7 @@ use super::{
 use crate::{
     handover::Handover,
     local_files,
-    message::UserMessage,
+    message::{MessageCode, UserMessage},
     playback::{PlaybackBackend, PlaybackWorker},
     spotify_sync::scheduled_sync_deadline,
     store::{Cooldown, StoreError},
@@ -176,7 +176,7 @@ impl Services {
 
     /// Sets aside a token file that cannot be decrypted, so the user can
     /// connect again.
-    fn load_credentials(&self) -> Result<(ConnectionState, Option<String>), String> {
+    fn load_credentials(&self) -> Result<(ConnectionState, Option<String>), UserMessage> {
         match self.token_store.load() {
             Ok(tokens) => Ok((ConnectionState::from_tokens(tokens), None)),
             Err(retune_spotify::Error::TokenStoreCorrupt(error)) => {
@@ -206,7 +206,7 @@ impl Services {
         let services = Arc::clone(&self);
         let loaded = crate::tasks::spawn_blocking(move || services.load_credentials())
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string().into())
             .and_then(|loaded| loaded);
         let (connection, notice) = loaded.unwrap_or_else(|error| {
             self.notify_error(error);
@@ -255,11 +255,8 @@ impl Services {
             // every switch would use up what it allows.
             StartupAction::Nothing if handed_over => Ok(()),
             StartupAction::Nothing => match self.provider() {
-                Ok(client) => self
-                    .sync_playlists(client.as_ref())
-                    .await
-                    .map_err(Into::into),
-                Err(error) => Err(error.into()),
+                Ok(client) => self.sync_playlists(client.as_ref()).await,
+                Err(error) => Err(error),
             },
         };
         if let Err(error) = result {
@@ -271,13 +268,12 @@ impl Services {
         }
     }
 
-    async fn switch_to_local(&self, volume: u8) -> Result<(), String> {
+    async fn switch_to_local(&self, volume: u8) -> Result<(), UserMessage> {
         let client = self.provider()?;
-        client
-            .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Connect to Spotify before enabling built-in playback.".to_string())?;
+        client.load_tokens().await?.ok_or_else(|| {
+            MessageCode::SpotifyNotConnected
+                .saying("Connect to Spotify before enabling built-in playback.")
+        })?;
         self.playback.switch_to_local(client.as_ref(), volume).await
     }
 

@@ -1,5 +1,6 @@
 //! Durable transport preferences shared by native and desktop hosts.
 use super::{Playback, PlayerStateEvent, RepeatMode};
+use crate::message::{MessageCode, UserMessage};
 use crate::{
     persistence::WritePolicy,
     settings::Settings,
@@ -24,7 +25,7 @@ impl Playback {
         preference: TransportPreference,
         committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
         publish: impl FnOnce(PlayerStateEvent) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         use TransportPreference::*;
         // Test equality behind the same recovery check and writer gate as
         // a real edit. A device may still need to retry the live operation.
@@ -57,13 +58,23 @@ impl Playback {
             Volume(value) => self
                 .set_volume(session.provider().ok().as_deref(), value)
                 .await
-                .map_err(|e| format!("Volume was saved, but could not be applied: {e}")),
+                .map_err(|error| {
+                    MessageCode::VolumeNotApplied {
+                        cause: error.into(),
+                    }
+                    .into()
+                }),
             Repeat(value) => self
                 .set_repeat(session.provider().ok().as_deref(), value)
                 .await
-                .map_err(|e| format!("Repeat mode was saved, but could not be applied: {e}")),
+                .map_err(|error| {
+                    MessageCode::RepeatNotApplied {
+                        cause: error.into(),
+                    }
+                    .into()
+                }),
             Shuffle(value) => publish(self.set_shuffle(value).await).map_err(|e| {
-                format!("Shuffle was saved, but the player view could not be updated: {e}")
+                format!("Shuffle was saved, but the player view could not be updated: {e}").into()
             }),
         }
     }

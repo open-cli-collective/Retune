@@ -4,6 +4,7 @@ use super::{
     empty_event, ListeningFact, NeutralEvent, NeutralState, Place, PlayerStateEvent, RepeatMode,
     Snapshot,
 };
+use crate::message::{MessageCode, UserMessage};
 
 fn duration_secs_ceil(duration_ms: Option<u32>) -> u64 {
     duration_ms
@@ -14,7 +15,7 @@ fn duration_secs_ceil(duration_ms: Option<u32>) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ReducerAction {
     Emit(PlayerStateEvent),
-    Error(String),
+    Error(UserMessage),
     TrackCompleted(String),
     Advance,
     PreloadNext,
@@ -467,9 +468,7 @@ impl EventReducer {
                     return vec![];
                 }
                 let mut actions = self.track_event(&uri, position_ms, false);
-                actions.push(ReducerAction::Error(
-                    "Playback paused because no audio device can be used.".into(),
-                ));
+                actions.push(ReducerAction::Error(MessageCode::NoAudioDevice.into()));
                 actions
             }
             NeutralEvent::PositionChanged {
@@ -524,10 +523,9 @@ impl EventReducer {
                 }
                 let name = self
                     .track(&uri)
-                    .map(|track| track.name.as_str())
-                    .unwrap_or(uri.as_str());
+                    .map_or_else(|| uri.clone(), |track| track.name.clone());
                 vec![
-                    ReducerAction::Error(format!("{name} is unavailable.")),
+                    ReducerAction::Error(MessageCode::TrackUnavailable { name }.into()),
                     ReducerAction::Advance,
                 ]
             }
@@ -626,9 +624,9 @@ impl EventReducer {
 
     fn emit_track(&mut self, uri: &str, position_ms: u32, playing: bool) -> Vec<ReducerAction> {
         let Some(event) = self.session_state(uri, position_ms, playing, true) else {
-            return vec![ReducerAction::Error(format!(
-                "Playback returned a track outside the active queue: {uri}"
-            ))];
+            return vec![ReducerAction::Error(
+                format!("Playback returned a track outside the active queue: {uri}").into(),
+            )];
         };
         self.previous_position_ms = position_ms;
         self.state = event;
@@ -828,10 +826,13 @@ impl EventReducer {
         self.previous_position_ms = position_ms;
         let missing_uri = state.uri.clone();
         let Some(current) = self.current_state(state) else {
-            return vec![ReducerAction::Error(format!(
-                "Playback returned a track outside the active queue: {}",
-                missing_uri.unwrap_or_default()
-            ))];
+            return vec![ReducerAction::Error(
+                format!(
+                    "Playback returned a track outside the active queue: {}",
+                    missing_uri.unwrap_or_default()
+                )
+                .into(),
+            )];
         };
         self.state = current;
         if let Some(uri) = self.state.uri.clone().filter(|_| self.state.is_playing) {
