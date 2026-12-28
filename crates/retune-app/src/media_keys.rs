@@ -81,16 +81,24 @@ impl MediaKeys {
         let Some(uri) = event.uri.clone().filter(|_| changed) else {
             return;
         };
-        let (services, controls) = (Arc::clone(&self.services), Arc::clone(controls));
+        // A slow lookup must not keep the keys after the player is gone.
+        let (services, controls) = (Arc::clone(&self.services), Arc::downgrade(controls));
         let key = metadata_key(event);
         tasks::spawn(async move {
             let url = match services.artwork(&uri, 300).await {
                 Ok(Some(Cover::Url(url))) => url,
-                Ok(Some(Cover::Image(image))) => data_url(&image),
+                Ok(Some(Cover::Image(image))) => {
+                    match tasks::spawn_blocking(move || data_url(&image)).await {
+                        Ok(url) => url,
+                        Err(error) => return log::warn!("Media artwork failed: {error}"),
+                    }
+                }
                 _ => return,
             };
-            let mut controls = controls.lock().expect("media controls poisoned");
-            controls.show_artwork(&key, url);
+            if let Some(controls) = controls.upgrade() {
+                let mut controls = controls.lock().expect("media controls poisoned");
+                controls.show_artwork(&key, url);
+            }
         });
     }
 }
@@ -98,13 +106,13 @@ impl MediaKeys {
 impl Controls {
     /// Returns whether this is another track.
     fn show(&mut self, event: &PlayerStateEvent) -> bool {
-        let next = self.shown.next(event);
-        if let Err(error) = self.system.set_state(&next.playback) {
+        let changed = self.shown.update(event);
+        if let Err(error) = self.system.set_state(&self.shown.playback) {
             log::warn!("Media controls update failed: {error}");
+            // The next update then shows all of it again.
+            self.shown = Shown::default();
             return false;
         }
-        let changed = self.shown.metadata_key != next.metadata_key;
-        self.shown = next;
         changed
     }
 
@@ -113,32 +121,32 @@ impl Controls {
         if self.shown.metadata_key != *key {
             return;
         }
-        let mut playback = self.shown.playback.clone();
-        let Some(track) = &mut playback.track else {
+        let Some(track) = &mut self.shown.playback.track else {
             return;
         };
         track.artwork_url = url;
-        match self.system.set_state(&playback) {
-            Ok(()) => self.shown.playback = playback,
-            Err(error) => log::warn!("Media artwork update failed: {error}"),
+        if let Err(error) = self.system.set_state(&self.shown.playback) {
+            log::warn!("Media artwork update failed: {error}");
         }
     }
 }
 
 impl Shown {
-    fn next(&self, event: &PlayerStateEvent) -> Self {
+    /// Returns whether this is another track.
+    fn update(&mut self, event: &PlayerStateEvent) -> bool {
         let metadata_key = metadata_key(event);
         let mut playback = playback_state(event);
-        if self.metadata_key == metadata_key {
-            // The artwork is only looked up once for a track.
-            if let (Some(track), Some(shown)) = (&mut playback.track, &self.playback.track) {
-                track.artwork_url.clone_from(&shown.artwork_url);
-            }
+        let changed = self.metadata_key != metadata_key;
+        if !changed {
+            // Keeps the artwork, which is looked up once for a track. It can be
+            // megabytes, and this runs every second, so it is not copied.
+            playback.track = self.playback.track.take();
         }
-        Self {
+        *self = Self {
             metadata_key,
             playback,
-        }
+        };
+        changed
     }
 }
 
@@ -309,15 +317,16 @@ mod tests {
     #[test]
     fn artwork_stays_until_another_track_plays() {
         let artwork = |shown: &Shown| shown.playback.track.clone().unwrap().artwork_url;
-        let mut shown = Shown::default().next(&event(Some(1), Some("Track"), true));
+        let mut shown = Shown::default();
+        assert!(shown.update(&event(Some(1), Some("Track"), true)));
         shown.playback.track.as_mut().unwrap().artwork_url = "cover".into();
 
-        let paused = shown.next(&event(Some(1), Some("Track"), false));
-        assert!(!paused.playback.playing);
-        assert_eq!(artwork(&paused), "cover");
+        assert!(!shown.update(&event(Some(1), Some("Track"), false)));
+        assert!(!shown.playback.playing);
+        assert_eq!(artwork(&shown), "cover");
 
-        let other = paused.next(&event(Some(2), Some("Other"), true));
-        assert_eq!(artwork(&other), "");
+        assert!(shown.update(&event(Some(2), Some("Other"), true)));
+        assert_eq!(artwork(&shown), "");
     }
 
     #[test]

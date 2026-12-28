@@ -84,8 +84,9 @@ use retune_app::{
 
 With the feature `media-keys`, `api::MediaKeys` connects the media keys of the
 computer and shows the track in its Now Playing panel. Make one on the main
-thread when the window is there, and pass it every `AppEvent::Player`. It needs
-an event loop, so it is not in `retune serve`.
+thread when the window is there, and pass it every `AppEvent::Player`. On Windows
+it needs the handle of that window, `Some(hwnd)`, and does nothing without it.
+Elsewhere pass `None`. It needs an event loop, so it is not in `retune serve`.
 
 What only your frontend needs, such as which windows are open, belongs in a file
 of its own in the data folder. `api::atomic_write` replaces that without ever
