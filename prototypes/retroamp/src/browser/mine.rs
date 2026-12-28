@@ -1,7 +1,8 @@
 //! The LIBRARY tab: the user's music and playlists.
 use super::{
-    cell, choice, columns::Shown, inside, Action, Browser, Cell, Choice, Column, Extra, Pane, Row,
-    ROW, SEARCH, SIDE_ROW,
+    cell, choice,
+    columns::{Heading, Shown},
+    inside, Action, Browser, Cell, Choice, Column, Extra, Pane, Row, ROW, SEARCH, SIDE_ROW,
 };
 use crate::{
     art,
@@ -12,7 +13,7 @@ use crate::{
     rows::Rows,
 };
 use chrono::{DateTime, Datelike, Local, TimeDelta};
-use gpui::{div, prelude::*, Context, Div, Entity, Task};
+use gpui::{div, prelude::*, Context, Div, Entity, Task, Window};
 use retune_app::api::{
     PlaylistListView, Services, Sort, SortColumn, Track, TrackFilter, TrackRef, UserMessage,
     UNCATEGORIZED,
@@ -471,21 +472,21 @@ impl Mine {
                     name => name,
                 };
                 let columns = self.columns();
-                let cells = columns.iter().map(|(name, ..)| match *name {
-                    "TITLE" => cell(song.name.clone()),
-                    "ARTIST" => cell(song.artist.clone()),
-                    "ALBUM" => cell(song.album.clone()),
-                    "GENRE" => cell(genre.to_owned()),
-                    "YEAR" => cell(song.year.clone().unwrap_or_default()),
-                    "TRACK" => cell(number(song.track)),
-                    "DISC" => cell(number(song.disc)),
-                    "ADDED" => cell(date(song.added)),
-                    "KIND" => cell(song.kind.clone()),
-                    "KBPS" => cell(number(song.kbps)),
-                    "TIME" => cell(minutes(song.secs)),
-                    "PLAYS" => cell(plays.clone()),
-                    "RATING" => Cell::Stars(song.stars),
-                    "LAST PLAYED" => cell(date(song.last_played)),
+                let cells = columns.iter().map(|(heading, ..)| match heading {
+                    Heading::Title => cell(song.name.clone()),
+                    Heading::Artist => cell(song.artist.clone()),
+                    Heading::Album => cell(song.album.clone()),
+                    Heading::Genre => cell(genre.to_owned()),
+                    Heading::Year => cell(song.year.clone().unwrap_or_default()),
+                    Heading::Track => cell(number(song.track)),
+                    Heading::Disc => cell(number(song.disc)),
+                    Heading::Added => cell(date(song.added)),
+                    Heading::Kind => cell(song.kind.clone()),
+                    Heading::Kbps => cell(number(song.kbps)),
+                    Heading::Time => cell(minutes(song.secs)),
+                    Heading::Plays => cell(plays.clone()),
+                    Heading::Rating => Cell::Stars(song.stars),
+                    Heading::LastPlayed => cell(date(song.last_played)),
                     _ => cell((row + 1).to_string()),
                 });
                 Row {
@@ -650,22 +651,22 @@ impl Browser {
     }
 
     /// A second click on the same column turns its order around.
-    pub fn sort_by(&mut self, column: &str, cx: &mut Context<Self>) {
-        let column = match column {
-            "TITLE" => Some(SortColumn::Name),
-            "ARTIST" => Some(SortColumn::Artist),
-            "ALBUM" => Some(SortColumn::Album),
-            "GENRE" => Some(SortColumn::Genre),
-            "YEAR" => Some(SortColumn::ReleaseDate),
-            "TRACK" => Some(SortColumn::Track),
-            "DISC" => Some(SortColumn::Disc),
-            "ADDED" => Some(SortColumn::Added),
-            "KIND" => Some(SortColumn::Kind),
-            "KBPS" => Some(SortColumn::Bitrate),
-            "TIME" => Some(SortColumn::Time),
-            "PLAYS" => Some(SortColumn::Plays),
-            "RATING" => Some(SortColumn::Rating),
-            "LAST PLAYED" => Some(SortColumn::LastPlayed),
+    pub fn sort_by(&mut self, heading: Heading, cx: &mut Context<Self>) {
+        let column = match heading {
+            Heading::Title => Some(SortColumn::Name),
+            Heading::Artist => Some(SortColumn::Artist),
+            Heading::Album => Some(SortColumn::Album),
+            Heading::Genre => Some(SortColumn::Genre),
+            Heading::Year => Some(SortColumn::ReleaseDate),
+            Heading::Track => Some(SortColumn::Track),
+            Heading::Disc => Some(SortColumn::Disc),
+            Heading::Added => Some(SortColumn::Added),
+            Heading::Kind => Some(SortColumn::Kind),
+            Heading::Kbps => Some(SortColumn::Bitrate),
+            Heading::Time => Some(SortColumn::Time),
+            Heading::Plays => Some(SortColumn::Plays),
+            Heading::Rating => Some(SortColumn::Rating),
+            Heading::LastPlayed => Some(SortColumn::LastPlayed),
             _ => None,
         };
         let sort = &mut self.mine.sort;
@@ -717,11 +718,17 @@ impl Browser {
         }
     }
 
-    pub fn mine_tab(&self, cx: &mut Context<Self>) -> Div {
-        const SIDE_COLUMNS: &[Column] = &[("", 92., false, 1.)];
-        const GENRES: &[Column] = &[("GENRE", 84., false, 1.)];
-        const ARTISTS: &[Column] = &[("ARTIST", 103., false, 1.), ("TRACKS", 40., true, 0.)];
-        const ALBUMS: &[Column] = &[("ALBUM", 110., false, 1.), ("YEAR", 34., true, 0.)];
+    pub fn mine_tab(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        const SIDE_COLUMNS: &[Column] = &[(Heading::Nothing, 92., false, 1.)];
+        const GENRES: &[Column] = &[(Heading::Genre, 84., false, 1.)];
+        const ARTISTS: &[Column] = &[
+            (Heading::Artist, 103., false, 1.),
+            (Heading::Tracks, 40., true, 0.),
+        ];
+        const ALBUMS: &[Column] = &[
+            (Heading::Album, 110., false, 1.),
+            (Heading::Year, 34., true, 0.),
+        ];
         let (left, top, width, height) = SEARCH;
         let search = (left, top, width + self.extra.width, height);
         let lists = self.mine.shown.lists().iter().map(|&pane| {
@@ -738,7 +745,7 @@ impl Browser {
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
             .children(lists)
             .child(self.table(Pane::Tracks, self.mine.columns(), cx))
-            .child(self.bottom(cx))
+            .child(self.bottom(window, cx))
     }
 }
 

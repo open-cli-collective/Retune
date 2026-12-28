@@ -6,7 +6,7 @@ use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
 use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
 use serde_json::json;
-use std::{path::Path, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, path::Path, time::Instant};
 
 pub struct Rig {
     pub cx: HeadlessAppContext,
@@ -65,6 +65,24 @@ fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
     return Arc::new(gpui_platform_apple::AppleTextSystem::new());
     #[cfg(not(target_os = "macos"))]
     gpui_platform::current_platform(true).text_system()
+}
+
+thread_local! {
+    /// The texts that were too long for their place, how wide they are, and how
+    /// wide that is.
+    static CUT: RefCell<BTreeMap<String, (f32, f32)>> = RefCell::default();
+}
+
+/// Notes it if that text is cut off, when it is drawn.
+pub fn watch(text: SharedString, letters: f32, room: f32) -> impl IntoElement {
+    let measure = move |_, window: &mut Window, _: &mut App| {
+        let needed = crate::label::width(&text, letters, window);
+        // GPUI knows the width of the text better than half a skin pixel.
+        if needed > room + 0.5 {
+            CUT.with_borrow_mut(|cut| cut.insert(text.to_string(), (needed, room)));
+        }
+    };
+    gpui::canvas(measure, |_, (), _, _| ()).absolute()
 }
 
 /// Unlike a real window, this one does not say when it was resized.
@@ -266,14 +284,15 @@ impl Rig {
             .unwrap();
     }
 
-    /// Saves what the window looks like, if asked to.
+    /// Every text of the window has to fit. Saves what it looks like, if asked to.
+    #[track_caller]
     pub fn picture(&mut self, name: &str) {
+        CUT.take();
+        self.redraw();
+        assert_eq!(CUT.take(), BTreeMap::new(), "cut off in {name}");
         let Some(folder) = std::env::var_os("RETROAMP_PICTURES") else {
             return;
         };
-        self.cx
-            .update_window(self.at, |_, window, cx| draw(window, cx))
-            .unwrap();
         let image = self.cx.capture_screenshot(self.at).unwrap();
         image.save(Path::new(&folder).join(name)).unwrap();
     }

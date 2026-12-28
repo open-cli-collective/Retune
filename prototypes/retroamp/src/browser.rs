@@ -12,11 +12,12 @@ use crate::{
     },
     field::FieldEvent,
     info::About,
-    player::{button, lettering, lit, place, text, words, Area, Player, SCALE},
+    label::{fit, in_a_row, labelled, lit, width_of, width_of_lit, GAP},
+    player::{button, lettering, place, text, words, Area, Player, SCALE},
     resize::{self, Pull, Stretch},
     rows::{along, Rows},
 };
-use columns::Shown;
+use columns::{Heading, Shown};
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, ClickEvent, Context, Div, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
@@ -40,6 +41,10 @@ const ROW: f32 = 9.;
 const SIDE_ROW: f32 = 10.;
 const HEADER: f32 = 10.;
 const BAR: f32 = 6.;
+/// The grip in the corner, and a little distance.
+const GRIP: f32 = 15.;
+/// What the buttons at the bottom leave for the text next to them, at least.
+const INFO: f32 = 70.;
 
 /// How much larger than the smallest the window is, in skin pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -135,8 +140,8 @@ pub enum Pane {
     Tracks,
 }
 
-/// Title, width, whether it is right-aligned, and its share of any extra width.
-type Column = (&'static str, f32, bool, f32);
+/// What it shows, width, whether it is right-aligned, and its share of any extra width.
+type Column = (Heading, f32, bool, f32);
 
 /// The columns fill the list, each a whole number of skin pixels wide.
 fn widths(columns: &[Column], width: f32) -> Vec<f32> {
@@ -625,26 +630,26 @@ impl Browser {
     }
 
     /// Where each button of the bottom row is.
-    pub fn buttons(&self) -> Vec<(Action, Area)> {
-        let mut left = 103. + self.extra.side();
+    pub fn buttons(&self, window: &Window) -> Vec<(Action, Area)> {
+        let left = 103. + self.extra.side();
         let top = 242. + self.extra.height;
-        let place = |choice: &Choice| {
-            let light = if choice.light.is_some() { 6. } else { 0. };
-            let width = choice.label.chars().count() as f32 * 3.7 + 12. + light;
-            let area = (left, top, width, 14.);
-            left += width + 3.;
-            (choice.action, area)
-        };
-        self.choices().iter().map(place).collect()
+        let choices = self.choices();
+        let widths = choices.iter().map(|choice| match choice.light {
+            Some(_) => width_of_lit(choice.label, window),
+            None => width_of(choice.label, window),
+        });
+        let room = WIDTH + self.extra.width - left - GRIP - INFO;
+        let areas = in_a_row((left, top, 14.), fit(widths.collect(), room));
+        let actions = choices.iter().map(|choice| choice.action);
+        actions.zip(areas).collect()
     }
 
-    fn bottom(&self, cx: &mut Context<Self>) -> Div {
-        let buttons = self.buttons();
+    fn bottom(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let buttons = self.buttons(window);
         let left = buttons
             .last()
-            .map_or(103., |(_, area)| area.0 + area.2 + 3.);
-        // The grip is in the corner.
-        let room = WIDTH + self.extra.width - left - 15.;
+            .map_or(103., |(_, area)| area.0 + area.2 + GAP);
+        let room = WIDTH + self.extra.width - left - GRIP;
         let (info, color) = match self.tab {
             Tab::Library => (self.mine.info(), art::GREEN),
             Tab::Spotify => (self.spotify.info(), art::AMBER),
@@ -656,9 +661,10 @@ impl Browser {
         let choices = self.choices().into_iter().zip(buttons);
         div()
             .children(choices.map(|(choice, (action, area))| {
+                let id = ("action", action as usize);
                 let drawn = match choice.light {
-                    Some(light) => lit(choice.label, area, choice.label, light),
-                    None => labelled(choice.label, area, choice.label),
+                    Some(light) => lit(id, area, choice.label, light),
+                    None => labelled(id, area, choice.label),
                 };
                 drawn.on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
             }))
@@ -735,18 +741,24 @@ impl Browser {
     }
 
     /// A list, and the names of its columns if it has any.
-    fn table(&self, pane: Pane, columns: impl Into<Rc<[Column]>>, cx: &mut Context<Self>) -> Div {
+    fn table(
+        &self,
+        pane: Pane,
+        columns: impl Into<Rc<[Column]>>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let columns: Rc<[Column]> = columns.into();
         let of_lines = Rc::clone(&columns);
         let area = self.area(pane);
         let (left, top, width, height) = area;
         let header = header(pane);
         let len = self.len(pane);
+        let table = div().id(("table", pane as usize));
         let Some(rows) = self.rows(pane) else {
-            return div();
+            return table;
         };
         let list = uniform_list(
-            ("list", pane as usize),
+            "list",
             len,
             cx.processor(move |this, shown, _, cx| this.lines(pane, &of_lines, shown, cx)),
         )
@@ -756,21 +768,21 @@ impl Browser {
         let widths = widths(&columns, width);
         let names = columns.iter().zip(widths).filter(|_| header > 0.);
         let names = names.map(|(column, width)| {
-            let (name, _, right, _) = *column;
+            let (heading, _, right, _) = *column;
             let area = (at, top, width, header);
             at += width;
-            let label = lettering((3., 0., width - 6., header), 5.5, art::BRIGHT)
-                .when(right, |label| label.text_right())
-                .child(name);
+            let label = (3., 0., width - 6., header);
+            let label = text(label, 5.5, art::BRIGHT, heading.label())
+                .when(right, |label| label.text_right());
             place(area)
-                .id((name, pane as usize))
+                .id(heading as usize)
                 .child(art::bevel(true, art::PANEL))
                 .child(label)
                 .when(self.tab == Tab::Library && pane == Pane::Tracks, |head| {
-                    head.on_click(cx.listener(move |this, _, _, cx| this.sort_by(name, cx)))
+                    head.on_click(cx.listener(move |this, _, _, cx| this.sort_by(heading, cx)))
                 })
         });
-        div()
+        table
             .children(names.collect::<Vec<_>>())
             .child(
                 place((left, top + header, width, height - header))
@@ -797,6 +809,7 @@ impl Browser {
 
     fn tab(&self, tab: Tab, cx: &mut Context<Self>) -> Div {
         let on = self.tab == tab;
+        // At most 11 letters.
         let (left, name, light, dim) = match tab {
             Tab::Library => (7., "LIBRARY", art::GREEN, art::DIM),
             Tab::Spotify => (71., "SPOTIFY", art::AMBER, art::AMBER_DIM),
@@ -805,7 +818,7 @@ impl Browser {
         div()
             .child(
                 place((left, top, 62., height))
-                    .id(name)
+                    .id(("tab", tab as usize))
                     .child(art::bevel(true, art::PANEL))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(tab, cx))),
             )
@@ -840,15 +853,6 @@ fn bar((left, top, width, height): Area, pane: Pane) -> Area {
     )
 }
 
-/// A button with its name in the middle.
-fn labelled(id: &'static str, area: Area, label: &'static str) -> Stateful<Div> {
-    button(id, area).child(
-        lettering((0., 0., area.2, area.3), 6., art::BRIGHT)
-            .text_center()
-            .child(label),
-    )
-}
-
 /// Drags the window by its title bar.
 fn follow_mouse(pair: Rc<Pair>) -> impl IntoElement {
     let dragged = Rc::clone(&pair);
@@ -862,7 +866,7 @@ fn follow_mouse(pair: Rc<Pair>) -> impl IntoElement {
 }
 
 impl Render for Browser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (width, height) = (WIDTH + self.extra.width, HEIGHT + self.extra.height);
         // The name stays in the middle.
         let half = (self.extra.width / 2.).floor();
@@ -910,8 +914,8 @@ impl Render for Browser {
             .child(self.tab(Tab::Library, cx))
             .child(self.tab(Tab::Spotify, cx))
             .child(match self.tab {
-                Tab::Library => self.mine_tab(cx),
-                Tab::Spotify => self.spotify_tab(cx),
+                Tab::Library => self.mine_tab(window, cx),
+                Tab::Spotify => self.spotify_tab(window, cx),
             })
             .children(self.edges(cx))
             .children(self.columns_panel(cx))

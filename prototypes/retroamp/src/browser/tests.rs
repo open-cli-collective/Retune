@@ -59,7 +59,10 @@ impl Rig {
     /// Clicks a button of the bottom row, which must be there.
     #[track_caller]
     fn choose(&mut self, window: WindowHandle<Browser>, action: Action) {
-        let buttons = self.see(window, |browser, _| browser.buttons());
+        let buttons = |root: gpui::AnyView, window: &mut Window, cx: &mut gpui::App| {
+            root.downcast::<Browser>().unwrap().read(cx).buttons(window)
+        };
+        let buttons = self.cx.update_window(window.into(), buttons).unwrap();
         let button = buttons.iter().find(|(other, _)| *other == action);
         self.click_in(button.unwrap_or_else(|| panic!("no {action:?}")).1);
     }
@@ -317,6 +320,7 @@ fn the_user_chooses_the_lists_and_columns() {
         let columns = browser.shown().columns(browser.area(Pane::Tracks).2);
         columns.iter().map(|column| column.0).collect::<Vec<_>>()
     };
+    use Heading::{Genre, Number, Plays, Rating, Time, Title};
     let search = |rig: &mut Rig, text: &str| {
         rig.click(200., 23.);
         rig.type_in(text);
@@ -339,7 +343,7 @@ fn the_user_chooses_the_lists_and_columns() {
     rig.picture("library-columns.png");
     rig.see(window, |browser, _| {
         assert!(browser.choosing);
-        assert_eq!(names(browser), ["#", "TITLE", "GENRE", "TIME", "PLAYS"]);
+        assert_eq!(names(browser), [Number, Title, Genre, Time, Plays]);
     });
     // A click elsewhere only closes it.
     let tracks = rig.see(window, |browser, _| browser.area(Pane::Tracks));
@@ -404,7 +408,7 @@ fn the_user_chooses_the_lists_and_columns() {
     });
     rig.picture("library-tracks-only.png");
     let left = rig.see(window, |browser, _| names(browser));
-    assert_eq!(left, ["TITLE", "GENRE", "TIME", "PLAYS", "RATING"]);
+    assert_eq!(left, [Title, Genre, Time, Plays, Rating]);
 
     // Sorted by the new column too, with names from A.
     let genre = tracks.0 + widths(&rig.see(window, |b, _| b.shown().columns(290.)), 290.)[0];
@@ -759,9 +763,9 @@ fn lists_and_columns_fill_a_window_of_any_size() {
         }
     }
     let shared = [
-        ("", 10., false, 2.),
-        ("", 10., true, 0.),
-        ("", 10., false, 1.),
+        (Heading::Nothing, 10., false, 2.),
+        (Heading::Nothing, 10., true, 0.),
+        (Heading::Nothing, 10., false, 1.),
     ];
     assert_eq!(widths(&shared, 40.), [17., 10., 13.]);
 }

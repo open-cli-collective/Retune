@@ -9,6 +9,7 @@ use crate::{
     },
     frame::Side,
     info::Info,
+    label::{lit, switch},
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
     menus,
@@ -20,10 +21,10 @@ use crate::{
     Message,
 };
 use gpui::{
-    div, point, prelude::*, px, rgb, size, App, Bounds, Context, Div, ExternalPaths, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
-    Pixels, PlatformDisplay, Point, Render, SharedString, Size, Stateful, Task, Window,
-    WindowHandle,
+    div, point, prelude::*, px, rgb, size, App, Bounds, Context, Div, ElementId, ExternalPaths,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, PlatformDisplay, Point, Render, SharedString, Size, Stateful, Task,
+    Window, WindowHandle,
 };
 use retune_app::{
     api::{
@@ -48,10 +49,12 @@ pub type Area = (f32, f32, f32, f32);
 pub const SEEK: Area = (16., 72., 243., 10.);
 pub const VOLUME: Area = (110., 56., 62., 11.);
 pub const THUMB: f32 = 14.;
+/// Letters of both are equally wide, so tests on Linux find what does not fit on a
+/// Mac. GPUI does not know names like `monospace` there.
 pub const FONT: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else {
-    "monospace"
+    "DejaVu Sans Mono"
 };
 /// How much of the title fits.
 const TITLE_CHARS: usize = 33;
@@ -313,6 +316,7 @@ impl Player {
         }));
     }
 
+    /// Nothing scrolls while nothing plays, so these have at most 33 letters.
     fn suggestion(&self) -> &'static str {
         let connected = self.connection.as_ref().map(|to| to.connected);
         match (self.has_music, connected) {
@@ -1001,8 +1005,13 @@ pub fn words(message: UserMessage) -> SharedString {
     message.message.into()
 }
 
+/// Ends with an ellipsis if it is too long for its place.
 pub fn text(area: Area, size: f32, color: u32, text: impl Into<SharedString>) -> Div {
-    lettering(area, size, color).child(text.into())
+    let text = text.into();
+    let place = lettering(area, size, color).text_ellipsis();
+    #[cfg(test)]
+    let place = place.child(tests::watch(text.clone(), size, area.2));
+    place.child(text)
 }
 
 /// Where text goes, and what it looks like.
@@ -1016,27 +1025,15 @@ pub fn lettering(area: Area, size: f32, color: u32) -> Div {
         .text_color(rgb(color))
 }
 
-pub fn button(id: &'static str, area: Area) -> Stateful<Div> {
+pub fn button(id: impl Into<ElementId>, area: Area) -> Stateful<Div> {
     place(area)
         .id(id)
         .child(art::bevel(true, art::PANEL))
         .active(|pressed| pressed.opacity(0.6))
 }
 
-/// A button with a light, for something that is on or off.
-pub fn switch(id: &'static str, area: Area, label: &'static str, on: bool) -> Stateful<Div> {
-    lit(id, area, label, if on { art::GREEN } else { art::DIM })
-}
-
-pub fn lit(id: &'static str, area: Area, label: &'static str, light: u32) -> Stateful<Div> {
-    let (_, _, width, height) = area;
-    button(id, area)
-        .child(place((4., height / 2. - 2., 4., 4.)).bg(rgb(light)))
-        .child(text((11., 0., width - 12., height), 6., art::BRIGHT, label))
-}
-
 impl Render for Player {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let duration = self.state.duration_secs.unwrap_or(0);
         let seek = match self.drag {
             Some((Slider::Seek, at)) => at,
@@ -1052,6 +1049,7 @@ impl Render for Player {
             (Some(_), _) if !self.state.stopped => art::PAUSE,
             _ => art::STOP,
         };
+        // At most 10 letters.
         let place_name = match self.state.uri.as_deref() {
             Some(uri) if uri.starts_with("file:") => "LOCAL",
             Some(_) => "SPOTIFY",
@@ -1068,6 +1066,7 @@ impl Render for Player {
                 .child(art::icon(art::STAR, color))
                 .on_click(cx.listener(move |this, _, _, cx| this.rate(star, cx)))
         });
+        // At most 8 letters, and 9 for SHUFFLE.
         let repeat = match self.settings.repeat {
             RepeatMode::Off | RepeatMode::All => "REPEAT",
             RepeatMode::One => "REP 1",
@@ -1216,7 +1215,7 @@ impl Render for Player {
                 player.child(self.playlist_panel(cx))
             })
             .when(self.lastfm.open, |player| {
-                player.child(self.lastfm_strip(cx))
+                player.child(self.lastfm_strip(window, cx))
             })
             .when(self.playlist.open, |player| player.children(self.edges(cx)))
             .when(self.playlist.held.is_some(), |player| {

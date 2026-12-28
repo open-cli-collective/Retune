@@ -1,17 +1,18 @@
 //! The SPOTIFY tab: connecting, searching, and the pages of artists and albums.
 use super::{
-    cell, choice, inside, labelled, mine::count, Action, Browser, Cell, Choice, Column, Extra,
-    Pane, Row, Tab, HEIGHT, SIDE_ROW, WIDTH,
+    cell, choice, columns::Heading, inside, mine::count, Action, Browser, Cell, Choice, Column,
+    Extra, Pane, Row, Tab, HEIGHT, SIDE_ROW, WIDTH,
 };
 use crate::{
     art,
     field::{field, Field},
     info::About,
-    player::{lit, minutes, place, text, words, Area},
+    label::{labelled, lit, width_of, width_of_lit},
+    player::{minutes, place, text, words, Area},
     playlist::hours,
     rows::Rows,
 };
-use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task};
+use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
     SearchGroup, SearchResults, Services, SettingsPatch, TrackRef, UserMessage, SPOTIFY_APPS_PAGE,
@@ -20,10 +21,14 @@ use retune_app::api::{
 use std::{sync::Arc, time::Duration};
 
 const SEARCH: Area = (140., 16., 196., 14.);
+/// At most 14 letters.
 const SEARCH_BUTTON: Area = (339., 16., 54., 14.);
+/// At most 10 letters, with the arrow.
 const BACK: Area = (103., 38., 40., 12.);
-/// What belongs to the artist or album in view, and not to the selected line.
+/// What belongs to the artist or album in view, and not to the selected line. At
+/// least that wide.
 pub const PAGE_BUTTON: Area = (162., 89., 62., 14.);
+/// These have at most 23 letters, and PASTE 11.
 pub const OPEN_SITE: Area = (72., 98., 86., 14.);
 pub const COPY_ADDRESS: Area = (162., 98., 86., 14.);
 pub const PASTE: Area = (266., 140., 44., 14.);
@@ -36,26 +41,29 @@ const SEARCHES: usize = 8;
 /// Covers are a few hundred kilobytes at most.
 const COVER_LIMIT: usize = 8 << 20;
 
-const ARTISTS: &[Column] = &[("ARTISTS", 143., false, 1.)];
-const ALBUMS: &[Column] = &[("ALBUMS", 110., false, 1.), ("YEAR", 34., true, 0.)];
+const ARTISTS: &[Column] = &[(Heading::Artists, 143., false, 1.)];
+const ALBUMS: &[Column] = &[
+    (Heading::Albums, 110., false, 1.),
+    (Heading::Year, 34., true, 0.),
+];
 const TRACKS: &[Column] = &[
-    ("TRACKS", 106., false, 2.),
-    ("ARTIST", 62., false, 1.),
-    ("ALBUM", 86., false, 1.),
-    ("TIME", 36., true, 0.),
+    (Heading::Tracks, 106., false, 2.),
+    (Heading::Artist, 62., false, 1.),
+    (Heading::Album, 86., false, 1.),
+    (Heading::Time, 36., true, 0.),
 ];
 const RELEASES: &[Column] = &[
-    ("RELEASE", 164., false, 1.),
-    ("TYPE", 50., false, 0.),
-    ("YEAR", 34., true, 0.),
-    ("TRACKS", 42., true, 0.),
+    (Heading::Release, 164., false, 1.),
+    (Heading::Type, 50., false, 0.),
+    (Heading::Year, 34., true, 0.),
+    (Heading::Tracks, 42., true, 0.),
 ];
 const ALBUM: &[Column] = &[
-    ("#", 20., true, 0.),
-    ("TITLE", 156., false, 1.),
-    ("TIME", 34., true, 0.),
-    ("RATING", 44., false, 0.),
-    ("", 36., false, 0.),
+    (Heading::Number, 20., true, 0.),
+    (Heading::Title, 156., false, 1.),
+    (Heading::Time, 34., true, 0.),
+    (Heading::Rating, 44., false, 0.),
+    (Heading::Nothing, 36., false, 0.),
 ];
 
 /// What a search found so far.
@@ -475,6 +483,7 @@ impl Spotify {
                         true => Cell::Stars(stars),
                         false => cell(""),
                     },
+                    // At most 8 letters.
                     cell(if known { "SAVED" } else { "" }),
                 ];
                 let color = match playing == Some(track.uri.as_str()) {
@@ -1109,12 +1118,12 @@ impl Browser {
         self.ask(work, then, cx).detach();
     }
 
-    pub fn spotify_tab(&self, cx: &mut Context<Self>) -> Div {
+    pub fn spotify_tab(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         match self.screen() {
             Screen::Loading => panel(self.extra),
             Screen::Connect => self.connect_panel(cx),
             Screen::Allow => self.allow_panel(cx),
-            Screen::Browse => self.browse(cx),
+            Screen::Browse => self.browse(window, cx),
         }
     }
 
@@ -1130,6 +1139,7 @@ impl Browser {
     }
 
     fn connect_panel(&self, cx: &mut Context<Self>) -> Div {
+        // At most 83 letters.
         let step = |y, line: String| text((62., y, 326., 10.), 6.5, art::AMBER, line);
         let steps = middle(self.extra)
             .child(
@@ -1187,6 +1197,7 @@ impl Browser {
     }
 
     fn allow_panel(&self, cx: &mut Context<Self>) -> Div {
+        // At most 98 letters.
         let line = |y, line| text((7., y, 386., 10.), 6.5, art::AMBER, line).text_center();
         let question = middle(self.extra)
             .child(text((7., 72., 386., 14.), 9., art::AMBER, "ONE MORE STEP").text_center())
@@ -1210,8 +1221,8 @@ impl Browser {
             .child(self.footer("Connected"))
     }
 
-    fn browse(&self, cx: &mut Context<Self>) -> Div {
-        const SIDE_COLUMNS: &[Column] = &[("", 92., false, 1.)];
+    fn browse(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        const SIDE_COLUMNS: &[Column] = &[(Heading::Nothing, 92., false, 1.)];
         let spotify = &self.spotify;
         let extra = self.extra;
         let wider = |(left, top, width, height): Area| (left, top, width + extra.width, height);
@@ -1230,7 +1241,7 @@ impl Browser {
                     .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
             )
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
-            .child(self.bottom(cx));
+            .child(self.bottom(window, cx));
         match (spotify.pages.last(), &spotify.found) {
             (None, None) => tab
                 .child(
@@ -1308,27 +1319,33 @@ impl Browser {
                     )
                     .text_ellipsis(),
                 )
-                .children(self.page_button(cx))
+                .children(self.page_button(window, cx))
                 .child(self.table(Pane::Tracks, columns, cx))
             }
         }
     }
 
-    fn page_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn page_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (left, top, width, height) = PAGE_BUTTON;
-        let area = (left + self.extra.side(), top, width, height);
+        let area = |needed: f32| (left + self.extra.side(), top, needed.max(width), height);
         let (action, drawn) = match self.spotify.pages.last()? {
             Page::Artist(artist) => {
                 let Choice { label, light, .. } = self.spotify.follow_choice(&artist.id);
                 let light = light.unwrap_or(art::AMBER_DIM);
-                (Action::Follow, lit("page", area, label, light))
+                (
+                    Action::Follow,
+                    lit("page", area(width_of_lit(label, window)), label, light),
+                )
             }
             Page::Album(album) => {
                 let label = match album.view.as_ref()?.saved_album {
                     true => "REMOVE ALBUM",
                     false => "SAVE ALBUM",
                 };
-                (Action::SavePage, labelled("page", area, label))
+                (
+                    Action::SavePage,
+                    labelled("page", area(width_of(label, window)), label),
+                )
             }
         };
         Some(drawn.on_click(cx.listener(move |this, _, _, cx| this.act_spotify(action, cx))))

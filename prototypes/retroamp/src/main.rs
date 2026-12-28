@@ -8,6 +8,7 @@ mod frame;
 #[cfg(target_os = "macos")]
 mod icon;
 mod info;
+mod label;
 mod lastfm;
 mod layout;
 mod menus;
@@ -19,8 +20,8 @@ mod resize;
 mod rows;
 
 use gpui::{
-    point, prelude::*, px, App, Bounds, Pixels, Task, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions,
+    point, prelude::*, px, App, Bounds, Pixels, SharedString, Task, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use layout::Layout;
 use menus::RETUNE;
@@ -67,7 +68,7 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
 }
 
 /// A window that draws its own frame and buttons.
-fn window_options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOptions {
+fn window_options(title: impl Into<SharedString>, bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {

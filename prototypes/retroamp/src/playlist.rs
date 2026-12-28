@@ -26,6 +26,7 @@ pub const FEWEST_ROWS: usize = 4;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
 pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
 pub const CHOOSE: Area = (7., 242., 140., 15.);
+/// At most 33 letters, like the other names of lists.
 const NOW_PLAYING: &str = "Now playing";
 const ALL_MUSIC: &str = "All music";
 
@@ -402,6 +403,7 @@ impl Player {
         let (left, top, width, height) = LIST;
         let area = (left, top, width, height + extra);
         let choose = (CHOOSE.0, CHOOSE.1 + extra, CHOOSE.2, CHOOSE.3);
+        // At most 30 letters, with the numbers.
         let totals = match (&playlist.choices, &playlist.list) {
             (Some(_), _) => "Choose a list".to_owned(),
             (None, Some(list)) => {
