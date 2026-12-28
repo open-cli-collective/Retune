@@ -649,7 +649,16 @@ cache records which quality settings play each file, taken from the format list
 of every played track. A format that several settings fall back to belongs to all
 of them. Files without a record are never counted or cleared as another quality.
 Records for files no longer cached are dropped when a session opens the cache.
-Losing the file only leaves cached audio unidentified until it is played again.
+A snapshot starts with a generation identifier. Older snapshots without one
+are read as before and upgraded on the next change. New IDs accumulate in
+`audio-cache-qualities.delta`, an atomically replaced file of up to 128 rows.
+Only a matching generation is applied. The next addition beyond that limit,
+pruning, or expanding the quality mask of a snapshot entry writes a new full
+snapshot. This makes the old delta harmless even after interruption. Losing
+a delta can leave new IDs unidentified until playback, but cannot hide an
+additional quality for a shared snapshot entry. Failed writes trigger a full
+snapshot retry on the next record or prune. Both files use the same file and
+parent synchronization as other atomic app-data writes.
 
 ## OAuth token security
 

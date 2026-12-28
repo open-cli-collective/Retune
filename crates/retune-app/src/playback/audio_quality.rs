@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 use librespot_core::FileId;
@@ -12,6 +12,10 @@ use librespot_metadata::audio::{AudioFileFormat, AudioFiles};
 use crate::durable_file::{atomic_write, read_limited};
 
 const FILE: &str = "audio-cache-qualities";
+const DELTA: &str = "audio-cache-qualities.delta";
+const MAX_CHANGES: usize = 128;
+const ROW_BYTES: usize = 43;
+const HEADER_BYTES: usize = 18;
 /// Room for over a million files.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -97,19 +101,56 @@ impl KnownFiles {
 /// Losing this only leaves files unidentified until they are played again.
 pub(super) struct QualityIndex {
     app_data_dir: Option<PathBuf>,
-    known: Mutex<Option<KnownFiles>>,
+    state: OnceLock<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    known: KnownFiles,
+    // Only the last few changes are rewritten between full snapshots.
+    changes: KnownFiles,
+    generation: Option<u64>,
+    dirty: bool,
+}
+
+impl State {
+    fn flush(&mut self, dir: &Path) {
+        if !self.dirty {
+            return;
+        }
+        let result = match self.generation {
+            Some(generation) if self.changes.0.len() <= MAX_CHANGES => {
+                save(dir, DELTA, generation, &self.changes)
+            }
+            _ => {
+                let generation = rand::random();
+                save(dir, FILE, generation, &self.known).map(|()| {
+                    self.generation = Some(generation);
+                    self.changes.0.clear();
+                })
+            }
+        };
+        match result {
+            Ok(()) => self.dirty = false,
+            Err(error) => {
+                // A parent sync may have failed after rename. Retry with a full snapshot.
+                self.generation = None;
+                log::warn!("Could not save cached audio qualities: {error}");
+            }
+        }
+    }
 }
 
 impl QualityIndex {
     pub(super) fn new(app_data_dir: Option<PathBuf>) -> Self {
         Self {
             app_data_dir,
-            known: Mutex::default(),
+            state: OnceLock::new(),
         }
     }
 
     pub(super) fn known(&self) -> KnownFiles {
-        self.load().clone().unwrap_or_default()
+        self.load().known.clone()
     }
 
     /// Blocks on file access.
@@ -117,37 +158,41 @@ impl QualityIndex {
         let Some(dir) = &self.app_data_dir else {
             return;
         };
-        let mut known = self.load();
-        let known = known.get_or_insert_default();
-        let mut changed = false;
-        for (file, qualities) in qualities(files) {
-            changed |= known.add(file, qualities);
+        let mut state = self.load();
+        for (file, mask) in qualities(files) {
+            let previous = state.known.0.get(&file).copied().unwrap_or_default();
+            if state.known.add(file, mask) {
+                if previous != 0 && !state.changes.0.contains_key(&file) {
+                    // A missing delta must never make a shared file look safe to delete.
+                    state.generation = None;
+                }
+                state.changes.0.insert(file, previous | mask);
+                state.dirty = true;
+            }
         }
-        if changed {
-            save(dir, known);
-        }
+        state.flush(dir);
     }
 
-    /// Forgets files that are not in `cached`.
+    /// Removing a file requires a new generation so a stale delta cannot restore it.
     pub(super) fn prune(&self, cached: &HashSet<FileId>) {
         let Some(dir) = &self.app_data_dir else {
             return;
         };
-        let mut known = self.load();
-        let known = known.get_or_insert_default();
-        let before = known.0.len();
-        known.0.retain(|file, _| cached.contains(file));
-        if known.0.len() != before {
-            save(dir, known);
+        let mut state = self.load();
+        let before = state.known.0.len();
+        state.known.0.retain(|file, _| cached.contains(file));
+        if state.known.0.len() != before {
+            state.generation = None;
+            state.dirty = true;
         }
+        state.flush(dir);
     }
 
-    fn load(&self) -> MutexGuard<'_, Option<KnownFiles>> {
-        let mut known = self.known.lock().expect("audio quality mutex poisoned");
-        if known.is_none() {
-            *known = Some(self.app_data_dir.as_deref().map(read).unwrap_or_default());
-        }
-        known
+    fn load(&self) -> MutexGuard<'_, State> {
+        self.state
+            .get_or_init(|| Mutex::new(self.app_data_dir.as_deref().map(read).unwrap_or_default()))
+            .lock()
+            .expect("audio quality mutex poisoned")
     }
 }
 
@@ -161,17 +206,44 @@ fn qualities(files: &AudioFiles) -> HashMap<FileId, Qualities> {
     result
 }
 
-fn read(dir: &Path) -> KnownFiles {
+fn read(dir: &Path) -> State {
+    let (mut known, generation) = read_file(&dir.join(FILE), MAX_BYTES);
+    let mut changes = KnownFiles::default();
+    if generation.is_some() {
+        let limit = (MAX_CHANGES * ROW_BYTES + HEADER_BYTES) as u64;
+        let (delta, parent) = read_file(&dir.join(DELTA), limit);
+        if parent == generation {
+            for (&id, &mask) in &delta.0 {
+                known.add(id, mask);
+            }
+            changes = delta;
+        }
+    }
+    State {
+        known,
+        changes,
+        generation,
+        dirty: false,
+    }
+}
+
+fn read_file(path: &Path, limit: u64) -> (KnownFiles, Option<u64>) {
     let mut known = KnownFiles::default();
-    let path = dir.join(FILE);
+    let mut generation = None;
     // Opening a pipe, for example, could block forever.
-    let read = match fs::symlink_metadata(&path) {
+    let read = match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() => Err(io::Error::other("it is not a regular file")),
-        Ok(_) => read_limited(&path, MAX_BYTES),
+        Ok(_) => read_limited(path, limit),
         Err(error) => Err(error),
     };
     match read {
         Ok(bytes) => {
+            // Legacy snapshots have only rows. The header is outside the row grammar.
+            generation = bytes
+                .get(..HEADER_BYTES)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(|h| h.strip_prefix('#')?.strip_suffix('\n'))
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok());
             // Damaged lines are skipped.
             for (file, qualities) in String::from_utf8_lossy(&bytes).lines().filter_map(parse) {
                 known.add(file, qualities);
@@ -180,12 +252,13 @@ fn read(dir: &Path) -> KnownFiles {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => log::warn!("Could not read cached audio qualities: {error}"),
     }
-    known
+    (known, generation)
 }
 
 /// Replaces the file, so a link in its place is never written through.
-fn save(dir: &Path, known: &KnownFiles) {
-    let mut lines = Vec::with_capacity(known.0.len() * 43);
+fn save(dir: &Path, name: &str, generation: u64, known: &KnownFiles) -> io::Result<()> {
+    let mut lines = Vec::with_capacity(HEADER_BYTES + known.0.len() * ROW_BYTES);
+    lines.extend_from_slice(format!("#{generation:016x}\n").as_bytes());
     for (&file, &qualities) in &known.0 {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for byte in file.0 {
@@ -194,9 +267,7 @@ fn save(dir: &Path, known: &KnownFiles) {
         }
         lines.extend_from_slice(&[b' ', b'0' + qualities, b'\n']);
     }
-    if let Err(error) = atomic_write(&dir.join(FILE), &lines, None) {
-        log::warn!("Could not save cached audio qualities: {error}");
-    }
+    atomic_write(&dir.join(name), &lines, None)
 }
 
 fn parse(line: &str) -> Option<(FileId, Qualities)> {
@@ -313,6 +384,67 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn rewrites_only_changes_until_compaction_and_ignores_stale_deltas() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || QualityIndex::new(Some(dir.path().to_owned()));
+        let base = dir.path().join(FILE);
+        let delta = dir.path().join(DELTA);
+        let index = open();
+        let track = |id| files(&[(AudioFileFormat::OGG_VORBIS_160, id)]);
+        index.record(&track(0));
+        let initial = fs::read(&base).unwrap();
+        let mut changes = KnownFiles::default();
+        for id in 1..MAX_CHANGES as u8 {
+            changes.add(FileId([id; 20]), ALL);
+        }
+        save(
+            dir.path(),
+            DELTA,
+            index.load().generation.unwrap(),
+            &changes,
+        )
+        .unwrap();
+        let index = open();
+        index.record(&track(MAX_CHANGES as u8));
+        assert_eq!(fs::read(&base).unwrap(), initial);
+        assert_eq!(
+            fs::metadata(&delta).unwrap().len() as usize,
+            HEADER_BYTES + MAX_CHANGES * ROW_BYTES
+        );
+        assert_eq!(open().known().0.len(), MAX_CHANGES + 1);
+        let stale = fs::read(&delta).unwrap();
+        index.record(&track(200));
+        assert_ne!(fs::read(&base).unwrap(), initial);
+        assert_eq!(open().known().0.len(), MAX_CHANGES + 2);
+        index.prune(&HashSet::from([FileId([200; 20])]));
+        fs::write(delta, stale).unwrap();
+        assert_eq!(open().known().0.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_delta_retries_and_a_shared_file_survives_delta_loss() {
+        use crate::durable_file::{fail_next_atomic_write, FailureStage};
+        let dir = tempfile::tempdir().unwrap();
+        let open = || QualityIndex::new(Some(dir.path().to_owned()));
+        let index = open();
+        let delta = dir.path().join(DELTA);
+        index.record(&files(&[
+            (AudioFileFormat::OGG_VORBIS_160, 1),
+            (AudioFileFormat::OGG_VORBIS_320, 2),
+        ]));
+        let track = files(&[(AudioFileFormat::OGG_VORBIS_160, 3)]);
+        fail_next_atomic_write(&delta, FailureStage::Rename);
+        index.record(&track);
+        assert_eq!(open().known().0.len(), 2);
+        index.record(&track);
+        assert_eq!(open().known().0.len(), 3);
+        assert!(open().known().is_other_quality(FileId([1; 20]), 320));
+        index.record(&files(&[(AudioFileFormat::OGG_VORBIS_160, 1)]));
+        fs::write(delta, b"damaged").unwrap();
+        assert!(!open().known().is_other_quality(FileId([1; 20]), 320));
+    }
+
+    #[test]
     fn replaces_an_oversized_file() {
         let dir = tempfile::tempdir().unwrap();
         let open = || QualityIndex::new(Some(dir.path().to_owned()));
@@ -405,7 +537,7 @@ fn measure_audio_quality_updates() {
             times.push(now.elapsed().as_micros());
         }
         times.sort_unstable();
-        assert_eq!(read(dir.path()).0.len(), count + 21);
+        assert_eq!(read(dir.path()).known.0.len(), count + 21);
         eprintln!(
             "quality {count} median_us={} p95_us={}",
             times[10], times[19]
