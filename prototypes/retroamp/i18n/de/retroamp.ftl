@@ -321,7 +321,7 @@ type-album = Album
 type-single = Single
 type-compilation = Compilation
 kind-of-file = { $format }-Audiodatei
-saved-mark = GESP.
+saved-mark = MEINS
 
 ## The library window: connecting Spotify, in four steps
 
