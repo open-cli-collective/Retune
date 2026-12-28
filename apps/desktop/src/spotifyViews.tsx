@@ -5,7 +5,7 @@ import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, P
 import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchGroupName, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
 import { formatDate, formatNumber } from './formats.ts'
 import { beginPlaylistDrag } from './playlistDrag.ts'
-import { beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
+import { roomFor, beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -52,7 +52,7 @@ function SpotifyAlbumRow({ album, adding, added, onAdd, onRemove, onOpen, onPlay
     <SpotifyArtwork imageUrl={album.imageUrl} />
     <button type="button" className="spotify-copy spotify-copy-button" onClick={onOpen}><strong>{name}</strong><small>{showType ? [album.year, album.albumType && albumTypeName(album.albumType)].filter(Boolean).join(' · ') : <>{album.artist}{album.year && ` · ${album.year}`}</>}</small></button>
     {searchActions ? <SpotifyResultActions name={name} onPlay={onPlay} playing={playing} adding={adding} added={added} onAdd={onAdd} onRemove={onRemove} onOpen={onOpen} />
-      : <button className="spotify-add" disabled={adding} title={added ? t`Remove from Library` : t`Add to Library`} aria-label={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? t`Removing…` : t`Adding…` : added ? t`✓ In Library` : t`+ Add`}</button>}
+      : <button className="spotify-add" {...roomFor(t`+ Add`, t`✓ In Library`)} disabled={adding} title={added ? t`Remove from Library` : t`Add to Library`} aria-label={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? t`Removing…` : t`Adding…` : added ? t`✓ In Library` : t`+ Add`}</button>}
     {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button disabled={adding || added} onClick={() => { setMenu(undefined); onAdd() }}><Trans>Add to Library</Trans></button><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}><Trans>Add to Playlist…</Trans></button></ContextMenu>}
   </div>
 }
@@ -72,7 +72,7 @@ function SpotifyResultActions({ name, meta = '', onPlay, playing = false, adding
   return <span className="spotify-result-actions">
     <span className="spotify-result-meta">{meta}</span>
     {onPlay ? <button className="spotify-play-round" type="button" disabled={adding} title={t`Play ${name}`} aria-label={t`Play ${name}`} aria-pressed={playing} onClick={(event) => { event.stopPropagation(); onPlay() }} onDoubleClick={(event) => event.stopPropagation()}>▶</button> : <span className="spotify-result-empty" />}
-    {onAdd && onRemove ? <button className="spotify-add" type="button" disabled={adding} title={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} aria-label={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? t`Removing…` : t`Adding…` : added ? t`✓ Added` : t`+ Add`}</button> : <span className="spotify-result-empty" />}
+    {onAdd && onRemove ? <button className="spotify-add" {...roomFor(t`+ Add`, t`✓ Added`)} type="button" disabled={adding} title={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} aria-label={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? t`Removing…` : t`Adding…` : added ? t`✓ Added` : t`+ Add`}</button> : <span className="spotify-result-empty" />}
     <button className="spotify-result-view" type="button" disabled={!onOpen} title={t`View ${name}`} aria-label={t`View ${name}`} onClick={(event) => { event.stopPropagation(); onOpen?.() }} onDoubleClick={(event) => event.stopPropagation()}><span aria-hidden="true">›</span></button>
   </span>
 }
@@ -287,7 +287,7 @@ function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBac
         <RatingStars rating={track.rating?.stars ?? null} explicit={track.rating?.explicit} onRate={track.trackId === null ? undefined : (stars) => rateTrack(track.trackId!, stars)} />
         <time>{formatTime(track.durationSecs)}</time>
         <button className="spotify-track-action" draggable={false} title={t`Play ${name}`} aria-label={t`Play ${name}`} onClick={(event) => { event.stopPropagation(); onPlay(tracks[index].id, tracks) }} onDoubleClick={(event) => event.stopPropagation()}>{t({ message: '▶ Play', comment: 'Button: start playback' })}</button>
-        <button className="spotify-track-action library" draggable={false} disabled={mutating} title={savedIndividually ? t`Remove from Library` : t`Add to Library`} aria-label={savedIndividually ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); void toggleTrack(track) }} onDoubleClick={(event) => event.stopPropagation()}>{mutating ? savedIndividually ? t`Removing…` : t`Adding…` : savedIndividually ? t`✓ Added` : t`+ Add`}</button>
+        <button className="spotify-track-action library" {...roomFor(t`+ Add`, t`✓ Added`)} draggable={false} disabled={mutating} title={savedIndividually ? t`Remove from Library` : t`Add to Library`} aria-label={savedIndividually ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); void toggleTrack(track) }} onDoubleClick={(event) => event.stopPropagation()}>{mutating ? savedIndividually ? t`Removing…` : t`Adding…` : savedIndividually ? t`✓ Added` : t`+ Add`}</button>
         {menu?.index === index && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button disabled={mutating || savedIndividually} onClick={() => { setMenu(undefined); void toggleTrack(track) }}><Trans>Add to Library</Trans></button><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}><Trans>Add to Playlist…</Trans></button></ContextMenu>}
       </div>
       }}

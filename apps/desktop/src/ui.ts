@@ -347,3 +347,6 @@ export function formatTime(seconds: number) {
     ? `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
     : `${minutes}:${String(secs).padStart(2, '0')}`
 }
+
+/** For a button in rows whose word changes: as wide as the widest of these, so that rows stay aligned in every language. */
+export const roomFor = (...texts: string[]) => ({ 'data-room': texts.join('\n') })

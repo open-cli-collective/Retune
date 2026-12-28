@@ -4,6 +4,7 @@ import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { useEffect, useRef, useState } from 'react'
 import { spotifyGateway } from './spotifyGateway'
 import type { PlaylistListView, ShadowCandidate } from './types'
+import { roomFor } from './ui.ts'
 import { ModalDialog } from './viewShared'
 
 export function ShadowDiscovery({ playlists, onClose }: { playlists: PlaylistListView[]; onClose: () => void }) {
@@ -44,7 +45,7 @@ export function ShadowDiscovery({ playlists, onClose }: { playlists: PlaylistLis
       const shadowed = playlists.some(p => p.id === id && p.shadow)
       return <div className="shadow-candidate" key={id}>
         <div><strong>{name}</strong><small><Trans>by {owner}</Trans></small></div>
-        <button type="button" disabled={!!busy || shadowed} aria-label={t`Shadow ${name}`} onClick={() => void shadow(candidate)}>{busy === id ? t`Shadowing…` : shadowed ? t`Shadowed` : t`Shadow`}</button>
+        <button type="button" {...roomFor(t`Shadow`, t`Shadowing…`, t`Shadowed`)} disabled={!!busy || shadowed} aria-label={t`Shadow ${name}`} onClick={() => void shadow(candidate)}>{busy === id ? t`Shadowing…` : shadowed ? t`Shadowed` : t`Shadow`}</button>
       </div>
     })}</div>
     {candidates?.length === 0 && <p><Trans>No saved playlists from other creators were found.</Trans></p>}

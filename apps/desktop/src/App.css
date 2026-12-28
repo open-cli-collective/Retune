@@ -218,6 +218,9 @@ button.primary:focus-visible, :root[data-theme="light"] .sidebar-actions button.
 .spotify-copy small { margin-top: 2px; color: var(--dim); font-weight: 400; }
 .spotify-link { padding: 4px 0; border: 0; color: var(--accent); background: transparent; }
 .spotify-row time { color: var(--dim); }
+/* Invisible, below the button's own word. `roomFor` in ui.ts. */
+[data-room] { white-space: nowrap; }
+[data-room]::after { content: attr(data-room); display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 .spotify-add:disabled, .spotify-link:disabled { opacity: .65; }
 .spotify-result-actions { min-width: 0; display: grid; grid-template-columns: 54px 28px minmax(68px, max-content) 16px; align-items: center; gap: 6px; }
 .spotify-result-meta { min-width: 0; overflow: hidden; color: var(--dim); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
