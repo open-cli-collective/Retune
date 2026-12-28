@@ -322,7 +322,7 @@ impl LocalBackend {
             .duration_secs;
         let position_ms = u32::try_from(seconds.min(duration).saturating_mul(1000))
             .map_err(|_| "seek position out of range".to_string())?;
-        runtime.player.seek(position_ms);
+        runtime.player.seek_latest(position_ms);
         Ok(())
     }
 
@@ -859,12 +859,12 @@ mod tests {
         player.pause();
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Paused { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "pause");
-        player.seek(250);
+        player.seek_latest(250);
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "discard");
         player.play();
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
-        player.seek(500);
+        player.seek_latest(500);
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "discard");
         assert!(rx.try_recv().is_err());

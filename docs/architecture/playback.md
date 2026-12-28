@@ -438,6 +438,15 @@ the last samples. The player discards the queue on its decoder thread
 before seeking. This keeps a delayed caller from discarding the first
 samples at the new position.
 
+For built-in Spotify, Retune sends interactive seeks through the fork’s
+`seek_latest` command. A consecutive seek or manual replacement can cancel
+a pending position and wake a decoder blocked on a missing range. A new
+seek can reuse the stream and downloaded bytes. The fetcher prioritizes
+the first missing byte even if an earlier read already reserved that range.
+Other commands separate groups of seeks, preserving transport order.
+Both frontends share this behavior through retune-app. Spotify Connect
+and local files keep their own seek paths.
+
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
 The host sends a typed `PreloadRequest` to the application. Inactive players
