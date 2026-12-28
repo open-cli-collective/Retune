@@ -125,7 +125,7 @@ msgid "{0, plural, one {Remove track from Retune?} other {Remove # tracks from R
 msgstr "{0, plural, one {Titel aus Retune entfernen?} other {# Titel aus Retune entfernen?}}"
 
 #. placeholder {0}: track.matchState
-#: src/spotifyViews.tsx
+#: src/spotifyAlbum.tsx
 msgid "{0, select, matched {matched} ambiguous {ambiguous} other {unmatched}}"
 msgstr "{0, select, matched {zugeordnet} ambiguous {mehrdeutig} other {nicht zugeordnet}}"
 
@@ -206,7 +206,7 @@ msgid "{label}, {bitrate} kbps"
 msgstr "{label}, {bitrate} kbit/s"
 
 #. How long an album plays, in minutes
-#: src/spotifyViews.tsx
+#: src/labels.ts
 msgid "{minutes} min"
 msgstr "{minutes} Min."
 
@@ -232,7 +232,7 @@ msgstr "{more} weitere"
 msgid "{name} album artwork"
 msgstr "Albumcover von {name}"
 
-#: src/spotifyViews.tsx
+#: src/spotifyAlbum.tsx
 msgid "{name} album preview"
 msgstr "Vorschau des Albums {name}"
 
@@ -287,7 +287,7 @@ msgid "{total, plural, one {# play} other {# plays}}"
 msgstr "{total, plural, one {# Wiedergabe} other {# Wiedergaben}}"
 
 #: src/App.tsx
-#: src/spotifyViews.tsx
+#: src/labels.ts
 msgid "{trackCount, plural, one {# track} other {# tracks}}"
 msgstr "{trackCount, plural, one {# Titel} other {# Titel}}"
 
@@ -389,12 +389,11 @@ msgstr "Wird hinzugefügt …"
 #. Kind of release
 #: src/dialogViews.tsx
 #: src/labels.ts
-#: src/spotifyViews.tsx
 #: src/trackDecisionDialogs.tsx
 msgid "Album"
 msgstr "Album"
 
-#: src/spotifyViews.tsx
+#: src/spotifyAlbum.tsx
 msgid "ALBUM"
 msgstr "ALBUM"
 
@@ -640,7 +639,7 @@ msgid "Combine library entries into one recording."
 msgstr "Einträge der Mediathek zu einer Aufnahme zusammenführen."
 
 #. Kind of release
-#: src/spotifyViews.tsx
+#: src/labels.ts
 msgid "Compilation"
 msgstr "Compilation"
 
@@ -1133,7 +1132,7 @@ msgid "Empty"
 msgstr "Leer"
 
 #: src/App.tsx
-#: src/spotifyViews.tsx
+#: src/spotifyAlbum.tsx
 msgid "Enlarge artwork for {name}"
 msgstr "Cover von {name} vergrößern"
 
@@ -2197,7 +2196,7 @@ msgid "Shuffle: on"
 msgstr "Zufallswiedergabe: ein"
 
 #. Kind of release
-#: src/spotifyViews.tsx
+#: src/labels.ts
 msgid "Single"
 msgstr "Single"
 

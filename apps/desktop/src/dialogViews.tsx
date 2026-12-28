@@ -6,9 +6,10 @@ import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
 import { diagnosticLevels, formatDiagnosticReport, reportWindow, type DiagnosticLevel, type DiagnosticReport } from './diagnostics.ts'
 import type { AudioCacheUsage, LastFmImportState, LastFmState, MetadataValues, PlaybackAuthorizationPrompt, PlayThresholdPercent, PlaylistTrack, Settings, Theme, TrackInfo } from './types.ts'
-import { clearedTrackRating, completePrefix, overlayEditTargets, prepareCompletion } from './ui.ts'
+import { clearedTrackRating, overlayEditTargets } from './ui.ts'
 import { formatDate, formatList, formatMoment, formatNumber, formatPercent, formatTenths, perLanguage } from './formats.ts'
 import { UNCATEGORIZED } from './labels.ts'
+import { AutocompleteInput } from './AutocompleteInput.tsx'
 import { ModalDialog, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -26,30 +27,6 @@ const audioCacheSizes = [1, 2, 5, 10, 25]
 const maxAudioCacheGb = 500
 const bytesPerGb = 1024 ** 3
 const playThresholds: PlayThresholdPercent[] = [50, 75, 90, 100]
-
-export function AutocompleteInput({ suggestions, value, onValue, placeholder, disabled, ariaLabel, onBlur, onKeyDown }: {
-  suggestions: string[]
-  value: string
-  onValue: (value: string) => void
-  placeholder?: string
-  disabled?: boolean
-  ariaLabel?: string
-  onBlur?: React.FocusEventHandler<HTMLInputElement>
-  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>
-}) {
-  useEffect(() => prepareCompletion(suggestions), [suggestions])
-  return <input aria-label={ariaLabel} disabled={disabled} value={value} placeholder={placeholder} onBlur={onBlur} onKeyDown={onKeyDown} onChange={(event) => {
-    const input = event.target
-    const typed = input.value
-    const insertion = (event.nativeEvent as InputEvent).inputType === 'insertText' && input.selectionStart === typed.length
-    const suggestion = insertion && completePrefix(suggestions, typed)
-    if (suggestion) {
-      input.value = suggestion
-      input.setSelectionRange(typed.length, suggestion.length)
-    }
-    onValue(suggestion || typed)
-  }} />
-}
 
 export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInfo; onCancel: () => void; onSaved: () => void; onError: (error: string) => void }) {
   const { t } = useLingui()

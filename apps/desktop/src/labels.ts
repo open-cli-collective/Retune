@@ -1,5 +1,5 @@
 import { plural, t } from '@lingui/core/macro'
-import { perLanguage } from './formats.ts'
+import { formatNumber, perLanguage } from './formats.ts'
 import type { ColumnKey, Selection, Source } from './types.ts'
 
 /** What the library stores as the genre of tracks without one. Only ever shown through `facetLabel`. */
@@ -68,3 +68,18 @@ export const facetLabel = (label: Pick<SourceLabels, 'uncategorized'>, facet: ke
 export const trackColumnHeadings = (label: SourceLabels): Record<ColumnKey, string> => ({
   disc: t`Disc`, track: '#', name: label.itemName, time: t`Time`, artist: label.facets[1], album: label.facets[2], genre: label.facets[0], rating: t`Rating`, plays: t`Plays`, kind: t`Kind`, bitrate: t`Bit Rate`, lastPlayed: t`Last Played`, added: t`Date Added`, releaseDate: t`Release Date`,
 })
+
+/** Spotify's word for a release. One that is new to us stays as it is. */
+export const albumTypeName = (type: string) => {
+  switch (type.toLowerCase()) {
+    case 'album': return t({ message: 'Album', comment: 'Kind of release' })
+    case 'single': return t({ message: 'Single', comment: 'Kind of release' })
+    case 'compilation': return t({ message: 'Compilation', comment: 'Kind of release' })
+    default: return type
+  }
+}
+
+export const albumFacts = (year: string | null | undefined, trackCount: number, durationSecs: number) => {
+  const minutes = formatNumber(Math.floor(durationSecs / 60))
+  return [year, plural(trackCount, { one: '# track', other: '# tracks' }), t({ message: `${minutes} min`, comment: 'How long an album plays, in minutes' })].filter(Boolean).join(' · ')
+}

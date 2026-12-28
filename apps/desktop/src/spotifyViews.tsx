@@ -1,4 +1,4 @@
-import { plural, select, t as now } from '@lingui/core/macro'
+import { plural } from '@lingui/core/macro'
 import { Trans, useLingui } from '@lingui/react/macro'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, PlaybackTrack, PlaylistSubject, SearchAlbum, SearchArtist, SearchTrack, SpotifyNavEntry, SpotifyResults } from './types.ts'
@@ -6,30 +6,13 @@ import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearc
 import { formatDate, formatNumber } from './formats.ts'
 import { beginPlaylistDrag } from './playlistDrag.ts'
 import { roomFor, beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
+import { SpotifyAlbumPresentation, SpotifyArtwork, type SpotifyAlbumPresentationData } from './spotifyAlbum.tsx'
+import { albumFacts, albumTypeName } from './labels.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
 
 type SpotifyTab = 'all' | keyof SpotifyResults
-
-/** Spotify's word for a release. One that is new to us stays as it is. */
-const albumTypeName = (type: string) => {
-  switch (type.toLowerCase()) {
-    case 'album': return now({ message: 'Album', comment: 'Kind of release' })
-    case 'single': return now({ message: 'Single', comment: 'Kind of release' })
-    case 'compilation': return now({ message: 'Compilation', comment: 'Kind of release' })
-    default: return type
-  }
-}
-
-const albumFacts = (year: string | null | undefined, trackCount: number, durationSecs: number) => {
-  const minutes = formatNumber(Math.floor(durationSecs / 60))
-  return [year, plural(trackCount, { one: '# track', other: '# tracks' }), now({ message: `${minutes} min`, comment: 'How long an album plays, in minutes' })].filter(Boolean).join(' · ')
-}
-
-function SpotifyArtwork({ imageUrl, round = false }: { imageUrl: string | null; round?: boolean }) {
-  return <span className={`spotify-artwork ${round ? 'round' : ''}`}>{imageUrl ? <img src={imageUrl} alt="" /> : <span aria-hidden="true">♪</span>}</span>
-}
 
 function SpotifyAlbumRow({ album, adding, added, onAdd, onRemove, onOpen, onPlaylist, showType = false, searchActions = false, onPlay, playing = false }: {
   album: SearchAlbum
@@ -129,52 +112,6 @@ type BackTarget = 'library' | 'results' | SpotifyNavEntry['kind']
 function BackButton({ to, onBack }: { to: BackTarget; onBack: () => void }) {
   const { t } = useLingui()
   return <button className="spotify-page-back" onClick={onBack}>{to === 'library' ? t`‹ Back to library` : to === 'results' ? t`‹ Back to results` : to === 'album' ? t`‹ Back to album` : t`‹ Back to artist`}</button>
-}
-
-export type SpotifyAlbumPresentationData = {
-  uri: string
-  name: string
-  artist: string
-  albumType?: string | null
-  year?: string | null
-  imageUrl?: string | null
-  tracks: { uri: string; name: string; trackNo?: number | null; durationSecs?: number; matchState?: 'matched' | 'ambiguous' | 'unmatched' }[]
-}
-
-/** Album artwork, metadata, and track rows without playback or membership controls. */
-export function SpotifyAlbumPresentation({ album, compact = false, titleAs = 'h2', artistContent, headerMeta, headerActions, renderTrack, trackFooter, onArtwork }: {
-  album: SpotifyAlbumPresentationData
-  compact?: boolean
-  titleAs?: 'h1' | 'h2'
-  artistContent?: ReactNode
-  headerMeta?: ReactNode
-  headerActions?: ReactNode
-  renderTrack?: (track: SpotifyAlbumPresentationData['tracks'][number], index: number) => ReactNode
-  trackFooter?: ReactNode
-  onArtwork?: () => void
-}) {
-  const { t } = useLingui()
-  const { name } = album
-  const totalDurationSecs = album.tracks.reduce((total, track) => total + (track.durationSecs ?? 0), 0)
-  const title = titleAs === 'h1' ? <h1>{name}</h1> : <h2>{name}</h2>
-  return <section className={`spotify-album-presentation${compact ? ' compact' : ''}`} aria-label={t`${name} album preview`}>
-    <header className="spotify-page-header album-header">
-      {onArtwork
-        ? <button type="button" className="spotify-page-art album-art" aria-label={t`Enlarge artwork for ${name}`} onClick={onArtwork}><SpotifyArtwork imageUrl={album.imageUrl ?? null} /></button>
-        : <div className="spotify-page-art album-art"><SpotifyArtwork imageUrl={album.imageUrl ?? null} /></div>}
-      <div className="spotify-page-copy">
-        <div className="spotify-eyebrow"><Trans>ALBUM</Trans>{album.albumType && album.albumType.toLowerCase() !== 'album' && ` · ${albumTypeName(album.albumType).toUpperCase()}`}</div>
-        {title}
-        {artistContent ?? <p className="spotify-link artist-link">{album.artist}</p>}
-        {headerMeta ?? <div className="spotify-page-meta"><span>{albumFacts(album.year, album.tracks.length, totalDurationSecs)}</span></div>}
-        {headerActions}
-      </div>
-    </header>
-    <div className="spotify-page-section album-tracks">
-      {album.tracks.map((track, index) => renderTrack?.(track, index) ?? <div className="spotify-track-row" key={`${track.uri}-${index}`}><span>{track.trackNo ?? index + 1}</span><span>{track.name}{track.matchState && <small className={`spotify-track-match-state ${track.matchState}`}>{select(track.matchState, { matched: 'matched', ambiguous: 'ambiguous', other: 'unmatched' })}</small>}</span><time>{formatTime(track.durationSecs ?? 0)}</time></div>)}
-      {trackFooter}
-    </div>
-  </section>
 }
 
 function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBack, onArtist, onAdd, onRemove, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onError }: {
