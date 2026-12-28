@@ -3,14 +3,18 @@
 use crate::{
     art,
     frame::frame,
-    label::{fit, in_a_row, labelled, switch, width, width_of, width_of_lit},
+    label::{
+        self, chooser, fit, in_a_row, labelled, switch, width, width_of, width_of_lit,
+        width_of_menu,
+    },
     language::{region, t, Language},
     menus::{ConnectSpotify, DisconnectSpotify},
     player::{place, text, Area, Player},
     words::words,
 };
 use gpui::{
-    div, prelude::*, Context, Div, Entity, FocusHandle, SharedString, Stateful, Task, Window,
+    div, prelude::*, Context, Div, Entity, FocusHandle, KeyDownEvent, SharedString, Stateful, Task,
+    Window,
 };
 use retune_app::{
     api::{AudioCacheUsage, PlaybackBackend, Services, SettingsPatch, SettingsView, UserMessage},
@@ -109,12 +113,6 @@ fn library(now: &SettingsView) -> Vec<Line> {
         label,
         choices: vec![choice],
     };
-    let chosen = now.language.as_deref().and_then(Language::serving);
-    let system = choice!(t!("system-language"), chosen.is_none(), language: None);
-    let languages = Language::all().iter().map(|&language| {
-        let tag = Some(language.tag().to_owned());
-        choice!(language.name(), chosen == Some(language), language: tag)
-    });
     vec![
         line(
             t!("sorting-label"),
@@ -128,10 +126,6 @@ fn library(now: &SettingsView) -> Vec<Line> {
             String::new(),
             choice!(t!("connect-at-start"), start, auto_connect: !start),
         ),
-        Line {
-            label: t!("language-label"),
-            choices: std::iter::once(system).chain(languages).collect(),
-        },
     ]
 }
 
@@ -156,7 +150,27 @@ fn placed(lines: Vec<Line>, top: f32, window: &Window) -> Vec<Placed> {
 const AUDIO: f32 = 30.;
 const CACHE: f32 = AUDIO + 6. * LINE;
 const LIBRARY: f32 = CACHE + 30.;
-const ACCOUNT: f32 = LIBRARY + 4. * LINE;
+const LANGUAGE: f32 = LIBRARY + 3. * LINE;
+const ACCOUNT: f32 = LANGUAGE + LINE;
+
+/// What the menu of languages says: the system's, and then every one there is.
+fn languages() -> Vec<(String, Option<Language>)> {
+    let all = Language::all().iter();
+    let all = all.map(|&language| (language.name().to_owned(), Some(language)));
+    std::iter::once((t!("system-language"), None))
+        .chain(all)
+        .collect()
+}
+
+/// The button for that menu, and the menu above it, for that many lines. They are as
+/// wide as the longest name, as far as there is room.
+fn menu_of(names: &[String], window: &Window) -> (Area, Area) {
+    let names_there = names.iter().map(String::as_str);
+    let wide = width_of_menu(names_there, window).clamp(80., ROOM);
+    let high = names.len() as f32 * label::LINE + 4.;
+    let button = (LEFT, LANGUAGE, wide, 13.);
+    (button, (LEFT, LANGUAGE - high, wide, high))
+}
 
 pub struct Preferences {
     services: Arc<Services>,
@@ -165,6 +179,8 @@ pub struct Preferences {
     usage: Option<AudioCacheUsage>,
     measuring: Option<Task<()>>,
     clearing: bool,
+    /// The menu of languages is open.
+    choosing: bool,
     /// What went wrong with the last click.
     problem: Option<SharedString>,
 }
@@ -187,6 +203,7 @@ impl Preferences {
             usage: None,
             measuring: None,
             clearing: false,
+            choosing: false,
             problem: None,
         };
         this.measure(cx);
@@ -270,6 +287,59 @@ impl Preferences {
         }
     }
 
+    fn choose(&mut self, language: Option<Language>, cx: &mut Context<Self>) {
+        self.choosing = false;
+        let language = language.map(|language| language.tag().to_owned());
+        let patch = SettingsPatch {
+            language: Some(language),
+            ..Default::default()
+        };
+        self.save(patch, cx);
+        cx.notify();
+    }
+
+    /// The button that says the language, and its menu while that is open.
+    fn language(
+        &self,
+        now: &SettingsView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Option<Div>) {
+        let chosen = now.language.as_deref().and_then(Language::serving);
+        let (names, languages): (Vec<_>, Vec<_>) = languages().into_iter().unzip();
+        let (button, menu) = menu_of(&names, window);
+        let name = languages.iter().position(|&language| language == chosen);
+        let name = name.map_or(String::new(), |at| names[at].clone());
+        let label = (12., LANGUAGE, LEFT - 14., 13.);
+        let line = div()
+            .child(text(label, 6., art::BRIGHT, t!("language-label")))
+            .child(
+                chooser("language", button, name).on_click(cx.listener(|this, _, _, cx| {
+                    this.choosing = true;
+                    cx.notify();
+                })),
+            );
+        let open = self.choosing.then(|| {
+            let lines = names.into_iter().zip(languages).enumerate();
+            let lines = lines.map(|(at, (name, language))| {
+                let light = match language == chosen {
+                    true => art::GREEN,
+                    false => art::DIM,
+                };
+                let area = (1., 2. + at as f32 * label::LINE, menu.2 - 2., label::LINE);
+                label::line(("language", at), area, name, light)
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(language, cx)))
+            });
+            let lines: Vec<_> = lines.collect();
+            let close = cx.listener(|this, _, _, cx| {
+                this.choosing = false;
+                cx.notify();
+            });
+            label::menu(menu, lines, close)
+        });
+        (line, open)
+    }
+
     fn line(
         &self,
         at: usize,
@@ -341,12 +411,21 @@ impl Render for Preferences {
             (None, PlaybackBackend::Connect) => (art::GREEN, t!("spotify-app-plays").into()),
             (None, _) => (art::GREEN, t!("saved-right-away").into()),
         };
+        let (language, languages) = self.language(&now, window, cx);
         frame(
             t!("preferences-title"),
             (WIDTH, HEIGHT),
             &self.focus,
             window,
         )
+        // Before the window hears of it, and closes.
+        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            if this.choosing && event.keystroke.key == "escape" {
+                this.choosing = false;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
         .child(heading(AUDIO, t!("audio-heading")))
         .children(lines)
         .children(used)
@@ -382,6 +461,8 @@ impl Render for Preferences {
             note.0,
             note.1,
         ))
+        .child(language)
+        .children(languages)
     }
 }
 
@@ -432,6 +513,67 @@ mod tests {
                 assert_eq!(fit(widths.clone(), ROOM), widths, "{language:?}");
             });
         }
+    }
+
+    #[test]
+    fn the_menu_has_room_for_many_languages_and_long_names() {
+        let mut rig = Rig::open();
+        rig.with(|_, window, _| {
+            let few = languages().into_iter().map(|(name, _)| name);
+            let few = menu_of(&few.collect::<Vec<_>>(), window);
+            let mut many = vec!["PORTUGUÊS (BRASIL)".to_owned(); 16];
+            let long = menu_of(&many, window);
+            assert!(long.0 .2 > few.0 .2, "as wide as the names");
+            many.push("A LANGUAGE WITH A NAME THAT NO WINDOW HAS EVER HAD ROOM FOR".into());
+            for (button, menu) in [few, long, menu_of(&many, window)] {
+                assert!(button.0 + button.2 <= WIDTH - 7.);
+                // Below the title bar, and right above its button.
+                assert!(menu.1 >= 16., "{menu:?}");
+                assert_eq!((menu.0, menu.2), (button.0, button.2));
+                assert_eq!(menu.1 + menu.3, button.1);
+            }
+        });
+    }
+
+    #[test]
+    fn the_menu_changes_the_language_and_closes() {
+        let mut rig = Rig::open();
+        rig.menu(ShowPreferences);
+        rig.wait("the window", |player| player.preferences.window.is_some());
+        let window = rig.read(|player| player.preferences.window).unwrap();
+        rig.at = window.into();
+        let open = |rig: &mut Rig| {
+            rig.cx.run_until_parked();
+            let choosing = |this: &Preferences, _: &gpui::App| this.choosing;
+            let choosing = rig.cx.update(|cx| window.read_with(cx, choosing));
+            choosing.unwrap()
+        };
+        for (at, (_, language)) in languages().into_iter().enumerate().rev() {
+            rig.click(LEFT + 20., LANGUAGE + 6.);
+            assert!(open(&mut rig));
+            if language == Some(Language::English) {
+                rig.picture("preferences-languages.png");
+            }
+            let mut menu = Area::default();
+            rig.with(|_, window, _| {
+                let names = languages().into_iter().map(|(name, _)| name);
+                menu = menu_of(&names.collect::<Vec<_>>(), window).1;
+            });
+            rig.click(menu.0 + 20., menu.1 + 2. + (at as f32 + 0.5) * label::LINE);
+            assert!(!open(&mut rig));
+            let tag = language.map(Language::tag);
+            rig.wait("the language", |player| {
+                player.settings.language.as_deref() == tag
+            });
+        }
+        // Escape and a click next to it close only the menu.
+        rig.click(LEFT + 20., LANGUAGE + 6.);
+        rig.key("escape");
+        assert!(!open(&mut rig));
+        rig.click(LEFT + 20., LANGUAGE + 6.);
+        rig.click(WIDTH - 20., HEIGHT - 40.);
+        assert!(!open(&mut rig));
+        assert_eq!(rig.services.settings().language, None);
     }
 
     #[test]

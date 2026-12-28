@@ -2,10 +2,11 @@
 use super::{Browser, Column, Pane, Tab, HEIGHT};
 use crate::{
     art,
+    label::{self, LINE},
     language::t,
-    player::{place, text, Area},
+    player::{text, Area},
 };
-use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Stateful};
+use gpui::{prelude::*, Context, Div};
 use serde_json::{json, Value};
 
 /// What a column shows.
@@ -202,7 +203,6 @@ impl Shown {
     }
 }
 
-const LINE: f32 = 10.;
 /// The columns are in two halves next to the lists.
 const HALF: usize = COLUMNS.len() / 2;
 const PANEL: (f32, f32) = (206., 34. + LINE * HALF as f32);
@@ -241,14 +241,6 @@ impl Browser {
         let shown = &self.mine.shown;
         let there = shown.columns(self.area(Pane::Tracks).2);
         let there = |heading| there.iter().any(|column| column.0 == heading);
-        let row =
-            |id: (&'static str, usize), area: Area, heading: Heading, light| -> Stateful<Div> {
-                place(area)
-                    .id(id)
-                    .hover(|line| line.bg(rgb(art::SELECTED)))
-                    .child(place((3., LINE / 2. - 2., 4., 4.)).bg(rgb(light)))
-                    .child(text((11., 0., 54., LINE), 6., art::BRIGHT, heading.label()))
-            };
         let lists = LISTS
             .into_iter()
             .enumerate()
@@ -259,7 +251,7 @@ impl Browser {
                 };
                 let mut area = line(0, at);
                 area.2 = 56.;
-                row(("list", at), area, heading, light)
+                label::line(("list", at), area, heading.label(), light)
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_list(pane, cx)))
             });
         let mut narrow = false;
@@ -273,50 +265,29 @@ impl Browser {
                 }
                 false => art::DIM,
             };
-            row(
-                ("column", at),
-                line(1 + at / HALF, at % HALF),
-                heading,
-                light,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.switch_column(heading, cx)))
+            let area = line(1 + at / HALF, at % HALF);
+            label::line(("column", at), area, heading.label(), light)
+                .on_click(cx.listener(move |this, _, _, cx| this.switch_column(heading, cx)))
         });
         let (lists, columns): (Vec<_>, Vec<_>) = (lists.collect(), columns.collect());
         let note = (6., PANEL.1 - 14., PANEL.0 - 12., 11.);
-        let panel = place(self.panel())
-            .id("columns")
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(art::bevel(true, art::PANEL))
-            .child(text((9., 4., 50., 12.), 6., art::GOLD, t!("lists-heading")))
-            .child(text(
-                (69., 4., 90., 12.),
-                6.,
-                art::GOLD,
-                t!("columns-heading"),
-            ))
-            .children(lists)
-            .children(columns)
-            .when(narrow, |panel| {
-                let why = t!("no-room");
-                panel.child(text((9., note.1, note.2, note.3), 6., art::GOLD, why))
-            });
-        Some(
-            div().absolute().top(px(0.)).left(px(0.)).size_full().child(
-                div()
-                    .id("around the columns")
-                    .size_full()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.choosing = false;
-                            cx.notify();
-                        }),
-                    )
-                    .child(panel),
-            ),
-        )
+        let lines = lists
+            .into_iter()
+            .chain(columns)
+            .map(IntoElement::into_any_element)
+            .chain([
+                text((9., 4., 50., 12.), 6., art::GOLD, t!("lists-heading")).into_any_element(),
+                text((69., 4., 90., 12.), 6., art::GOLD, t!("columns-heading")).into_any_element(),
+            ])
+            .chain(narrow.then(|| {
+                let area = (9., note.1, note.2, note.3);
+                text(area, 6., art::GOLD, t!("no-room")).into_any_element()
+            }));
+        let close = cx.listener(|this, _, _, cx| {
+            this.choosing = false;
+            cx.notify();
+        });
+        Some(label::menu(self.panel(), lines, close))
     }
 }
 

@@ -1202,3 +1202,224 @@ fn every_language_reaches_every_window_and_fits() {
     }
     tasks::block_on(rig.services.shutdown());
 }
+
+/// Pictures to look at, in the language of `RETROAMP_LANGUAGE`, or German. All of
+/// the music is made up.
+#[test]
+#[ignore = "makes pictures, and checks nothing that the others do not"]
+fn pictures_to_look_at() {
+    use crate::{
+        language::Language,
+        menus::{GetInfo, ShowPreferences},
+    };
+    let language = std::env::var("RETROAMP_LANGUAGE").unwrap_or("de".into());
+    let language = Language::serving(&language).expect("a language that there is");
+    let folder = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    for (at, (artist, album, year, genre, name, secs)) in [
+        (
+            "Die Nachtschwärmer",
+            "Letzte Bahn",
+            "1997",
+            "Trip Hop",
+            "Leuchtreklame",
+            268,
+        ),
+        (
+            "Die Nachtschwärmer",
+            "Letzte Bahn",
+            "1997",
+            "Trip Hop",
+            "Endstation",
+            341,
+        ),
+        (
+            "Die Nachtschwärmer",
+            "Letzte Bahn",
+            "1997",
+            "Trip Hop",
+            "Regen auf Glas",
+            305,
+        ),
+        (
+            "Die Nachtschwärmer",
+            "Morgengrau",
+            "2001",
+            "Trip Hop",
+            "Kaffee um fünf",
+            222,
+        ),
+        ("Kassettenkind", "Seite B", "1989", "Pop", "Bandsalat", 187),
+        (
+            "Kassettenkind",
+            "Seite B",
+            "1989",
+            "Pop",
+            "Zurückspulen",
+            201,
+        ),
+        (
+            "Paper Lanterns",
+            "Harbour Lights",
+            "2004",
+            "Indie",
+            "Low Tide",
+            254,
+        ),
+        (
+            "Paper Lanterns",
+            "Harbour Lights",
+            "2004",
+            "Indie",
+            "The Long Pier",
+            312,
+        ),
+        (
+            "The Velvet Antennas",
+            "Static Bloom",
+            "1999",
+            "Rock",
+            "Satellite Garden",
+            276,
+        ),
+        (
+            "The Velvet Antennas",
+            "Static Bloom",
+            "1999",
+            "Rock",
+            "Hum",
+            198,
+        ),
+        ("", "", "", "", "Aufnahme 12", 95),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tags = [
+            ("INAM", name),
+            ("IART", artist),
+            ("IPRD", album),
+            ("ICRD", year),
+            ("IGNR", genre),
+        ];
+        silence(&folder.path().join(format!("{at:02}.wav")), secs, &tags);
+    }
+    let mut rig = Rig::open();
+    rig.speak(language);
+    let player = rig.at;
+    rig.press(crate::player::tests::skin(117., 61.));
+    rig.let_go(crate::player::tests::skin(117., 61.));
+    rig.wait("volume 0", |p| p.settings.volume == 0);
+    rig.key("p");
+    rig.key("f");
+    rig.add_music(folder.path());
+    rig.wait("playing", |p| {
+        p.state.is_playing && p.state.queue_length == 11
+    });
+    rig.with(|player, _, cx| {
+        player.rate(4, cx);
+        player.message = None;
+    });
+    rig.wait("rated", |p| {
+        p.stars == 4 && p.message.is_none() && p.playlist.len() == 11
+    });
+    let save = |rig: &mut Rig, at: gpui::AnyWindowHandle, what: &str| {
+        rig.at = at;
+        rig.cx.run_until_parked();
+        rig.picture(&format!("{}-{what}.png", language.tag()));
+    };
+    save(&mut rig, player, "1-player");
+
+    rig.menu(ShowPreferences);
+    rig.wait("the preferences", |p| p.preferences.window.is_some());
+    let preferences = rig.read(|p| p.preferences.window).unwrap();
+    save(&mut rig, preferences.into(), "5-preferences");
+    rig.menu(GetInfo);
+    rig.wait("the info", |p| p.info.window.is_some());
+    let info = rig.read(|p| p.info.window).unwrap();
+    // It reads the track in the background.
+    rig.wait("the track", |p| p.stars == 4);
+    save(&mut rig, info.into(), "4-info");
+
+    rig.at = player;
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.see(window, |browser, cx| browser.show(Tab::Library, cx));
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 11);
+    resize(&mut rig, window, 160., 0.);
+    rig.see(window, |browser, cx| {
+        let now = chrono::Local::now().timestamp() as u64;
+        for (at, (plays, stars, days)) in [
+            (48, 4, 0),
+            (31, 5, 1),
+            (22, 3, 4),
+            (17, 4, 19),
+            (12, 3, 47),
+            (9, 0, 90),
+            (26, 5, 2),
+            (5, 2, 210),
+            (38, 4, 11),
+            (3, 0, 400),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            browser.mine.pretend(at, plays, stars, now - 86_400 * days);
+        }
+        browser.filter(cx);
+        browser.select(Pane::Tracks, 1, cx);
+    });
+    save(&mut rig, window.into(), "2-library");
+
+    let artists = ["The Velvet Antennas", "Velvet Morning"].map(artist);
+    let release = |name: &str, kind: &str, year: &str, tracks, mine| SearchAlbum {
+        artist: "The Velvet Antennas".into(),
+        ..album(name, kind, year, tracks, mine)
+    };
+    let releases = vec![
+        release("Static Bloom", "Album", "1999", 12, true),
+        release("Signal Lost", "Album", "2003", 10, false),
+        release("Hum", "Single", "1998", 3, false),
+        release("Early Transmissions", "Compilation", "2010", 21, false),
+    ];
+    let song = |name: &str, alb: &str, secs, mine| SearchTrack {
+        artist: "The Velvet Antennas".into(),
+        ..track(name, alb, secs, mine)
+    };
+    let tracks = vec![
+        song("Hum", "Static Bloom", 198, true),
+        song("Satellite Garden", "Static Bloom", 276, true),
+        song("Radio Silence", "Signal Lost", 243, false),
+        song("Copper Wire", "Signal Lost", 317, false),
+    ];
+    rig.see(window, |browser, cx| {
+        browser.show(Tab::Spotify, cx);
+        browser.connection_changed(connection(true), cx);
+        browser.spotify.following = ["Paper Lanterns", "The Velvet Antennas"].map(artist).into();
+        let results = SearchResults {
+            artists: group(artists.to_vec(), 2),
+            albums: group(releases.clone(), 4),
+            tracks: group(tracks, 1214),
+        };
+        browser.show_results("velvet".into(), results);
+        browser.select(Pane::Tracks, 2, cx);
+        browser.forget_what_was_asked();
+        browser.message = None;
+    });
+    save(&mut rig, window.into(), "3-spotify-search");
+    rig.see(window, |browser, cx| {
+        browser.select(Pane::Artists, 0, cx);
+        browser.act(Action::Open, cx);
+        let albums = ArtistAlbumsPage {
+            albums: releases,
+            next_offset: None,
+            total: 4,
+        };
+        let picture = art::Picture::read(&art::tests::cover()).unwrap();
+        browser.show_artist("the velvet antennas", albums, picture);
+        browser.select(Pane::Tracks, 1, cx);
+        browser.forget_what_was_asked();
+        browser.message = None;
+    });
+    save(&mut rig, window.into(), "3-spotify-artist");
+    tasks::block_on(rig.services.shutdown());
+}

@@ -385,6 +385,14 @@ impl Mine {
         });
     }
 
+    /// That a song was heard, which would take days.
+    #[cfg(test)]
+    pub fn pretend(&mut self, song: usize, plays: u32, stars: u8, last_played: u64) {
+        let song = &mut self.songs[song];
+        (song.plays, song.stars) = (plays, stars);
+        song.last_played = Some(last_played);
+    }
+
     fn song(&self, row: usize) -> Option<&Song> {
         self.found.get(row).map(|&at| &self.songs[at])
     }

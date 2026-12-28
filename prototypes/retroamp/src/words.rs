@@ -3,6 +3,7 @@ use crate::language::{region, t};
 use chrono::{DateTime, Local};
 use gpui::SharedString;
 use retune_app::api::{LibraryKind, MessageCode, SectionProgress, UserMessage};
+use std::path::Path;
 
 /// In the language of the user, or as Retune says it when that has no code yet.
 pub fn words(message: UserMessage) -> SharedString {
@@ -83,6 +84,19 @@ pub fn words(message: UserMessage) -> SharedString {
         MessageCode::PlaybackNotResumed { cause } => {
             t!("playback-not-resumed", cause = words(*cause).to_string())
         }
+        MessageCode::ChangeNotSaved => t!("change-not-saved"),
+        MessageCode::RecoveryRequired => t!("recovery-required"),
+        MessageCode::LibraryBusy => t!("library-busy"),
+        MessageCode::TrackNotInLibrary => t!("track-not-in-library"),
+        MessageCode::ImportRunning => t!("import-running"),
+        MessageCode::FilesNotImported { count, paths } => {
+            let first = paths.first().map(Path::new).and_then(Path::file_name);
+            let first = first.unwrap_or_default().to_string_lossy();
+            t!("files-not-added", count = count, file = first.as_ref())
+        }
+        MessageCode::SpotifyNotSynced => t!("sync-before-removing"),
+        // Left out on purpose: Retroamp cannot run into the other codes, such as those
+        // about merging tracks or editing playlists. They stay in Retune's English.
         _ => message.message,
     }
     .into()
@@ -189,6 +203,17 @@ mod tests {
         assert!(message.contains(&t!("no-spotify-device")));
         let taken = MessageCode::SpotifySignInPortTaken { port: 8898 };
         assert!(words(taken.into()).contains("8898"));
+    }
+
+    #[test]
+    fn files_that_were_not_added_are_counted_and_the_first_is_named() {
+        language::choose(Some("en"));
+        let not_added = |count| {
+            let paths = vec!["/music/one.xyz".into()];
+            words(MessageCode::FilesNotImported { count, paths }.into())
+        };
+        assert_eq!(not_added(1), "Could not add one.xyz");
+        assert_eq!(not_added(7), "Could not add 7 files, such as one.xyz");
     }
 
     #[test]

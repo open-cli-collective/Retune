@@ -4,7 +4,10 @@ use crate::{
     art,
     player::{button, place, text, Area, FONT, SCALE},
 };
-use gpui::{font, prelude::*, px, rgb, Div, ElementId, SharedString, Stateful, TextRun, Window};
+use gpui::{
+    div, font, prelude::*, px, rgb, App, Div, ElementId, MouseButton, MouseDownEvent, SharedString,
+    Stateful, TextRun, Window,
+};
 
 /// The letters on buttons.
 const LETTERS: f32 = 6.;
@@ -12,6 +15,8 @@ const LETTERS: f32 = 6.;
 pub const GAP: f32 = 3.;
 /// Left and right of the name on a button.
 const EDGE: f32 = 6.;
+/// Where the name starts after the arrow of a menu.
+const AFTER_ARROW: f32 = 16.;
 /// Where the name starts after a light.
 const AFTER_LIGHT: f32 = 11.;
 const AFTER_NAME: f32 = 4.;
@@ -106,6 +111,70 @@ pub fn lit(
     button(id, area)
         .child(place((4., height / 2. - 2., 4., 4.)).bg(rgb(light)))
         .child(text(name, LETTERS, art::BRIGHT, label))
+}
+
+/// A button that says what is chosen, and opens what there is to choose from.
+pub fn chooser(
+    id: impl Into<ElementId>,
+    area: Area,
+    chosen: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let (_, _, width, height) = area;
+    let arrow = (5., ((height - 5.) / 2.).floor(), 7., 5.);
+    let name = (AFTER_ARROW, 0., width - AFTER_ARROW - 3., height);
+    button(id, area)
+        .child(place(arrow).child(art::icon(art::DOWN, art::BRIGHT)))
+        .child(text(name, LETTERS, art::BRIGHT, chosen))
+}
+
+/// What such a button needs, or a line with a light, for the longest of the names.
+pub fn width_of_menu<'a>(names: impl Iterator<Item = &'a str>, window: &Window) -> f32 {
+    let widths = names.map(|name| width(name, LETTERS, window));
+    widths.fold(0., f32::max) + AFTER_ARROW + 2. * AFTER_NAME
+}
+
+/// How high a line of a menu is.
+pub const LINE: f32 = 10.;
+
+/// A line of a menu, with a light for what is on.
+pub fn line(
+    id: impl Into<ElementId>,
+    area: Area,
+    name: impl Into<SharedString>,
+    light: u32,
+) -> Stateful<Div> {
+    let room = area.2 - AFTER_LIGHT - 1.;
+    place(area)
+        .id(id)
+        .hover(|line| line.bg(rgb(art::SELECTED)))
+        .child(place((3., LINE / 2. - 2., 4., 4.)).bg(rgb(light)))
+        .child(text(
+            (AFTER_LIGHT, 0., room, LINE),
+            LETTERS,
+            art::BRIGHT,
+            name,
+        ))
+}
+
+/// A menu over everything else, so a click anywhere but on it closes it.
+pub fn menu(
+    area: Area,
+    lines: impl IntoIterator<Item = impl IntoElement>,
+    close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let menu = place(area)
+        .id("menu")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(art::bevel(true, art::PANEL))
+        .children(lines);
+    let around = div()
+        .id("around the menu")
+        .size_full()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, close)
+        .child(menu);
+    div().absolute().inset_0().child(around)
 }
 
 #[cfg(test)]
