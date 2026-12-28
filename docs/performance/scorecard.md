@@ -498,6 +498,24 @@ These separate experiments stay outside the fixed interaction totals.
 - With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
 - With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
 
+### Spotify audio cache publication and quality tracking
+
+Retune `d530c0c4` → `5146482d` with [librespot e18adbf → 4063529](https://github.com/rianjs/librespot/compare/e18adbf...4063529). These background operations stay outside the fixed interaction totals.
+
+| Operation | Before (ms) | After (ms) | Time saved |
+| --- | ---: | ---: | ---: |
+| Publish 1 MiB | 1.025 | 0.143 | 86.0% |
+| Publish 8 MiB | 5.132 | 0.119 | 97.7% |
+| Publish 32 MiB | 21.335 | 0.149 | 99.3% |
+| Open a 10,000-file audio cache | 43.167 | 35.841 | 17.0% |
+| Add a quality record to 100 IDs | 8.997 | 8.059 | 10.4% |
+| Add a quality record to 10,000 IDs | 17.039 | 8.968 | 47.4% |
+| Add a quality record to 50,000 IDs | 50.977 | 8.969 | 82.4% |
+
+Release builds on Apple Silicon, AC power, temporary directories, concurrent build and VM activity. Exploratory median of run medians with alternating order. The publication comparison used three pairs of 13 samples per size, with the playback reader still open. It measures the synchronous cache operation on the same volume, excluding download, scheduling and file verification. An atomic move avoids a full payload copy. If moving fails, the cache still copies the payload into a staging file before replacement.
+
+Five Retune pairs used 11 opens per run (10,000 empty entries across 256 buckets, warm filesystem, no eviction) and 21 additions per starting size. Each addition changed one file ID. The first addition upgrades the old snapshot. The rest write a bounded set of new IDs. At 50,000 IDs, those 21 saves serialize 2,159,451 bytes instead of 45,159,933, based on the record layout. This excludes filesystem metadata. Full snapshots also occur on compaction, pruning or expanding the mask of a shared snapshot entry. All writes preserve file and parent synchronization.
+
 ### [#231](https://github.com/open-cli-collective/Retune/pull/231) · Interactive Spotify seeks and track changes
 
 [librespot changes](https://github.com/rianjs/librespot/compare/def6853...e18adbf) with Retune `0afe241a` → `36dd46c4`. These are exploratory measurements on battery with other processes active. They stay outside the fixed interaction totals.
