@@ -396,6 +396,15 @@ This needs no timer. The downloader still withholds the last batch until
 the response ends cleanly. The decoded queue remains about half a second
 so pause, seek, and track changes stay responsive.
 
+When play starts or resumes, an Ogg page may already be in the decoder.
+Waiting for the next read can leave too little time to refill. The fork
+starts the same asynchronous window early when the measured response
+delay consumes the startup budget after applying the prefetch factor.
+It also starts early if measured throughput falls below twice the
+nominal byte rate and less than one nominal second remains downloaded
+at the reader. Without a response measurement it waits for the next
+read. Preload hints alone do not trigger this window.
+
 Pausing stops the downloader from filling the rest of the file on its
 own. Outstanding ranges can still finish, and a seek while paused can
 request a new playback window. An immediately queued resume keeps the
