@@ -105,8 +105,8 @@ macro yet, choose `Pseudo (en-XA)` in the preferences of a development build.
 Texts of the menus, native dialogs and window titles are in
 `src-tauri/i18n/<language>/retune_desktop.ftl`. A test fails if a language lacks one.
 
-A new language needs its tag in `lingui.config.ts`, an entry in both lists of
-`src/language.ts`, and one in `LANGUAGES` in `src-tauri/src/language.rs`.
+A new language needs these two files, one line in `languages` in `src/language.ts` and
+its tag in `LANGUAGES` in `src-tauri/src/language.rs`. Tests fail if one is missing.
 
 ## Release automation
 

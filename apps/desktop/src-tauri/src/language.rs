@@ -11,7 +11,7 @@ struct Assets;
 
 const ENGLISH: &str = "en";
 /// What `language.ts` has, too. English comes last, because it serves everyone.
-const LANGUAGES: [&str; 2] = ["de", ENGLISH];
+const LANGUAGES: &[&str] = &["de", ENGLISH];
 
 /// The texts in the language that is shown. Use `text!`.
 pub(crate) static TEXTS: LazyLock<FluentLanguageLoader> =
@@ -40,7 +40,8 @@ fn choose<'a>(tags: impl IntoIterator<Item = &'a str>) -> Shown {
             }
             let wanted: LanguageIdentifier = tag.parse().ok()?;
             LANGUAGES
-                .into_iter()
+                .iter()
+                .copied()
                 .find(|ours| wanted.language == *ours)
                 .map(Shown::Language)
         })
@@ -145,7 +146,7 @@ mod tests {
     fn the_first_language_with_texts_is_shown() {
         let german = Shown::Language("de");
         assert_eq!(choose(["de-AT", "en"]), german);
-        assert_eq!(choose(["fr", "de-DE", "en"]), german);
+        assert_eq!(choose(["pl", "de-DE", "en"]), german);
         assert_eq!(choose(["en-GB", "de"]), Shown::Language(ENGLISH));
         assert_eq!(choose(["pt-BR", "no tag"]), Shown::Language(ENGLISH));
         assert_eq!(choose([]), Shown::Language(ENGLISH));
@@ -155,7 +156,7 @@ mod tests {
     /// A window names the item, so its catalogs have the same words.
     #[test]
     fn every_language_has_its_texts() {
-        for language in LANGUAGES {
+        for &language in LANGUAGES {
             let texts = texts(&Shown::Language(language));
             let catalog = format!(
                 "{}/../src/locales/{language}.po",

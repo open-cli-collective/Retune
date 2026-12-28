@@ -10,23 +10,19 @@ declare global {
   }
 }
 
-/** Each catalog is a file of its own, so only the language in use is loaded. */
-const catalogs: Record<string, () => Promise<{ messages: Messages }>> = {
-  en: () => import('./locales/en.po'),
-  de: () => import('./locales/de.po'),
-  ...(import.meta.env.DEV ? { 'en-XA': () => import('./locales/pseudo.ts') } : {}),
-}
+type Catalog = () => Promise<{ messages: Messages }>
 
-/** What the picker offers. A language is always written in itself. */
-export const languageNames: readonly (readonly [tag: string, name: string])[] = [
-  ['en', 'English'],
-  ['de', 'Deutsch'],
-  ...(import.meta.env.DEV ? [['en-XA', 'Pseudo (en-XA)'] as const] : []),
-]
+/** In the order of the picker, where each is written in itself. Catalogs are files of their own, so only the
+ * language in use is loaded. The shell has the same languages in `language.rs`. */
+export const languages: Readonly<Record<string, readonly [name: string, catalog: Catalog]>> = {
+  en: ['English', () => import('./locales/en.po')],
+  de: ['Deutsch', () => import('./locales/de.po')],
+  ...(import.meta.env.DEV && { 'en-XA': ['Pseudo (en-XA)', () => import('./locales/pseudo.ts')] }),
+}
 
 /** The language of ours that serves a tag: `de` serves `de-AT`. */
 export const languageFor = (tag: string): string | undefined =>
-  [tag, tag.split('-')[0].toLowerCase()].find((name) => Object.hasOwn(catalogs, name))
+  [tag, tag.split('-')[0].toLowerCase()].find((name) => Object.hasOwn(languages, name))
 
 /** `region` formats dates and numbers. British English stays British, whether it is chosen or the system's. */
 export function resolveLanguage({ chosen, system }: Languages): { language: string; region: string } {
@@ -43,7 +39,7 @@ let latest = 0
 export async function showLanguage(chosen: string | null = initial.chosen) {
   const { language, region } = resolveLanguage({ chosen, system: initial.system })
   const turn = ++latest
-  const { messages } = await catalogs[language]()
+  const { messages } = await languages[language][1]()
   if (turn !== latest || (i18n.locale === language && i18n.locales === region)) return
   i18n.loadAndActivate({ locale: language, locales: region, messages })
   document.documentElement.lang = language

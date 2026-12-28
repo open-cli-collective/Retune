@@ -13,7 +13,7 @@ import { AutocompleteInput } from './AutocompleteInput.tsx'
 import { ModalDialog, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
-import { languageFor, languageNames } from './language.ts'
+import { languageFor, languages } from './language.ts'
 import { openExternalDestination } from './ipc.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
 import { RemovedTracksManager, SourcesList } from './trackDecisionDialogs.tsx'
@@ -408,7 +408,7 @@ function LanguagePreference({ language, onChange }: { language: string | null; o
   return <PreferenceLine label={label} labelled>
     <select className="preference-select" aria-label={label} value={(language && languageFor(language)) ?? ''} onChange={(event) => onChange(event.target.value || null)}>
       <option value="">{t`Same as the system`}</option>
-      {languageNames.map(([tag, name]) => <option key={tag} value={tag} lang={tag}>{name}</option>)}
+      {Object.entries(languages).map(([tag, [name]]) => <option key={tag} value={tag} lang={tag}>{name}</option>)}
     </select>
   </PreferenceLine>
 }

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { i18n } from '@lingui/core'
 import { I18nProvider } from '@lingui/react'
+import { readdirSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +14,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ close: asy
 
 import { defaultSettings, initialState } from '../src/appState.ts'
 import { formatNumber, formatUpcoming } from '../src/formats.ts'
-import { languageFor, resolveLanguage, showLanguage } from '../src/language.ts'
+import { languageFor, languages, resolveLanguage, showLanguage } from '../src/language.ts'
 import { filterImportQueue, queueSearchTexts } from '../src/lastfmImportState.ts'
 import { messageText, type UserMessage } from '../src/messages.ts'
 import PreferencesWindow from '../src/PreferencesWindow.tsx'
@@ -40,8 +41,8 @@ afterEach(async () => {
 describe('the language', () => {
   it.each([
     [null, ['de-AT', 'en-US'], 'de', 'de-AT'],
-    [null, ['fr-FR', 'de-DE'], 'de', 'de-DE'],
-    [null, ['fr-FR'], 'en', 'en'],
+    [null, ['pl-PL', 'de-DE'], 'de', 'de-DE'],
+    [null, ['pl-PL'], 'en', 'en'],
     ['de', ['en-GB'], 'de', 'de'],
     ['de', ['en-GB', 'de-CH'], 'de', 'de-CH'],
     ['en', ['en-GB'], 'en', 'en-GB'],
@@ -51,7 +52,9 @@ describe('the language', () => {
     expect(resolveLanguage({ chosen, system })).toEqual({ language, region })
   })
 
-  it('is one that has a catalog', () => {
+  it('is one that has a catalog, and each catalog is offered', () => {
+    const catalogs = readdirSync('src/locales').filter((file) => file.endsWith('.po')).map((file) => file.slice(0, -3))
+    expect(Object.keys(languages).filter((tag) => tag !== 'en-XA').sort()).toEqual(catalogs.sort())
     expect(languageFor('en-XA')).toBe('en-XA')
     expect(languageFor('constructor')).toBeUndefined()
   })
