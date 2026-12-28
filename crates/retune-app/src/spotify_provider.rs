@@ -534,10 +534,9 @@ async fn spotify_library_snapshot<'a, T: Transport>(
         LibraryKind::Episodes => "/me/episodes",
         LibraryKind::Audiobooks => "/me/audiobooks",
     };
-    let label = kind.label();
     if health.skip_content_family(family) {
         let section_progress = SectionProgress {
-            label,
+            section: kind,
             done: 0,
             total: None,
         };
@@ -768,7 +767,11 @@ async fn spotify_library_snapshot<'a, T: Transport>(
     let partial = health.partial.load(Ordering::Relaxed);
     let saved_tracks = (kind == LibraryKind::Tracks && !partial).then_some(saved_tracks);
     let saved_albums = (kind == LibraryKind::Albums && !partial).then_some(saved_albums);
-    let section_progress = SectionProgress { label, done, total };
+    let section_progress = SectionProgress {
+        section: kind,
+        done,
+        total,
+    };
     Ok(Snapshot {
         batches,
         genres_degraded: health.genres_degraded.load(Ordering::Relaxed),
@@ -880,7 +883,7 @@ impl MediaProvider for FakeProvider {
                 saved_tracks: None,
                 saved_albums: None,
                 section_progress: SectionProgress {
-                    label: kind.label(),
+                    section: kind,
                     done: total,
                     total: Some(total),
                 },
@@ -895,7 +898,7 @@ pub async fn search<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
     offset: u32,
-) -> Result<SearchResults, String> {
+) -> Result<SearchResults, crate::message::UserMessage> {
     search_with_source(client, query, offset)
         .await
         .map(|response| response.results)
@@ -905,7 +908,7 @@ pub async fn search<T: Transport>(
 pub async fn search_albums<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
-) -> Result<SearchGroup<SearchAlbum>, String> {
+) -> Result<SearchGroup<SearchAlbum>, crate::message::UserMessage> {
     search_albums_with_source(client, query)
         .await
         .map(|(results, _)| results)
@@ -1446,7 +1449,7 @@ mod tests {
         assert_eq!(
             snapshot.progress,
             Some(SectionProgress {
-                label: "albums",
+                section: LibraryKind::Albums,
                 done: 1,
                 total: Some(2),
             })
@@ -1491,7 +1494,7 @@ mod tests {
         assert_eq!(
             snapshot.progress,
             Some(SectionProgress {
-                label: "tracks",
+                section: LibraryKind::Tracks,
                 done: 0,
                 total: None,
             })
@@ -2121,7 +2124,8 @@ mod tests {
             SearchArtist {
                 id: "artist1".into(),
                 name: "Artist".into(),
-                descriptor: "Modern Classical · 1.2M followers".into(),
+                genre: Some("Modern Classical".into()),
+                followers: Some(1_234_567),
                 image_url: Some("small".into()),
             }
         );
@@ -2199,13 +2203,6 @@ mod tests {
                 "10"
             );
         }
-    }
-
-    #[test]
-    fn formats_compact_counts() {
-        assert_eq!(compact_count(1_234_567), "1.2M");
-        assert_eq!(compact_count(903_400), "903K");
-        assert_eq!(compact_count(999), "999");
     }
 
     #[test]

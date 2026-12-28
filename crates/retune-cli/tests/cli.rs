@@ -103,7 +103,12 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     // Mistakes are answers too, and the next line still works.
     assert!(ask("unknown")["error"].is_string());
     assert_eq!(ask("tracks 'open")["error"], "Unfinished quote.");
-    assert_eq!(ask("track 5")["error"], "unknown track id 5");
+    assert_eq!(
+        ask("track 5"),
+        json!({ "error": "unknown track id 5", "code": "track-not-in-library" })
+    );
+    ask(r#"settings set '{"language":"pt-BR"}'"#);
+    assert_eq!(ask("settings show")["language"], "pt-BR");
     // Help has many lines, and is still one answer.
     let help = ask("tracks --help");
     assert!(help["help"].as_str().unwrap().contains("Usage:"), "{help}");

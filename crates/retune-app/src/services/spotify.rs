@@ -1,7 +1,8 @@
 //! Spotify connection, playback authorization and library sync.
 use super::{AppEvent, Services, SharedTokenStore};
 use crate::{
-    playback::PlaybackBackend,
+    message::{MessageCode, UserMessage},
+    playback::{is_refusal, PlaybackBackend},
     playlist_lifecycle::PlaylistLifecycle,
     restore_latch::RestoreMutationState,
     spotify_provider::SpotifySyncProvider,
@@ -63,14 +64,13 @@ impl ConnectionState {
 
 pub(super) fn stored_connection_state(
     token_store: &SharedTokenStore,
-) -> Result<ConnectionState, String> {
+) -> Result<ConnectionState, UserMessage> {
     token_store
         .load()
         .map(ConnectionState::from_tokens)
-        .map_err(|error| error.to_string())
+        .map_err(Into::into)
 }
 
-const SPOTIFY_SYNC_ERROR: &str = "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.";
 const SPOTIFY_SYNC_FAILURE_LOG_CATEGORY: &str = "spotify_sync_failed";
 
 fn sync_pause(stored: Option<Cooldown>, refused_until: Option<u64>) -> Option<Cooldown> {
@@ -87,11 +87,11 @@ fn sync_pause(stored: Option<Cooldown>, refused_until: Option<u64>) -> Option<Co
 /// The status bar explains a refused sync and when it resumes. Nothing the user
 /// does can end it sooner, so it is not an error.
 fn translate_spotify_sync_result<T>(
-    result: Result<T, String>,
+    result: Result<T, UserMessage>,
     refused: bool,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     match result {
-        Err(_) if !refused => Err(SPOTIFY_SYNC_ERROR.to_string()),
+        Err(_) if !refused => Err(MessageCode::SpotifySyncFailed.into()),
         _ => Ok(()),
     }
 }
@@ -105,44 +105,6 @@ pub fn effective_sync_deadline(
         .filter(|cooldown| cooldown.deadline > now)
         .map(|cooldown| cooldown.deadline)
         .or_else(|| next_sync.filter(|deadline| *deadline > now))
-}
-
-const GENRES_DEGRADED_MSG: &str =
-    "Imported without genres (Spotify rate limit) — genres will fill in on a later sync.";
-
-pub fn partial_import_message(
-    detail: &str,
-    quota_exhausted: bool,
-    earliest_cooldown: Option<u64>,
-    now: chrono::DateTime<chrono::Local>,
-) -> String {
-    earliest_cooldown.map_or_else(
-        || {
-            if quota_exhausted {
-                if detail.is_empty() {
-                    "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.".into()
-                } else {
-                    format!("Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.")
-                }
-            } else if detail.is_empty() {
-                "Partial import (Spotify rate limit) — run File → Sync later to finish.".into()
-            } else {
-                format!("Partial import ({detail}) — run File → Sync later to finish.")
-            }
-        },
-        |deadline| {
-            let time = crate::spotify_provider::format_resume_time(deadline, now);
-            if quota_exhausted && detail.is_empty() {
-                format!("Partial import (Spotify Development Mode quota) — will finish automatically after {time}.")
-            } else if quota_exhausted {
-                format!("Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}.")
-            } else if detail.is_empty() {
-                format!("Partial import — will finish automatically after {time}.")
-            } else {
-                format!("Partial import — {detail} — will finish automatically after {time}.")
-            }
-        },
-    )
 }
 
 fn web_oauth_tokens(access: String, refresh: String, expires_at: u64, scopes: String) -> Tokens {
@@ -159,20 +121,51 @@ fn playback_credentials(
     web_account_id: &str,
     username: String,
     auth_data: Vec<u8>,
-) -> Result<PlaybackCredentials, String> {
+) -> Result<PlaybackCredentials, UserMessage> {
     if username.is_empty() || auth_data.is_empty() {
-        return Err("Spotify did not return reusable playback credentials.".into());
+        return Err(MessageCode::SpotifySignInFailed
+            .saying("Spotify did not return reusable playback credentials."));
     }
     if username != web_account_id {
-        return Err(
-            "Playback authorization used a different Spotify account. Try again with the account connected to Retune."
-                .into(),
-        );
+        return Err(MessageCode::SpotifyAccountMismatch.into());
     }
     Ok(PlaybackCredentials {
         username,
         auth_data,
     })
+}
+
+fn connect_before_playback() -> UserMessage {
+    MessageCode::SpotifyNotConnected.saying("Connect to Spotify before authorizing playback.")
+}
+
+/// The browser allowed playback, but no session could be opened with that.
+fn playback_permission_failed(error: librespot_core::Error) -> UserMessage {
+    let code = if is_refusal(&error) {
+        MessageCode::PlaybackRejected
+    } else {
+        MessageCode::SpotifyUnreachable
+    };
+    code.saying(error.to_string())
+}
+
+/// There is no earlier sign-in that could have expired.
+fn sign_in_rejected(error: retune_spotify::Error) -> UserMessage {
+    let message = UserMessage::from(error);
+    match message.reason {
+        MessageCode::SpotifySignInExpired => {
+            MessageCode::SpotifySignInFailed.saying(message.message)
+        }
+        _ => message,
+    }
+}
+
+/// The port is fixed: Spotify matches redirect URIs exactly, so the dashboard
+/// registration must be http://127.0.0.1:8898/callback.
+fn sign_in_listener() -> Result<LoopbackListener, UserMessage> {
+    let port = auth::OAUTH_LOOPBACK_PORT;
+    LoopbackListener::bind_on(port)
+        .map_err(|error| MessageCode::SpotifySignInPortTaken { port }.saying(error.to_string()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
@@ -191,21 +184,22 @@ struct SyncCompletion {
 }
 
 impl Services {
-    pub(crate) fn provider(&self) -> Result<Arc<Provider>, String> {
+    pub(crate) fn provider(&self) -> Result<Arc<Provider>, UserMessage> {
         self.spotify_session.provider()
     }
 
     /// Reads the token store, which may ask the system credential store.
-    pub async fn connection(&self) -> Result<ConnectionState, String> {
+    pub async fn connection(&self) -> Result<ConnectionState, UserMessage> {
         let token_store = Arc::clone(&self.token_store);
         crate::tasks::spawn_blocking(move || stored_connection_state(&token_store))
             .await
             .map_err(|error| error.to_string())?
     }
 
-    pub(super) async fn publish_connection(&self) -> Result<(), String> {
+    pub(super) async fn publish_connection(&self) -> Result<(), UserMessage> {
         self.emit(AppEvent::ConnectionChanged(self.connection().await?))?;
-        self.emit(AppEvent::SyncStatusChanged)
+        self.emit(AppEvent::SyncStatusChanged)?;
+        Ok(())
     }
 
     pub(super) fn playlist_lifecycle(
@@ -224,7 +218,7 @@ impl Services {
         }
     }
 
-    pub(super) async fn sync_playlists(&self, client: &Provider) -> Result<(), String> {
+    pub(super) async fn sync_playlists(&self, client: &Provider) -> Result<(), UserMessage> {
         self.playlist_lifecycle()
             // The connection snapshot already drives the reconnect notice.
             .sync(client, |hint| log::warn!("{hint}"))
@@ -232,7 +226,7 @@ impl Services {
     }
 
     /// Returns at once when a sync is already running.
-    pub async fn sync_spotify(self: &Arc<Self>) -> Result<(), String> {
+    pub async fn sync_spotify(self: &Arc<Self>) -> Result<(), UserMessage> {
         let Some(run) = self.sync_orchestrator.begin() else {
             return Ok(());
         };
@@ -246,7 +240,7 @@ impl Services {
         self.provider().ok()?.limited_until("/me", unix_now())
     }
 
-    fn active_sync_pause(&self, now: u64) -> Result<Option<Cooldown>, String> {
+    fn active_sync_pause(&self, now: u64) -> Result<Option<Cooldown>, UserMessage> {
         let stored = self
             .cooldown_store
             .effective_cooldown(now)
@@ -254,12 +248,12 @@ impl Services {
         Ok(sync_pause(stored, self.sync_refused_until()))
     }
 
-    async fn run_sync_loop(self: &Arc<Self>, run: SyncRun) -> Result<(), String> {
+    async fn run_sync_loop(self: &Arc<Self>, run: SyncRun) -> Result<(), UserMessage> {
         let result = run
             .until_idle(|| async {
                 let result = self.sync_once().await;
                 if !result.as_ref().is_ok_and(|completion| completion.partial) {
-                    let _ = self.emit(AppEvent::SyncProgress(String::new()));
+                    let _ = self.emit(AppEvent::SyncProgress(None));
                 }
                 result
             })
@@ -346,7 +340,7 @@ impl Services {
             });
     }
 
-    fn sync_status_snapshot(&self) -> Result<SpotifySyncStatus, String> {
+    fn sync_status_snapshot(&self) -> Result<SpotifySyncStatus, UserMessage> {
         let now = unix_now();
         let cooldown = self.active_sync_pause(now)?;
         let settings = self.settings.shared();
@@ -361,7 +355,7 @@ impl Services {
         })
     }
 
-    pub async fn sync_status(self: &Arc<Self>) -> Result<SpotifySyncStatus, String> {
+    pub async fn sync_status(self: &Arc<Self>) -> Result<SpotifySyncStatus, UserMessage> {
         let now = unix_now();
         if self
             .settings
@@ -387,7 +381,7 @@ impl Services {
             .map_err(|error| error.to_string())?
     }
 
-    async fn sync_once(&self) -> Result<SyncCompletion, String> {
+    async fn sync_once(&self) -> Result<SyncCompletion, UserMessage> {
         log::info!("Starting Spotify sync");
         let provider = self.provider()?;
         let importer = &self.lastfm_import;
@@ -410,12 +404,16 @@ impl Services {
                 )
             },
             |legacy, account| async move {
-                importer.migrate_spotify_account_id(&legacy, &account).await
+                importer
+                    .migrate_spotify_account_id(&legacy, &account)
+                    .await
+                    .map_err(|error| error.message)
             },
             |event| match event {
                 SyncEvent::Phase(phase) => {
-                    log::info!("{phase}");
-                    self.emit(AppEvent::SyncProgress(phase.into()))
+                    let message = UserMessage::from(phase);
+                    log::info!("{message}");
+                    self.emit(AppEvent::SyncProgress(Some(message)))
                 }
                 SyncEvent::Count(count) => self.emit(AppEvent::SyncProgressCount(count)),
             },
@@ -442,29 +440,21 @@ impl Services {
         if library_changed {
             self.emit(AppEvent::LibraryChanged)?;
         }
+        let without_genres = UserMessage::from(MessageCode::SyncedWithoutGenres);
         if partial {
-            let detail = progress
-                .iter()
-                .map(|progress| match progress.total {
-                    Some(total) => format!("{} of {total} {}", progress.done, progress.label),
-                    None => format!("{} pending", progress.label),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let message = partial_import_message(
-                &detail,
+            let message = UserMessage::from(MessageCode::SyncPartial {
+                progress,
                 quota_exhausted,
-                earliest_cooldown,
-                chrono::Local::now(),
-            );
+                resume_at: earliest_cooldown,
+            });
             log::warn!("{message}");
             if genres_degraded {
-                log::warn!("{GENRES_DEGRADED_MSG}");
+                log::warn!("{without_genres}");
             }
-            self.emit(AppEvent::SyncProgress(message))?;
+            self.emit(AppEvent::SyncProgress(Some(message)))?;
         } else if genres_degraded {
-            log::warn!("{GENRES_DEGRADED_MSG}");
-            self.emit(AppEvent::SyncProgress(GENRES_DEGRADED_MSG.into()))?;
+            log::warn!("{without_genres}");
+            self.emit(AppEvent::SyncProgress(Some(without_genres)))?;
         }
         log::info!(
             "sync requests:{}",
@@ -493,13 +483,11 @@ impl Services {
     /// Opens the browser, waits for the user, then syncs the library. If
     /// built-in playback still needs permission, the browser asks for that
     /// next. Without it the account stays connected, and playing asks again.
-    pub async fn connect_spotify(self: &Arc<Self>) -> Result<(), String> {
+    pub async fn connect_spotify(self: &Arc<Self>) -> Result<(), UserMessage> {
         let client_id = self.settings.shared().spotify_client_id.trim().to_owned();
         if client_id.is_empty() {
             self.playback.login_failed();
-            return Err(
-                "Spotify Client ID is missing. Add it in Preferences, then try again.".into(),
-            );
+            return Err(MessageCode::SpotifyClientIdMissing.into());
         }
         let Some(attempt) = self
             .spotify_session
@@ -532,17 +520,14 @@ impl Services {
         &self,
         attempt: &SpotifyOAuthAttempt<'_>,
         client_id: String,
-    ) -> Result<(), String> {
-        // Fixed port: Spotify matches redirect URIs exactly, so the dashboard
-        // registration must be http://127.0.0.1:8898/callback.
-        let listener = LoopbackListener::bind_on(auth::OAUTH_LOOPBACK_PORT)
-            .map_err(|error| error.to_string())?;
-        let redirect_uri = listener.redirect_uri().map_err(|error| error.to_string())?;
+    ) -> Result<(), UserMessage> {
+        let listener = sign_in_listener()?;
+        let redirect_uri = listener.redirect_uri()?;
         let oauth_state = auth::random_state();
         let pkce = Pkce::generate();
-        let url = auth::authorize_url(&client_id, &redirect_uri, &oauth_state, &pkce.challenge)
-            .map_err(|error| error.to_string())?;
-        (self.open_url)(url.as_str())?;
+        let url = auth::authorize_url(&client_id, &redirect_uri, &oauth_state, &pkce.challenge)?;
+        (self.open_url)(url.as_str())
+            .map_err(|error| MessageCode::BrowserNotOpened.saying(error))?;
         let cancelled = attempt.cancellation_flag();
         let callback = crate::tasks::spawn_blocking(move || {
             listener.accept_path_cancelled(
@@ -553,8 +538,7 @@ impl Services {
             )
         })
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())??;
         let token = auth::exchange_code(
             &HttpTransport::new(),
             &client_id,
@@ -563,10 +547,10 @@ impl Services {
             &pkce.verifier,
         )
         .await
-        .map_err(|error| error.to_string())?;
-        let refresh = token
-            .refresh_token
-            .ok_or_else(|| "Spotify did not return a refresh token".to_string())?;
+        .map_err(sign_in_rejected)?;
+        let refresh = token.refresh_token.ok_or_else(|| {
+            MessageCode::SpotifySignInFailed.saying("Spotify did not return a refresh token")
+        })?;
         let now = unix_now();
         let current_client_id = self.settings.shared().spotify_client_id.trim().to_owned();
         let mut commit = attempt.commit_replacement(&current_client_id).await?;
@@ -585,8 +569,7 @@ impl Services {
         let token_store = Arc::clone(&self.token_store);
         crate::tasks::spawn_blocking(move || token_store.save(&tokens))
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())??;
         self.spotify_session.publish_replacement(
             &commit,
             &client_id,
@@ -599,22 +582,18 @@ impl Services {
     }
 
     /// Opens the browser to allow playback inside Retune.
-    pub async fn authorize_spotify_playback(self: &Arc<Self>) -> Result<(), String> {
+    pub async fn authorize_spotify_playback(self: &Arc<Self>) -> Result<(), UserMessage> {
         let provider = self.provider()?;
         let expected_tokens = provider
             .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Connect to Spotify before authorizing playback.".to_string())?;
+            .await?
+            .ok_or_else(connect_before_playback)?;
         let attempt = self
             .spotify_session
             .begin_oauth(expected_tokens.access.clone())?;
         let client_id = SessionConfig::default().client_id;
-        let listener = LoopbackListener::bind_on(auth::OAUTH_LOOPBACK_PORT)
-            .map_err(|error| error.to_string())?;
-        let redirect_uri = listener
-            .redirect_uri_for(auth::PLAYBACK_CALLBACK_PATH)
-            .map_err(|error| error.to_string())?;
+        let listener = sign_in_listener()?;
+        let redirect_uri = listener.redirect_uri_for(auth::PLAYBACK_CALLBACK_PATH)?;
         let oauth_state = auth::random_state();
         let pkce = Pkce::generate();
         let url = auth::authorize_url_with_scopes(
@@ -623,9 +602,9 @@ impl Services {
             &oauth_state,
             &pkce.challenge,
             auth::PLAYBACK_SCOPE,
-        )
-        .map_err(|error| error.to_string())?;
-        (self.open_url)(url.as_str())?;
+        )?;
+        (self.open_url)(url.as_str())
+            .map_err(|error| MessageCode::BrowserNotOpened.saying(error))?;
         let cancelled = attempt.cancellation_flag();
         let callback = crate::tasks::spawn_blocking(move || {
             listener.accept_path_cancelled(
@@ -636,8 +615,7 @@ impl Services {
             )
         })
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())??;
         let token = auth::exchange_code(
             provider.transport(),
             &client_id,
@@ -646,16 +624,16 @@ impl Services {
             &pkce.verifier,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(sign_in_rejected)?;
 
         let session = Session::new(SessionConfig::default(), None);
         session
             .connect(Credentials::with_access_token(token.access_token), false)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(playback_permission_failed)?;
         if let Err(error) = session.login5().auth_token().await {
             session.shutdown();
-            return Err(error.to_string());
+            return Err(playback_permission_failed(error));
         }
         let playback_username = session.username();
         let playback_auth_data = session.auth_data();
@@ -673,7 +651,9 @@ impl Services {
                     .me()
                     .await
                     .map_err(|error| {
-                        format!("Could not identify the connected Spotify account: {error}")
+                        UserMessage::from(error).worded(|error| {
+                            format!("Could not identify the connected Spotify account: {error}")
+                        })
                     })?
                     .id
             }
@@ -684,19 +664,17 @@ impl Services {
         let _membership_guard = self.spotify_membership.lock().await;
         let mut tokens = provider
             .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Connect to Spotify before authorizing playback.".to_string())?;
+            .await?
+            .ok_or_else(connect_before_playback)?;
         let expected = tokens.clone();
         tokens.playback_credentials = Some(playback_credentials);
         if !provider
             .replace_tokens_if_current(&expected, &tokens)
-            .await
-            .map_err(|error| error.to_string())?
+            .await?
         {
-            return Err(
-                "The Spotify connection changed during playback authorization. Try again.".into(),
-            );
+            return Err(MessageCode::SpotifyConnectionChanged.saying(
+                "The Spotify connection changed during playback authorization. Try again.",
+            ));
         }
         self.publish_connection().await?;
         let claim = self.playback.take_retry(true, true);
@@ -707,14 +685,14 @@ impl Services {
         Ok(())
     }
 
-    pub async fn disconnect_spotify(&self) -> Result<(), String> {
+    pub async fn disconnect_spotify(&self) -> Result<(), UserMessage> {
         self.spotify_session.invalidate().await;
         self.sync_orchestrator.cancel_retry();
         let client = self.provider().ok();
         let (stopped, intent) = self.playback.clear(client.as_deref()).await?;
         // Now, because something else can play before the rest is done.
         let told = self.emit(AppEvent::Player(stopped));
-        self.abandon_start(intent, "Spotify was disconnected.");
+        self.abandon_start(intent, MessageCode::SpotifyDisconnected);
         self.playback.switch_to_connect().await;
         self.set_auto_connect(false).await?;
         let mut membership = self.spotify_membership.lock().await;
@@ -726,10 +704,9 @@ impl Services {
         let token_store = Arc::clone(&self.token_store);
         crate::tasks::spawn_blocking(move || token_store.clear())
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())??;
         self.publish_connection().await?;
-        told
+        told.map_err(Into::into)
     }
 }
 
@@ -810,59 +787,15 @@ mod tests {
     }
 
     #[test]
-    fn partial_import_message_covers_the_variant_matrix() {
-        let now = chrono::Local::now();
-        let time = crate::spotify_provider::format_resume_time(90, now);
-        let detail = "2 of 5 albums";
-        assert_eq!(
-            partial_import_message("", true, None, now),
-            "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
-        );
-        assert_eq!(
-            partial_import_message(detail, true, None, now),
-            format!(
-                "Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
-            )
-        );
-        assert_eq!(
-            partial_import_message("", false, None, now),
-            "Partial import (Spotify rate limit) — run File → Sync later to finish."
-        );
-        assert_eq!(
-            partial_import_message(detail, false, None, now),
-            format!("Partial import ({detail}) — run File → Sync later to finish.")
-        );
-        assert_eq!(
-            partial_import_message("", true, Some(90), now),
-            format!(
-                "Partial import (Spotify Development Mode quota) — will finish automatically after {time}."
-            )
-        );
-        assert_eq!(
-            partial_import_message(detail, true, Some(90), now),
-            format!(
-                "Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}."
-            )
-        );
-        assert_eq!(
-            partial_import_message("", false, Some(90), now),
-            format!("Partial import — will finish automatically after {time}.")
-        );
-        assert_eq!(
-            partial_import_message(detail, false, Some(90), now),
-            format!("Partial import — {detail} — will finish automatically after {time}.")
-        );
-    }
-
-    #[test]
     fn spotify_sync_result_translation_is_safe_and_actionable() {
         assert!(translate_spotify_sync_result::<()>(Ok(()), false).is_ok());
 
         let canary = "response-body-access-token";
-        let error = translate_spotify_sync_result::<()>(Err(canary.to_owned()), false).unwrap_err();
-        assert!(translate_spotify_sync_result::<()>(Err(canary.to_owned()), true).is_ok());
+        let error = translate_spotify_sync_result::<()>(Err(canary.into()), false).unwrap_err();
+        assert!(translate_spotify_sync_result::<()>(Err(canary.into()), true).is_ok());
 
-        assert_eq!(error, SPOTIFY_SYNC_ERROR);
+        assert_eq!(error.reason, MessageCode::SpotifySyncFailed);
+        assert!(!error.message.contains(canary));
         let log_message = format!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
         assert!(!log_message.contains(canary));
         assert!(!SPOTIFY_SYNC_FAILURE_LOG_CATEGORY.contains(canary));
@@ -911,7 +844,7 @@ mod tests {
             .err()
             .unwrap();
 
-        assert!(error.contains("different Spotify account"));
+        assert_eq!(error.reason, MessageCode::SpotifyAccountMismatch);
     }
 
     /// The system credential store may wait on a prompt.

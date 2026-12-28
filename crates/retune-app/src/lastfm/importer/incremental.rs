@@ -1,9 +1,10 @@
 use super::*;
+use crate::message::UserMessage;
 
 pub(super) async fn set_sync_problem(
     service: &Service,
-    message: Option<String>,
-) -> Result<(), String> {
+    message: Option<UserMessage>,
+) -> Result<(), UserMessage> {
     if let Some(problem) = &message {
         if service.sync_status().await.sync_problem.as_ref() != Some(problem) {
             log::warn!(target: crate::DIAGNOSTICS_LOG_TARGET, "Last.fm sync: {problem}");
@@ -40,18 +41,18 @@ impl SyncHost for Service {
     }
     async fn mutate(
         &self,
-        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), String> + Send,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), UserMessage> + Send,
+    ) -> Result<(), UserMessage> {
         self.mutate_sync(change).await
     }
     async fn mappings(
         &self,
         username: &str,
         account: Option<&str>,
-    ) -> Result<LastFmMappings, String> {
+    ) -> Result<LastFmMappings, UserMessage> {
         self.mappings_for(username, account).await
     }
-    async fn refresh(&self, username: &str, account: Option<&str>) -> Result<(), String> {
+    async fn refresh(&self, username: &str, account: Option<&str>) -> Result<(), UserMessage> {
         self.sync_backlog_into_review(username, account).await
     }
 }
@@ -81,7 +82,7 @@ impl ReceiptHost for Connector<'_> {
         &self,
         consumed: &[AcceptedScrobbleReceipt],
         through: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.lastfm
             .prune_accepted_receipts_locked(consumed, through)
             .await
@@ -95,7 +96,7 @@ pub(super) async fn apply_completed_incremental_range(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     service: &Service,
     username: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     transaction::apply_completed_range(
         library,
         service,
@@ -113,7 +114,7 @@ pub(super) async fn recover_pending_incremental_journal(
     lastfm: &Arc<crate::lastfm::connection::Service>,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     service: &Service,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     transaction::recover_pending_journal(
         library,
         service,
@@ -127,10 +128,10 @@ pub(super) async fn recover_pending_incremental_journal(
 
 use crate::lastfm::download::{self, DownloadHost};
 impl DownloadHost for Service {
-    async fn problem(&self, message: Option<String>) -> Result<(), String> {
+    async fn problem(&self, message: Option<UserMessage>) -> Result<(), UserMessage> {
         set_sync_problem(self, message).await
     }
-    async fn suspend(&self) -> Result<(), String> {
+    async fn suspend(&self) -> Result<(), UserMessage> {
         self.suspend_for_account_mismatch().await
     }
 }
@@ -141,7 +142,7 @@ pub(super) async fn run_incremental_sync(
     lastfm: &Arc<crate::lastfm::connection::Service>,
     service: &Arc<Service>,
     username: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let source = super::source::LastFmPageSource::new(lastfm.clone());
     download::run(
         library,
@@ -159,8 +160,8 @@ pub(super) async fn run_incremental_sync(
 /// Resolve identity without requiring a complete saved-library download.
 pub(super) async fn recover_sync_identity<T: retune_spotify::client::Transport>(
     membership: &crate::spotify_membership::SpotifyMembership,
-    provider: impl FnOnce() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-) -> Result<(), String> {
+    provider: impl FnOnce() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+) -> Result<(), UserMessage> {
     let mut guard = membership.lock().await;
     let mut cached = guard.snapshot();
     if !cached.account_id.is_empty() {
@@ -181,5 +182,5 @@ pub(super) async fn recover_sync_identity<T: retune_spotify::client::Transport>(
     guard
         .replace(cached)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| MessageCode::ChangeNotSaved.saying(error.to_string()))
 }

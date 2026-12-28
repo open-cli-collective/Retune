@@ -2,6 +2,7 @@
 //! sessions, so interrupted writes are recovered once and in the same order.
 use crate::{
     handover::{self, Handover},
+    message::{MessageCode, UserMessage},
     playlists::PlaylistCache,
     restore,
     settings::SettingsView,
@@ -27,14 +28,14 @@ pub struct DataFolderLock {
 
 impl DataFolderLock {
     /// Waits for a frontend that is quitting to leave the folder to this one.
-    fn acquire(app_data_dir: &Path, successor: bool) -> Result<Self, String> {
-        std::fs::create_dir_all(app_data_dir).map_err(|error| error.to_string())?;
+    fn acquire(app_data_dir: &Path, successor: bool) -> Result<Self, UserMessage> {
+        std::fs::create_dir_all(app_data_dir).map_err(not_loaded)?;
         let file = File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(app_data_dir.join("retune.lock"))
-            .map_err(|error| error.to_string())?;
+            .map_err(not_loaded)?;
         let lock = loop {
             match file.try_lock() {
                 Err(TryLockError::WouldBlock) if successor && handover::is_coming(app_data_dir) => {
@@ -45,10 +46,10 @@ impl DataFolderLock {
         };
         match lock {
             Ok(()) => Ok(Self { _file: Some(file) }),
-            Err(TryLockError::WouldBlock) => Err(format!(
-                "Another Retune is using {}. Close it and try again.",
-                app_data_dir.display()
-            )),
+            Err(TryLockError::WouldBlock) => Err(MessageCode::FolderInUse {
+                folder: app_data_dir.display().to_string(),
+            }
+            .into()),
             // Some network folders cannot lock. That must not stop Retune.
             Err(TryLockError::Error(error)) => {
                 log::warn!("Could not lock the data folder: {error}");
@@ -56,6 +57,10 @@ impl DataFolderLock {
             }
         }
     }
+}
+
+fn not_loaded(error: impl std::fmt::Display) -> UserMessage {
+    MessageCode::DataNotLoaded.saying(error.to_string())
 }
 
 /// The library of a new install.
@@ -73,7 +78,7 @@ pub struct StartupFiles {
     pub(crate) library: Library,
     pub(crate) fingerprints: LibraryFingerprint,
     /// Tell the user when their library was set aside as unreadable.
-    pub(crate) recovery_notice: Option<String>,
+    pub(crate) recovery_notice: Option<UserMessage>,
     pub(crate) spotify_library: SpotifyLibraryState,
     pub(crate) spotify_library_store: FsSpotifyLibraryStore,
     pub(crate) playlists: PlaylistCache,
@@ -92,10 +97,7 @@ impl StartupFiles {
 
 /// Blocks on file I/O and may write: it finishes interrupted transactions and
 /// creates missing files. Fails while another process has the folder open.
-pub fn load(
-    app_data_dir: &Path,
-    first_library: FirstLibrary,
-) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
+pub fn load(app_data_dir: &Path, first_library: FirstLibrary) -> Result<StartupFiles, UserMessage> {
     load_as(app_data_dir, first_library, handover::is_successor())
 }
 
@@ -104,14 +106,14 @@ pub(crate) fn load_as(
     app_data_dir: &Path,
     first_library: FirstLibrary,
     successor: bool,
-) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<StartupFiles, UserMessage> {
     let lock = DataFolderLock::acquire(app_data_dir, successor)?;
     spotify_sync_commit::Store::new(app_data_dir)
         .recover()
-        .map_err(std::io::Error::other)?;
+        .map_err(not_loaded)?;
     restore::RestoreStore::new(app_data_dir)
         .recover()
-        .map_err(std::io::Error::other)?;
+        .map_err(not_loaded)?;
     let store = FsOverlayStore::new(app_data_dir);
     let mut fingerprints = Default::default();
     let (library, recovery_notice, needs_save) = match store
@@ -126,29 +128,33 @@ pub(crate) fn load_as(
             (library, None, true)
         }
         Err(StoreError::Import(error)) => {
-            let corrupt = store.quarantine_corrupt()?;
+            let corrupt = store.quarantine_corrupt().map_err(not_loaded)?;
+            let moved_to = corrupt.display().to_string();
             let library = Library::new();
             (
             library,
-            Some(format!(
-                "Retune could not load your library ({error}). The corrupt file was moved to {} and an empty library was started.",
-                corrupt.display()
-            )),
+            Some(MessageCode::LibraryDamaged { moved_to: moved_to.clone() }.saying(format!(
+                "Retune could not load your library ({error}). The corrupt file was moved to {moved_to} and an empty library was started."
+            ))),
             true,
         )
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(not_loaded(error)),
     };
     if needs_save {
-        store.save(&library)?;
+        store.save(&library).map_err(not_loaded)?;
     }
     let spotify_library_store = FsSpotifyLibraryStore::new(app_data_dir);
-    let spotify_library = spotify_library_store.load()?;
-    let playlists = FsPlaylistStore::new(app_data_dir).load()?;
-    let settings = FsSettingsStore::new(app_data_dir).load_for_startup()?;
+    let spotify_library = spotify_library_store.load().map_err(not_loaded)?;
+    let playlists = FsPlaylistStore::new(app_data_dir)
+        .load()
+        .map_err(not_loaded)?;
+    let settings = FsSettingsStore::new(app_data_dir)
+        .load_for_startup()
+        .map_err(not_loaded)?;
     let startup_cooldown = FsCooldownStore::new(app_data_dir)
         .effective_cooldown(crate::unix_now())
-        .map_err(std::io::Error::other)?;
+        .map_err(not_loaded)?;
     Ok(StartupFiles {
         app_data_dir: app_data_dir.to_owned(),
         lock,

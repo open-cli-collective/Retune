@@ -1,3 +1,4 @@
+use crate::message::{MessageCode, UserMessage};
 use std::future::Future;
 
 use super::{
@@ -17,7 +18,7 @@ impl Service {
         &self,
         plan: ApplyPlan,
         bulk_index: Option<usize>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         log::info!(
             target: "lastfm_import",
             "apply enqueue batch={} account={}",
@@ -34,7 +35,7 @@ impl Service {
         batch_id: u32,
         lastfm_username: &str,
         spotify_account_id: &str,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let _transition = self.begin_review_transition().await?;
         let (plan, _lease) = self
             .with_review_jobs(|session, jobs| {
@@ -54,7 +55,7 @@ impl Service {
     }
 
     /// Retry accepted batches that failed and are due another attempt.
-    pub(crate) async fn resume_failed_applies(&self, now: u64) -> Result<usize, String> {
+    pub(crate) async fn resume_failed_applies(&self, now: u64) -> Result<usize, UserMessage> {
         if !self
             .inspect_sync(|state| state.apply_queue.iter().any(|job| retry_due(job, now)))
             .await
@@ -102,7 +103,10 @@ impl Service {
         super::next_job(&self.sync_state.lock().await.apply_queue).cloned()
     }
 
-    pub(super) async fn claim_apply_job(&self, id: &str) -> Result<Option<ReviewApplyJob>, String> {
+    pub(super) async fn claim_apply_job(
+        &self,
+        id: &str,
+    ) -> Result<Option<ReviewApplyJob>, UserMessage> {
         let claimed = self
             .mutate_sync(|state| Ok(state.review_jobs().claim(id)))
             .await?;
@@ -116,13 +120,17 @@ impl Service {
         &self,
         id: &str,
         stage: ApplyJobStage,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.mutate_sync(|state| state.review_jobs().checkpoint(id, stage))
             .await
     }
 
     #[cfg(test)]
-    pub(super) async fn fail_apply_job(&self, id: &str, message: String) -> Result<(), String> {
+    pub(super) async fn fail_apply_job(
+        &self,
+        id: &str,
+        message: String,
+    ) -> Result<(), UserMessage> {
         self.fail_apply_job_with(id, ApplyFailure::apply_failed(message))
             .await
     }
@@ -131,7 +139,7 @@ impl Service {
         &self,
         id: &str,
         failure: ApplyFailure,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         log::warn!(
             target: "lastfm_import",
             "apply failure job={} code={:?} family={:?} ambiguous={} message={}",
@@ -144,7 +152,7 @@ impl Service {
         self.mutate_sync(|state| {
             state.review_jobs().fail(
                 id,
-                failure.message,
+                *failure.message,
                 failure.code,
                 failure.retry_at,
                 crate::unix_now(),
@@ -157,7 +165,7 @@ impl Service {
     pub(super) async fn remove_apply_job(
         &self,
         id: &str,
-    ) -> Result<Option<ReviewApplyJob>, String> {
+    ) -> Result<Option<ReviewApplyJob>, UserMessage> {
         self.mutate_sync(|state| Ok(state.review_jobs().remove(id)))
             .await
     }
@@ -175,7 +183,7 @@ pub(super) async fn apply_page(
     archive_batch: bool,
     archive_remainder: bool,
     options: super::ReviewControls,
-) -> Result<super::ReviewStep, String> {
+) -> Result<super::ReviewStep, UserMessage> {
     let _transition = service.begin_review_transition().await?;
     let ((plan, step), _lease) = service
         .with_review_jobs(|session, jobs| {
@@ -209,7 +217,10 @@ pub(super) async fn apply_page(
     Ok(step)
 }
 
-pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Result<(), String> {
+pub(super) async fn commit_apply_plan(
+    service: &Service,
+    plan: &ApplyPlan,
+) -> Result<(), UserMessage> {
     service
         .mutate_session_with_edit(|current| {
             finish_decision_with_page(current, plan)
@@ -242,7 +253,9 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
             )
             .await?;
             if saved.album_uri != *uri {
-                return Err("Spotify returned a different album than the selected match.".into());
+                return Err(MessageCode::SpotifyUnavailable
+                    .saying("Spotify returned a different album than the selected match.")
+                    .into());
             }
         }
         ApplyMembership::Tracks(uris) => {
@@ -277,9 +290,9 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
                 )
                 .await?;
                 if saved.album_uri != album.uri {
-                    return Err(
-                        "Spotify returned a different album than the selected match.".into(),
-                    );
+                    return Err(MessageCode::SpotifyUnavailable
+                        .saying("Spotify returned a different album than the selected match.")
+                        .into());
                 }
             }
             if !tracks.is_empty() {
@@ -309,7 +322,7 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
 /// The limit Spotify applies to library saves right now.
 pub(super) fn save_limit(
     cooldown_store: &crate::store::FsCooldownStore,
-) -> Result<Option<ApplyFailure>, String> {
+) -> Result<Option<ApplyFailure>, UserMessage> {
     let limit = cooldown_store
         .cooldown_for("/me/library", crate::unix_now())
         .map_err(|error| error.to_string())?;
@@ -319,7 +332,13 @@ pub(super) fn save_limit(
             crate::store::CooldownKind::Quota => ApplyFailureCode::SpotifyQuotaExhausted,
         },
         retry_at: Some(limit.deadline),
-        ..ApplyFailure::apply_failed("Spotify is still limiting library saves.")
+        ..ApplyFailure::apply_failed(
+            MessageCode::SpotifyLimited {
+                quota_exhausted: limit.kind == crate::store::CooldownKind::Quota,
+                resume_at: Some(limit.deadline),
+            }
+            .saying("Spotify is still limiting library saves."),
+        )
     }))
 }
 
@@ -335,12 +354,12 @@ pub(super) struct WaitingSaves<'a, Provider> {
 impl<T, Provider> SaveHost for WaitingSaves<'_, Provider>
 where
     T: retune_spotify::client::Transport,
-    Provider:
-        Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, String> + Sync,
+    Provider: Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>
+        + Sync,
 {
     type Account = crate::spotify_membership::SpotifyMembershipGuard;
 
-    fn limit(&self) -> Result<Option<ApplyFailure>, String> {
+    fn limit(&self) -> Result<Option<ApplyFailure>, UserMessage> {
         save_limit(self.cooldown_store)
     }
     async fn save(
@@ -365,8 +384,8 @@ where
 impl<T, Provider> ResendHost for WaitingSaves<'_, Provider>
 where
     T: retune_spotify::client::Transport,
-    Provider:
-        Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, String> + Sync,
+    Provider: Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>
+        + Sync,
 {
     async fn lock_account(&self) -> (Self::Account, String) {
         let guard = self.membership.lock().await;
@@ -404,13 +423,13 @@ impl crate::lastfm::worker::ApplyHost for Service {
     async fn work(&self) -> Option<super::ApplyWork> {
         self.apply_work().await
     }
-    async fn plan_bulk(&self) -> Result<bool, String> {
+    async fn plan_bulk(&self) -> Result<bool, UserMessage> {
         super::enqueue_next_accept_all_job(self).await
     }
-    async fn claim(&self, id: &str) -> Result<Option<ReviewApplyJob>, String> {
+    async fn claim(&self, id: &str) -> Result<Option<ReviewApplyJob>, UserMessage> {
         self.claim_apply_job(id).await
     }
-    async fn fail(&self, id: &str, error: ApplyFailure) -> Result<(), String> {
+    async fn fail(&self, id: &str, error: ApplyFailure) -> Result<(), UserMessage> {
         self.fail_apply_job_with(id, error).await
     }
     async fn page(&self, plan: &ApplyPlan) -> u32 {

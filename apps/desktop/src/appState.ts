@@ -1,6 +1,7 @@
 import { createLibraryData, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, type TrackSelection } from './trackSelection.ts'
 import { LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, rememberSelection, restoreSelection, selectionAfterFacet } from './ui.ts'
+import type { UserMessage } from './messages.ts'
 import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, PlayerState, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
 
 export type State = {
@@ -20,7 +21,7 @@ export type State = {
   browsePending: boolean
   revision: number
   error?: string
-  notice?: string
+  notice?: UserMessage
   info?: InfoDialog
   setup: boolean
   playbackAuthorization: PlaybackAuthorizationPrompt | null
@@ -36,9 +37,9 @@ export type State = {
   spotifyNavigation?: SpotifyNavEntry
   selectedPlaylist?: string
   playlistRevision: number
-  syncPhase?: string
+  syncPhase?: UserMessage
   syncProgress?: { tracks: number; fraction: number }
-  importStatus?: string
+  importStatus?: 'importing' | ImportSummary
 }
 
 export type Action =
@@ -58,7 +59,7 @@ export type Action =
   | { type: 'browserPanes'; browserPanes: BrowserPanes }
   | { type: 'systemTheme'; dark: boolean }
   | { type: 'refresh' }
-  | { type: 'notice'; notice?: string }
+  | { type: 'notice'; notice?: UserMessage }
   | { type: 'info'; info?: InfoDialog }
   | { type: 'setup'; open: boolean }
   | { type: 'playbackAuthorization'; prompt: PlaybackAuthorizationPrompt | null }
@@ -70,7 +71,7 @@ export type Action =
   | { type: 'spotifySearching'; searching: boolean }
   | { type: 'spotifySearchError'; error?: string }
   | { type: 'spotifyNavigate'; entry: SpotifyNavEntry }
-  | { type: 'syncPhase'; phase?: string }
+  | { type: 'syncPhase'; phase?: UserMessage }
   | { type: 'syncProgress'; progress: { tracks: number; fraction: number } }
   | { type: 'importStarted' }
   | { type: 'importComplete'; summary: ImportSummary }
@@ -80,6 +81,7 @@ export type Action =
 
 export const defaultSettings: Settings = {
   theme: 'system',
+  language: null,
   zoom: 1,
   zebra: true,
   plCollapsed: false,
@@ -234,9 +236,9 @@ export function reducer(state: State, action: Action): State {
     case 'syncProgress':
       return { ...state, syncProgress: action.progress.fraction < 1 ? action.progress : undefined }
     case 'importStarted':
-      return { ...state, importStatus: 'Importing local files…' }
+      return { ...state, importStatus: 'importing' }
     case 'importComplete':
-      return { ...state, importStatus: `Imported ${action.summary.added} tracks (${action.summary.duplicates} duplicates skipped, ${action.summary.failureCount} failed)` }
+      return { ...state, importStatus: action.summary }
     case 'importFailed':
       return { ...state, importStatus: undefined }
     case 'clearImportStatus':

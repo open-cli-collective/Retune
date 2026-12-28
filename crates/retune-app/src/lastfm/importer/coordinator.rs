@@ -1,5 +1,6 @@
 use super::service::ImportOwnerPhase;
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 
 #[cfg(test)]
 pub(super) async fn automatic_collection_album_seed<T>(
@@ -7,7 +8,7 @@ pub(super) async fn automatic_collection_album_seed<T>(
     artist: &str,
     album: &str,
     rows: &[SourceRow],
-) -> Result<(Vec<CollectionAlbumCandidate>, Option<String>), String>
+) -> Result<(Vec<CollectionAlbumCandidate>, Option<String>), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -27,7 +28,7 @@ pub(super) async fn automatic_collection_album_seed_with_source<T>(
         Option<String>,
         retune_spotify::client::SearchSource,
     ),
-    String,
+    UserMessage,
 >
 where
     T: retune_spotify::client::Transport,
@@ -54,7 +55,7 @@ pub(super) async fn match_batch<T>(
     album: &str,
     collection_shaped: bool,
     rows: &[SourceRow],
-) -> Result<Vec<MatchResult>, String>
+) -> Result<Vec<MatchResult>, UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -69,7 +70,7 @@ pub(super) async fn match_batch_with_source<T>(
     album: &str,
     collection_shaped: bool,
     rows: &[SourceRow],
-) -> Result<(Vec<MatchResult>, retune_spotify::client::SearchSource), String>
+) -> Result<(Vec<MatchResult>, retune_spotify::client::SearchSource), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -98,15 +99,15 @@ pub(super) async fn current_matching_account<T>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     membership_guard: &crate::spotify_membership::SpotifyMembershipGuard,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     require_provider: bool,
 ) -> Result<
     (
         AccountBinding,
         Option<Arc<retune_spotify::client::SpotifyClient<T>>>,
     ),
-    String,
+    UserMessage,
 >
 where
     T: retune_spotify::client::Transport,
@@ -123,10 +124,11 @@ where
     )
     .await?;
     let Some(owner) = service.owner_phase().await else {
-        return Err("No Last.fm import session is active.".into());
+        return Err(MessageCode::ImportNotActive.into());
     };
     if !review_phase_allowed(owner.phase) {
-        return Err("Last.fm matching is available only after source review begins.".into());
+        return Err(MessageCode::ImportNotActive
+            .saying("Last.fm matching is available only after source review begins."));
     }
     Ok(current)
 }
@@ -150,7 +152,7 @@ pub(super) async fn cached_spotify_binding_is_current(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, UserMessage> {
     let Some(owner) = service.owner_phase().await else {
         return Ok(Some(false));
     };
@@ -183,15 +185,15 @@ pub(super) async fn lazy_match_page_with_search<T, F, FFut>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     key: &ReviewBatchKey,
     search: F,
-) -> Result<Option<ImportPageView>, String>
+) -> Result<Option<ImportPageView>, UserMessage>
 where
     T: retune_spotify::client::Transport,
     F: FnOnce(Vec<SourceRow>) -> FFut,
-    FFut: Future<Output = Result<Vec<MatchResult>, String>>,
+    FFut: Future<Output = Result<Vec<MatchResult>, UserMessage>>,
 {
     let prepared = lazy_match_page_with_search_source(
         service,
@@ -219,15 +221,17 @@ pub(super) async fn lazy_match_page_with_search_source<T, F, FFut>(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     key: &ReviewBatchKey,
     search: F,
-) -> Result<Option<(bool, retune_spotify::client::SearchSource)>, String>
+) -> Result<Option<(bool, retune_spotify::client::SearchSource)>, UserMessage>
 where
     T: retune_spotify::client::Transport,
     F: FnOnce(Vec<SourceRow>) -> FFut,
-    FFut: Future<Output = Result<(Vec<MatchResult>, retune_spotify::client::SearchSource), String>>,
+    FFut: Future<
+        Output = Result<(Vec<MatchResult>, retune_spotify::client::SearchSource), UserMessage>,
+    >,
 {
     let batch_id = key.batch_id;
     let album = key.album.as_str();
@@ -274,7 +278,7 @@ where
         let current_session = service
             .snapshot_for_work()
             .await?
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            .ok_or(MessageCode::ImportNotActive)?;
         results
             .into_iter()
             .map(|result| {
@@ -304,8 +308,7 @@ where
     if current_account != initial_account {
         service.suspend_for_account_mismatch().await?;
         return Err(
-            "The connected Spotify account changed while matching; the import is suspended for safety."
-                .into(),
+            MessageCode::ImportAccountMismatch.saying("The connected Spotify account changed while matching; the import is suspended for safety."),
         );
     }
     let default_count_mode = service
@@ -334,10 +337,10 @@ pub(super) async fn lazy_seed_collection_page<T>(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
     cooldown_store: &crate::store::FsCooldownStore,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     key: &ReviewBatchKey,
-) -> Result<(bool, bool), String>
+) -> Result<(bool, bool), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -349,7 +352,7 @@ where
     let session = service
         .snapshot_for_work()
         .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+        .ok_or(MessageCode::ImportNotActive)?;
     let Some(rows) = collection_album_seed_rows(&session, batch_id, artist, album) else {
         let membership_guard = spotify_membership.lock().await;
         current_matching_account(
@@ -402,8 +405,7 @@ where
     if current_account != initial_account {
         service.suspend_for_account_mismatch().await?;
         return Err(
-            "The connected Spotify account changed while matching; the import is suspended for safety."
-                .into(),
+            MessageCode::ImportAccountMismatch.saying("The connected Spotify account changed while matching; the import is suspended for safety."),
         );
     }
     let membership = collection_membership_from(library, spotify_membership);
@@ -437,11 +439,11 @@ pub(super) async fn lazy_match_page<T>(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
     cooldown_store: &crate::store::FsCooldownStore,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
+    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, UserMessage>,
+    connection_state: &impl Fn() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
     intent: DetailIntent,
-) -> Result<(Option<ImportPageView>, bool, bool), String>
+) -> Result<(Option<ImportPageView>, bool, bool), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {

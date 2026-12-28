@@ -2,6 +2,7 @@
 use super::{AppEvent, Services};
 use crate::{
     library::BrowseSnapshot,
+    message::{MessageCode, UserMessage},
     playback::{
         PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackDurableEffect,
         PlaybackEffect, PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest,
@@ -17,10 +18,10 @@ impl PlaybackSources for Services {
     fn library(&self) -> BrowseSnapshot {
         self.library.browse_snapshot(None)
     }
-    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
         self.playlists.read_snapshot()
     }
-    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, UserMessage> {
         self.playlists
             .authorized_playlist(&self.spotify_session, id)
             .await
@@ -42,7 +43,7 @@ impl Services {
         self: &Arc<Self>,
         request: PlayRequest,
         disconnected_target: Option<&str>,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.requests()
             .start(request, disconnected_target, |effect| {
                 self.handle_playback(effect)
@@ -53,8 +54,8 @@ impl Services {
     /// Plays what `find` returns, unless something newer plays by then.
     pub(super) async fn play_found(
         self: &Arc<Self>,
-        find: impl Future<Output = Result<PlayRequest, String>>,
-    ) -> Result<PlayOutcome, String> {
+        find: impl Future<Output = Result<PlayRequest, UserMessage>>,
+    ) -> Result<PlayOutcome, UserMessage> {
         self.requests()
             .start_found(find, |effect| self.handle_playback(effect))
             .await
@@ -65,23 +66,23 @@ impl Services {
     }
 
     /// After `stop`, playing starts the current track again.
-    pub async fn set_playing(self: &Arc<Self>, playing: bool) -> Result<(), String> {
+    pub async fn set_playing(self: &Arc<Self>, playing: bool) -> Result<(), UserMessage> {
         self.requests()
             .set_playing(Some(playing), |effect| self.handle_playback(effect))
             .await
     }
 
-    pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), String> {
+    pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), UserMessage> {
         self.requests()
             .set_playing(None, |effect| self.handle_playback(effect))
             .await
     }
 
     /// Stops at the current track and keeps the queue.
-    pub async fn stop(&self) -> Result<(), String> {
+    pub async fn stop(&self) -> Result<(), UserMessage> {
         let client = self.provider().ok();
         let intent = self.playback.stop(client.as_deref()).await?;
-        self.abandon_start(intent, "Playback was stopped.");
+        self.abandon_start(intent, MessageCode::PlaybackStopped);
         Ok(())
     }
 
@@ -90,7 +91,7 @@ impl Services {
         self: &Arc<Self>,
         revision: u64,
         index: usize,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         self.requests()
             .play_queued(revision, index, |effect| self.handle_playback(effect))
             .await
@@ -99,18 +100,18 @@ impl Services {
     pub(super) async fn add_resources(
         &self,
         resources: Vec<PlaybackResource>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.requests().add(resources).await
     }
 
     /// 1 plays the next track, -1 the previous one.
-    pub async fn step(self: &Arc<Self>, direction: i8) -> Result<(), String> {
+    pub async fn step(self: &Arc<Self>, direction: i8) -> Result<(), UserMessage> {
         self.requests()
             .step(direction, |effect| self.handle_playback(effect))
             .await
     }
 
-    pub async fn seek(&self, seconds: u64) -> Result<(), String> {
+    pub async fn seek(&self, seconds: u64) -> Result<(), UserMessage> {
         let client = self.provider().ok();
         self.playback.seek(client.as_deref(), seconds).await
     }
@@ -125,7 +126,7 @@ impl Services {
     }
 
     /// Volume, repeat and shuffle. They apply at once and are saved.
-    pub async fn set_transport(&self, preference: TransportPreference) -> Result<(), String> {
+    pub async fn set_transport(&self, preference: TransportPreference) -> Result<(), UserMessage> {
         self.playback
             .set_preference(
                 &self.settings,

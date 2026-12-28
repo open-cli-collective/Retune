@@ -1,19 +1,25 @@
 //! A picker search borrows its source snapshot across provider I/O.
 //! The host resolves a share URI or text query, then commits the ranked result.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 
 fn target<'a>(
     session: &'a LastFmImportSessionV2,
     batch_id: u32,
     id: &str,
-) -> Result<(&'a SourceRow, ImportBatch), String> {
+) -> Result<(&'a SourceRow, ImportBatch), UserMessage> {
     let row = session
         .rows
         .iter()
         .find(|row| row.stable_id == id)
-        .ok_or_else(|| "Unknown Last.fm import source row.".to_string())?;
-    let batch = requested_batch_containing_source(session, batch_id, &row.stable_id)
-        .ok_or_else(|| "The source row does not belong to this review batch.".to_string())?;
+        .ok_or_else(|| {
+            MessageCode::ImportReviewChanged.saying("Unknown Last.fm import source row.")
+        })?;
+    let batch =
+        requested_batch_containing_source(session, batch_id, &row.stable_id).ok_or_else(|| {
+            MessageCode::ImportReviewChanged
+                .saying("The source row does not belong to this review batch.")
+        })?;
 
     Ok((row, batch))
 }
@@ -32,7 +38,7 @@ impl<'a> TrackPickerSearch<'a> {
         batch_id: u32,
         id: &str,
         query: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, UserMessage> {
         let (row, batch) = target(session, batch_id, id)?;
         let projection = picker::picker_projection(session, &batch);
         let collection_shaped = projection.collection_shaped
@@ -104,7 +110,7 @@ impl<'a> AlbumPickerSearch<'a> {
         batch_id: u32,
         id: &str,
         query: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, UserMessage> {
         let (row, batch) = target(session, batch_id, id)?;
         let related_rows = preview::scoped_rows(session, &batch)
             .into_iter()
@@ -115,10 +121,9 @@ impl<'a> AlbumPickerSearch<'a> {
         if projection.collection_shaped
             || is_converted_collection_batch(session, batch_id, &row.album)
         {
-            return Err(
-                "Changing the Spotify release is unavailable after switching to album matches."
-                    .into(),
-            );
+            return Err(MessageCode::ImportUsesAlbumMatches.saying(
+                "Changing the Spotify release is unavailable after switching to album matches.",
+            ));
         }
         let search_term = if query.trim().is_empty() {
             album_search_term(&row.artist, &row.album)

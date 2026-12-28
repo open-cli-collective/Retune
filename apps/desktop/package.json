@@ -6,16 +6,24 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "oxlint --deny-warnings",
-    "test": "node --test --experimental-strip-types test/ui.test.ts test/gateways.test.ts && vitest run test/interactions.test.tsx test/mainEntry.test.tsx test/importQueue.test.ts",
+    "lint": "oxlint --deny-warnings && lingui check sync --clean --workers 1",
+    "texts": "lingui extract --clean --workers 1",
+    "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@lingui/core": "^6.13.0",
+    "@lingui/react": "^6.13.0",
     "@tauri-apps/api": "^2.13.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
   },
   "devDependencies": {
+    "@lingui/cli": "^6.13.0",
+    "@lingui/conf": "^6.13.0",
+    "@lingui/format-po": "^6.13.0",
+    "@lingui/native-tools": "^0.2.1",
+    "@lingui/vite-plugin": "^6.13.0",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^24.13.2",
     "@types/react": "^19.2.17",

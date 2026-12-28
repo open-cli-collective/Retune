@@ -1,3 +1,5 @@
+import { plural, t as tNow } from '@lingui/core/macro'
+import { Plural, Trans, useLingui } from '@lingui/react/macro'
 import { projectTracks, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, infoSelection, positionOf } from './trackSelection.ts'
 import { ShadowProgress } from './ShadowProgress'
@@ -8,7 +10,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, contiguousRange, currentPlaylistRows, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, subscribeArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, playlistSubjectOf, remapPositions, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, contiguousRange, currentPlaylistRows, entityRequestGeneration, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, subscribeArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, playlistSubjectOf, remapPositions, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { facetLabel, labels, trackColumnHeadings, type SourceLabels } from './labels.ts'
+import { formatDuration, formatMoment, formatNumber, perLanguage } from './formats.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
@@ -24,27 +28,33 @@ import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { useTrackWindow } from './useTrackWindow.ts'
 import { spotifyEvents, spotifyGateway, type PlaylistQueue } from './spotifyGateway.ts'
 import { dispatchMainEvent, subscribeMainEvents, type MainEvent, type SpotifyPlayRequest } from './ipc.ts'
+import { showLanguage } from './language.ts'
+import { messageText, type UserMessage } from './messages.ts'
 import { appGateway } from './appGateway.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
 import { RemoveTrackDialog, TrackMergeDialog } from './trackDecisionDialogs.tsx'
 
-const SHADOW_PLAYLIST_HINT = 'Shadowing keeps a read-only copy of a Spotify playlist’s track list in Retune, so you can browse and play it here. It refreshes automatically as the original changes. The Spotify playlist is never changed, and music still streams from Spotify.'
-const LOCAL_PLAYLIST_HINT = "Selection includes local files — Spotify playlists can't contain them."
+// `tNow` is for functions outside components and for callbacks that must stay the same
+// when the language changes. What a component draws uses the `t` of `useLingui`.
+const shadowPlaylistHint = () => tNow`Shadowing keeps a read-only copy of a Spotify playlist’s track list in Retune, so you can browse and play it here. It refreshes automatically as the original changes. The Spotify playlist is never changed, and music still streams from Spotify.`
+const localPlaylistHint = () => tNow`Selection includes local files — Spotify playlists can't contain them.`
 // The account still works without the permissions that a newer version asks for.
 function reauthNotice(missing: string[] = []) {
-  const playlists = missing.filter((scope) => scope.startsWith('playlist-'))
-  const following = missing.filter((scope) => scope.startsWith('user-follow-'))
-  if (!missing.length || playlists.length + following.length < missing.length) {
-    return 'Some Spotify features need new permissions. Reconnect to allow them.'
-  }
-  const features = [playlists.length && 'playlists', following.length && 'following artists'].filter(Boolean).join(' and ')
-  return `Spotify is connected and your library still syncs. Reconnect to allow ${features}.`
+  const playlists = missing.filter((scope) => scope.startsWith('playlist-')).length
+  const following = missing.filter((scope) => scope.startsWith('user-follow-')).length
+  if (!missing.length || playlists + following < missing.length) return tNow`Some Spotify features need new permissions. Reconnect to allow them.`
+  if (!following) return tNow`Spotify is connected and your library still syncs. Reconnect to allow playlists.`
+  if (!playlists) return tNow`Spotify is connected and your library still syncs. Reconnect to allow following artists.`
+  return tNow`Spotify is connected and your library still syncs. Reconnect to allow playlists and following artists.`
 }
 
-const SPOTIFY_SYNC_ERROR = 'Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.'
-const SPOTIFY_SEARCH_ERROR = 'Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again.'
-const OPERATION_ERROR = 'Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences.'
-const INFRASTRUCTURE_ERROR = 'Retune couldn’t refresh the app state. Your current view is unchanged. Try again.'
+const spotifySyncError = () => tNow`Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.`
+const spotifySearchError = () => tNow`Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again.`
+const operationError = () => tNow`Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences.`
+const infrastructureError = () => tNow`Retune couldn’t refresh the app state. Your current view is unchanged. Try again.`
+const spotifyPageError = (destination: 'album' | 'artist') => destination === 'album'
+  ? tNow`Couldn’t open this Spotify album. Your library is unchanged. Try again.`
+  : tNow`Couldn’t open this Spotify artist. Your library is unchanged. Try again.`
 
 const ZOOM_MIN = 0.7
 const ZOOM_MAX = 1.8
@@ -99,7 +109,7 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
       const prompt = await playbackGateway.pending(false)
       if (prompt && isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'playbackAuthorization', prompt })
     } catch {
-      if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t check playback authorization. Try again.' })
+      if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: tNow`Couldn’t check playback authorization. Try again.` })
     }
   }, [dispatch])
 
@@ -111,13 +121,13 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
     const sourceIndex = playlist?.index ?? (launchOrigin?.kind === 'library' ? libraryGateway.sourcePlaybackIndex(tracks, id) : undefined)
     const target = playlist ? tracks[0] : sourceIndex === undefined ? tracks.find((track) => track.id === id) : tracks[sourceIndex]
     if (!target || (!target.uri.startsWith('file:') && !target.uri.startsWith('spotify:'))) {
-      dispatch({ type: 'error', error: 'This track can’t be played because its source isn’t supported.' })
+      dispatch({ type: 'error', error: tNow`This track can’t be played because its source isn’t supported.` })
       return
     }
     const playable = sourceIndex === undefined ? playbackQueue(tracks, id) : tracks
     const targetIndex = sourceIndex ?? playable.findIndex((track) => track.id === id)
     if (targetIndex < 0) {
-      dispatch({ type: 'error', error: 'This track can’t be played because its source isn’t supported.' })
+      dispatch({ type: 'error', error: tNow`This track can’t be played because its source isn’t supported.` })
       return
     }
     const request = beginRequestGeneration(playGeneration)
@@ -126,17 +136,17 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
     playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined, playlist?.queue, connected ? undefined : target.uri)
       .then((outcome) => {
         if (!isCurrentRequestGeneration(request, playGeneration)) return
-        if (outcome === 'connect') run(spotifyGateway.connect, 'Couldn’t connect to Spotify. Try again.')
+        if (outcome === 'connect') run(spotifyGateway.connect, tNow`Couldn’t connect to Spotify. Try again.`)
         else if (playbackAuthorizationPrompt(outcome)) return onAuthorizationRequired()
       })
       .catch(() => {
-        if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t start playback. Playback is unchanged. Try again.' })
+        if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: tNow`Couldn’t start playback. Playback is unchanged. Try again.` })
       })
   }, [connected, dispatch, onAuthorizationRequired, run])
 
   const startPlaylist = useCallback(async (playlist: PlaylistListView) => {
     if (!playlist.itemsAvailable) {
-      dispatch({ type: 'error', error: 'Spotify does not make this playlist’s tracks available to Retune.' })
+      dispatch({ type: 'error', error: tNow`Spotify does not make this playlist’s tracks available to Retune.` })
       return
     }
     const request = beginRequestGeneration(playGeneration)
@@ -148,26 +158,26 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
       if (!isCurrentRequestGeneration(request, playGeneration)) return
       const index = rows.findIndex(track => track.enabled && nativePlaybackUri(track.uri))
       if (index < 0) {
-        dispatch({ type: 'error', error: 'This playlist has no enabled, playable tracks.' })
+        dispatch({ type: 'error', error: tNow`This playlist has no enabled, playable tracks.` })
         return
       }
       const queue = spotifyGateway.playlistQueue(rows)
       const tracks = queue ? [playlistPlaybackTrack(rows[index], index)] : rows.map(playlistPlaybackTrack)
       start(tracks[queue ? 0 : index].id, tracks, { kind: 'playlist', id: playlist.id }, true, queue && { queue, index })
     } catch {
-      if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t load this playlist for playback. Try again.' })
+      if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: tNow`Couldn’t load this playlist for playback. Try again.` })
     }
   }, [dispatch, start])
 
   const cancelPending = useCallback(() => {
     beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
-    run(() => playbackGateway.pending(true), 'Couldn’t cancel pending playback. Try again.')
+    run(() => playbackGateway.pending(true), tNow`Couldn’t cancel pending playback. Try again.`)
   }, [dispatch, run])
 
   const toggle = useCallback(() => {
     if (!playingRef.current || playingRef.current.external) return
-    run(playbackGateway.toggle, 'Couldn’t change playback. Try again.')
+    run(playbackGateway.toggle, tNow`Couldn’t change playback. Try again.`)
   }, [run])
 
   const playRequestedTrack = useCallback((track: SpotifyPlayRequest) => {
@@ -183,17 +193,19 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
     if (!current || current.external) return
     beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
-    run(direction < 0 ? playbackGateway.previous : playbackGateway.next, `Couldn’t skip to the ${direction < 0 ? 'previous' : 'next'} track. Playback is unchanged. Try again.`)
+    run(direction < 0 ? playbackGateway.previous : playbackGateway.next, direction < 0
+      ? tNow`Couldn’t skip to the previous track. Playback is unchanged. Try again.`
+      : tNow`Couldn’t skip to the next track. Playback is unchanged. Try again.`)
   }, [dispatch, run])
 
   const setVolume = useCallback((volume: number) => {
     window.clearTimeout(volumeTimer.current)
-    volumeTimer.current = window.setTimeout(() => run(() => playbackGateway.setVolume(volume), 'Couldn’t change the volume. Playback is unchanged. Try again.'), 150)
+    volumeTimer.current = window.setTimeout(() => run(() => playbackGateway.setVolume(volume), tNow`Couldn’t change the volume. Playback is unchanged. Try again.`), 150)
   }, [run])
 
   const seek = useCallback((seconds: number) => {
     if (!playingRef.current || playingRef.current.external) return
-    run(() => playbackGateway.seek(seconds), 'Couldn’t seek in this track. Playback is unchanged. Try again.')
+    run(() => playbackGateway.seek(seconds), tNow`Couldn’t seek in this track. Playback is unchanged. Try again.`)
   }, [run])
 
   useEffect(() => () => window.clearTimeout(volumeTimer.current), [])
@@ -205,11 +217,13 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
 }
 
 function App() {
+  // Also redraws the texts that messageText makes when the language changes.
+  const { t } = useLingui()
   const [state, dispatch] = useReducer(reducer, initialState, initial => ({ ...initial, trackSelection: createTrackSelection() }))
   const { trackSelection } = state
-  const reportInfrastructureError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
-  const reportMainOperationError = useCallback(() => dispatch({ type: 'error', error: OPERATION_ERROR }), [])
-  const reportSpotifySyncError = useCallback(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }), [])
+  const reportInfrastructureError = useCallback(() => dispatch({ type: 'error', error: infrastructureError() }), [])
+  const reportMainOperationError = useCallback(() => dispatch({ type: 'error', error: operationError() }), [])
+  const reportSpotifySyncError = useCallback(() => dispatch({ type: 'error', error: spotifySyncError() }), [])
   const [nativeDragActive, setNativeDragActive] = useState(false)
   const [activePane, setActivePane] = useState<ActivePane>('track')
   const [playlists, setPlaylists] = useState<PlaylistListView[]>()
@@ -260,7 +274,7 @@ function App() {
     startupNotice: (notice) => dispatch({ type: 'notice', notice }),
   }))
   const persistSettings = useCallback((patch: SettingsPatch) => {
-    appGateway.updateSettings(patch).catch(() => dispatch({ type: 'error', error: 'Couldn’t save settings. Try again.' }))
+    appGateway.updateSettings(patch).catch(() => dispatch({ type: 'error', error: tNow`Couldn’t save settings. Try again.` }))
   }, [])
   const updateSettings = useCallback((patch: SettingsPatch) => {
     dispatch({ type: 'settings', settings: patch })
@@ -312,7 +326,7 @@ function App() {
     void loadCurrentGeneration(infoGeneration,
       () => libraryGateway.getTrack(id),
       (track) => dispatch({ type: 'info', info: { kind: 'single', track } }),
-      () => dispatch({ type: 'error', error: 'Couldn’t load track details. Your library is unchanged. Try again.' }))
+      () => dispatch({ type: 'error', error: tNow`Couldn’t load track details. Your library is unchanged. Try again.` }))
   }
   const openInfo = (id?: number) => {
     cancelTrackInfoLoad(infoGeneration)
@@ -360,7 +374,7 @@ function App() {
     }).catch(() => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       dispatch({ type: 'browsePending', pending: false })
-      dispatch({ type: 'error', error: 'Couldn’t load your library. Existing rows are unchanged. Try again.' })
+      dispatch({ type: 'error', error: tNow`Couldn’t load your library. Existing rows are unchanged. Try again.` })
       const shown = shownSort.current
       if (!shown || !request.sort || !lastBrowse.current) return
       // The settings name the order of the rows, and the next change asks again.
@@ -429,7 +443,7 @@ function App() {
     let active = true
     spotifyGateway.playlists()
       .then((rows) => active && setPlaylists(rows))
-      .catch(() => active && dispatch({ type: 'error', error: 'Couldn’t load Spotify playlists. Existing playlists are unchanged. Try again.' }))
+      .catch(() => active && dispatch({ type: 'error', error: tNow`Couldn’t load Spotify playlists. Existing playlists are unchanged. Try again.` }))
     return () => { active = false }
   }, [state.playlistRevision, state.connection])
 
@@ -448,7 +462,10 @@ function App() {
   }, [playlists, state.selectedPlaylist])
 
   useTauriInvalidationSnapshot('settings-changed', appGateway.settings,
-    (settings) => dispatch({ type: 'hydrateSettings', settings }), reportInfrastructureError)
+    (settings) => {
+      dispatch({ type: 'hydrateSettings', settings })
+      showLanguage(settings.language).catch(reportInfrastructureError)
+    }, reportInfrastructureError)
   useTauriInvalidationSnapshot(spotifyEvents.connectionChanged, spotifyGateway.connectionState,
     (connection) => dispatch({ type: 'connection', connection }), reportInfrastructureError)
   useTauriInvalidationSnapshot(spotifyEvents.syncStatusChanged, spotifyGateway.syncStatus,
@@ -469,7 +486,7 @@ function App() {
 
   useTauriEvent('get-info', () => openInfo(), reportInfrastructureError)
   useTauriEvent(libraryEvents.changed, () => refreshRows.current(), reportInfrastructureError)
-  useTauriEvent<string>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase || undefined }), reportInfrastructureError)
+  useTauriEvent<UserMessage | null>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase ?? undefined }), reportInfrastructureError)
   useTauriEvent<{ tracks: number; fraction: number }>(spotifyEvents.syncProgressCount, (progress) => dispatch({ type: 'syncProgress', progress }), reportInfrastructureError)
   useTauriEvent(spotifyEvents.playlistsChanged, () => dispatch({ type: 'playlistsRefresh' }), reportInfrastructureError)
   useTauriEvent(libraryEvents.localImportStarted, () => dispatch({ type: 'importStarted' }), reportInfrastructureError)
@@ -477,7 +494,7 @@ function App() {
   useTauriEvent<boolean>(libraryEvents.localDragChanged, setNativeDragActive, reportInfrastructureError)
 
   useEffect(() => {
-    if (!state.importStatus || state.importStatus === 'Importing local files…') return
+    if (!state.importStatus || state.importStatus === 'importing') return
     const timeout = window.setTimeout(() => dispatch({ type: 'clearImportStatus' }), 10_000)
     return () => window.clearTimeout(timeout)
   }, [state.importStatus])
@@ -495,7 +512,7 @@ function App() {
         .then((results) => active && dispatch({ type: 'spotifyResults', results }))
         .catch(() => {
           if (!active) return
-          dispatch({ type: 'spotifySearchError', error: SPOTIFY_SEARCH_ERROR })
+          dispatch({ type: 'spotifySearchError', error: spotifySearchError() })
         })
     }, 300)
     return () => {
@@ -526,23 +543,23 @@ function App() {
   }, [state.settings.theme, state.systemDark])
 
   useEffect(() => {
-    const title = state.source === 'music' ? 'Retune — Library' : `Retune — ${labels[state.source].name}`
+    const title = { music: t`Retune — Library`, podcasts: t`Retune — Podcasts`, audiobooks: t`Retune — Audiobooks` }[state.source]
     getCurrentWindow().setTitle(title).catch(reportInfrastructureError)
-  }, [reportInfrastructureError, state.source])
+  }, [reportInfrastructureError, state.source, t])
 
   const setTrackEnabled = useCallback((id: number, enabled: boolean) => {
     libraryGateway.setTrackEnabled(id, enabled)
       .then(() => refreshRows.current())
-      .catch(() => dispatch({ type: 'error', error: 'Couldn’t update track playback inclusion. Your library is unchanged. Try again.' }))
+      .catch(() => dispatch({ type: 'error', error: tNow`Couldn’t update track playback inclusion. Your library is unchanged. Try again.` }))
   }, [])
   const rate = useCallback((key: string, mutation: () => Promise<unknown>) => {
-    void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, key), mutation, () => refreshRows.current(), () => dispatch({ type: 'error', error: 'Couldn’t update the rating. Your library is unchanged. Try again.' }))
+    void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, key), mutation, () => refreshRows.current(), () => dispatch({ type: 'error', error: tNow`Couldn’t update the rating. Your library is unchanged. Try again.` }))
   }, [])
   const rateTrack = useCallback((id: number, stars: number) =>
     rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars)), [rate])
   const navigateSpotify = (track: Pick<Track, 'uri'>, destination: 'album' | 'artist') => spotifyGateway.resolveTrackDestination(track.uri, destination)
     .then((entry) => dispatch({ type: 'spotifyNavigate', entry }))
-    .catch(() => dispatch({ type: 'error', error: `Couldn’t open this Spotify ${destination}. Your library is unchanged. Try again.` }))
+    .catch(() => dispatch({ type: 'error', error: spotifyPageError(destination) }))
   const navigateFacetSpotify = async (facet: 'art' | 'alb', value: string) => {
     let track: Track | undefined
     try {
@@ -550,11 +567,11 @@ function App() {
       const result = await libraryGateway.browse(state.source, selection, state.query.trim() || undefined)
       track = result.tracks.find((candidate) => candidate.uri.startsWith('spotify:track:'))
     } catch {
-      dispatch({ type: 'error', error: `Couldn’t open this Spotify ${facet === 'alb' ? 'album' : 'artist'}. Your library is unchanged. Try again.` })
+      dispatch({ type: 'error', error: spotifyPageError(facet === 'alb' ? 'album' : 'artist') })
       return
     }
     if (!track) {
-      dispatch({ type: 'error', error: `This ${facet === 'alb' ? 'album' : 'artist'} has no Spotify tracks to open.` })
+      dispatch({ type: 'error', error: facet === 'alb' ? tNow`This album has no Spotify tracks to open.` : tNow`This artist has no Spotify tracks to open.` })
       return
     }
     void navigateSpotify(track, facet === 'alb' ? 'album' : 'artist')
@@ -563,23 +580,25 @@ function App() {
     try {
       const { tracks } = await libraryGateway.browse(state.source, selectionAfterFacet(state.sel, 'alb', albums), state.query.trim() || undefined)
       if (!tracks.length) return
-      setPlaylistSubject({ ...playlistSubjectOf(tracks), label: albums.length === 1 ? `Album · ${albums[0]}` : `${albums.length} albums` })
+      const [name] = albums
+      const albumCount = albums.length
+      setPlaylistSubject({ ...playlistSubjectOf(tracks), label: albumCount === 1 ? tNow`Album · ${name}` : plural(albumCount, { one: '# album', other: '# albums' }) })
     } catch {
-      dispatch({ type: 'error', error: 'Couldn’t read these album tracks. Your library is unchanged. Try again.' })
+      dispatch({ type: 'error', error: tNow`Couldn’t read these album tracks. Your library is unchanged. Try again.` })
     }
   }
   const setZoom = useCallback((zoom: number) => {
     updateSettings({ zoom: normalizeZoom(zoom, ZOOM_MIN, ZOOM_MAX) })
   }, [updateSettings])
   const openPreferences = () => {
-    appGateway.openPreferences().catch(() => dispatch({ type: 'error', error: 'Couldn’t open Preferences. Try again.' }))
+    appGateway.openPreferences().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t open Preferences. Try again.` }))
   }
   const openLastfmImporter = () => {
-    appGateway.openLastFmImporter().catch(() => dispatch({ type: 'error', error: 'Couldn’t open the Last.fm importer. Try again.' }))
+    appGateway.openLastFmImporter().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t open the Last.fm importer. Try again.` }))
   }
   const syncSpotify = useCallback(() => {
     dispatch({ type: 'clear-error' })
-    spotifyGateway.sync().catch(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }))
+    spotifyGateway.sync().catch(() => dispatch({ type: 'error', error: spotifySyncError() }))
   }, [])
   // Returns whether the Client ID is new. Until it is saved the old one counts,
   // so that a retry after a failure saves it again.
@@ -595,8 +614,8 @@ function App() {
     return true
   }
   const selectedAlbum = state.sel.alb?.length === 1 ? state.sel.alb[0] : undefined
-  const handlePrefix = (event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'preventDefault' | 'stopPropagation'>, pane: ActivePane): boolean => {
-    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.key.length !== 1) return false
+  const handlePrefix = (event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'preventDefault' | 'stopPropagation'>, pane: ActivePane): boolean => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.key.length !== 1) return false
     const context = browseTypeaheadContextKey(pane, state.source, state.sel, browseKey) + state.settings.ignoreLeadingThe
     if (typeahead.current.context !== context) {
       window.clearTimeout(typeahead.current.timer)
@@ -623,8 +642,9 @@ function App() {
     window.clearTimeout(typeahead.current.timer)
     typeahead.current.timer = window.setTimeout(() => { typeahead.current.buffer = '' }, 1000)
     const prefix = typeahead.current.buffer.toLocaleLowerCase()
+    const sourceLabels = labels()[state.source]
     const candidate = typeahead.current.candidates.find(({ value }) => {
-      const label = pane === 'track' ? value : facetLabel(labels[state.source].facets[pane === 'cat' ? 0 : pane === 'art' ? 1 : 2], value)
+      const label = pane === 'track' ? value : facetLabel(sourceLabels, pane, value)
       return label.toLocaleLowerCase().startsWith(prefix)
     })
     if (!candidate) return true
@@ -812,14 +832,14 @@ function App() {
           event.preventDefault()
           const id = state.playing?.external ? undefined : state.playing?.trackId ?? undefined
           setPlayingMenu({ x: event.clientX, y: event.clientY, uri,
-            name: state.playing?.name ?? 'Unknown Track',
+            name: state.playing?.name ?? t`Unknown Track`,
             trackId: id !== undefined && id < SYNTHETIC_BASE ? id : undefined,
           })
         }}
       />
       {playingMenu && <TrackContextMenu x={playingMenu.x} y={playingMenu.y} onClose={() => setPlayingMenu(undefined)}
         onPlaylist={() => setPlaylistSubject(playlistSubjectOf([playingMenu]))}
-        onLibrary={playingMenu.trackId === undefined && playingMenu.uri.startsWith('spotify:track:') ? () => void spotifyGateway.addTrack(playingMenu.uri).catch(() => dispatch({ type: 'error', error: 'Couldn’t confirm adding this track to Retune. Refresh your library and try again.' })) : undefined}
+        onLibrary={playingMenu.trackId === undefined && playingMenu.uri.startsWith('spotify:track:') ? () => void spotifyGateway.addTrack(playingMenu.uri).catch(() => dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this track to Retune. Refresh your library and try again.` })) : undefined}
         onGoToAlbum={playingMenu.uri.startsWith('spotify:track:') ? () => navigateSpotify(playingMenu, 'album') : undefined}
         onGoToArtist={playingMenu.uri.startsWith('spotify:track:') ? () => navigateSpotify(playingMenu, 'artist') : undefined}
         onInfo={playingMenu.trackId === undefined ? undefined : () => openSingleInfo(playingMenu.trackId!)}
@@ -835,20 +855,20 @@ function App() {
           onPlayPlaylist={player.startPlaylist}
           onReorder={setPlaylists}
           onCollapse={() => updateSettings({ plCollapsed: !state.settings.plCollapsed })}
-          onShuffle={(shuffle) => playbackGateway.setShuffle(shuffle).then(() => dispatch({ type: 'settings', settings: { shuffle } })).catch(() => dispatch({ type: 'error', error: 'Couldn’t change shuffle. Playback is unchanged. Try again.' }))}
-          onRepeat={(repeat) => playbackGateway.setRepeat(repeat).then(() => dispatch({ type: 'settings', settings: { repeat } })).catch(() => dispatch({ type: 'error', error: 'Couldn’t change repeat mode. Playback is unchanged. Try again.' }))}
-          onDrop={(id, subject) => addToPlaylist(id, subject).catch(() => dispatch({ type: 'error', error: 'Couldn’t confirm adding this selection to the playlist. Refresh Spotify and try again.' }))}
+          onShuffle={(shuffle) => playbackGateway.setShuffle(shuffle).then(() => dispatch({ type: 'settings', settings: { shuffle } })).catch(() => dispatch({ type: 'error', error: tNow`Couldn’t change shuffle. Playback is unchanged. Try again.` }))}
+          onRepeat={(repeat) => playbackGateway.setRepeat(repeat).then(() => dispatch({ type: 'settings', settings: { repeat } })).catch(() => dispatch({ type: 'error', error: tNow`Couldn’t change repeat mode. Playback is unchanged. Try again.` }))}
+          onDrop={(id, subject) => addToPlaylist(id, subject).catch(() => dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this selection to the playlist. Refresh Spotify and try again.` }))}
           onError={(error) => dispatch({ type: 'error', error })}
           artwork={artworkOpen && state.playing?.uri ? <ArtworkPanel
             uri={state.playing.uri}
-            name={state.playing.name ?? 'Now Playing'}
+            name={state.playing.name ?? t`Now Playing`}
             onClose={() => setArtworkOpen(false)}
           /> : undefined}
         />
         <section className="content" aria-busy={state.browsePending}>
-          {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: 'Couldn’t reconnect Spotify. Try again.' }))}>Reconnect</button></div>}
+          {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t reconnect Spotify. Try again.` }))}><Trans>Reconnect</Trans></button></div>}
           {spotifySearchActive ? (
-            !state.connectionHydrated ? <div className="spotify-stub"><span>Checking Spotify connection…</span></div> : state.connection.connected ? <SpotifySearch
+            !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
               key={JSON.stringify([state.query.trim(), state.spotifyNavigation ?? null, state.queryReset])}
               restore={originReveal?.origin.kind === 'spotify' && originReveal.queryReset === state.queryReset ? originReveal : undefined}
               query={state.query.trim()}
@@ -858,25 +878,25 @@ function App() {
               navigation={state.spotifyNavigation}
               playingUri={state.playing?.uri ?? null}
               onAdd={(album) => spotifyGateway.addAlbum(album)
-                .catch((error) => { dispatch({ type: 'error', error: 'Couldn’t confirm adding this album to Retune. Refresh your library and try again.' }); throw error })}
+                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this album to Retune. Refresh your library and try again.` }); throw error })}
               onAddTrack={(uri) => spotifyGateway.addTrack(uri)
-                .catch((error) => { dispatch({ type: 'error', error: 'Couldn’t confirm adding this track to Retune. Refresh your library and try again.' }); throw error })}
+                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this track to Retune. Refresh your library and try again.` }); throw error })}
               onRemoveTrack={(uri) => spotifyGateway.removeTrack(uri)
-                .catch((error) => { dispatch({ type: 'error', error: 'Couldn’t confirm removing this track from Retune. Refresh your library and try again.' }); throw error })}
+                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm removing this track from Retune. Refresh your library and try again.` }); throw error })}
               onPlay={player.start}
               onPlaylist={setPlaylistSubject}
               onClose={() => dispatch({ type: 'scope', scope: 'library' })}
               onRetrySearch={retrySpotifySearch}
               onDismissSearch={() => dispatch({ type: 'spotifySearchError' })}
               onError={(error) => dispatch({ type: 'error', error })}
-            /> : <div className="spotify-stub"><span>Connect to Spotify to search artists and albums.</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: 'Couldn’t connect to Spotify. Try again.' }))}>Connect to Spotify</button></div>
+            /> : <div className="spotify-stub"><span><Trans>Connect to Spotify to search artists and albums.</Trans></span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t connect to Spotify. Try again.` }))}><Trans>Connect to Spotify</Trans></button></div>
           ) : selectedPlaylist ? <PlaylistView
             key={selectedPlaylist.id}
             playlist={selectedPlaylist}
             loadPlaylist={loadPlaylist}
             ignoreLeadingThe={state.settings.ignoreLeadingThe}
             onTotals={setPlaylistTotals}
-            backLabel={labels[state.source].name}
+            backLabel={labels()[state.source].name}
             revision={state.playlistRevision}
             libraryRevision={state.revision}
             playing={state.playing}
@@ -888,7 +908,7 @@ function App() {
             onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playbackAuthorized ? playbackGateway.preloadPlaylistTrack : undefined}
             onPlay={(id, tracks, sortColumn, sortDesc, playlist) => player.start(id, tracks, { kind: 'playlist', id: selectedPlaylist.id, sortColumn, sortDesc }, false, playlist)}
             onRate={rateTrack}
-            onOpen={(target) => spotifyGateway.openPlaylist(selectedPlaylist.id, target).catch(() => dispatch({ type: 'error', error: 'Couldn’t open this playlist in Spotify. Try again.' }))}
+            onOpen={(target) => spotifyGateway.openPlaylist(selectedPlaylist.id, target).catch(() => dispatch({ type: 'error', error: tNow`Couldn’t open this playlist in Spotify. Try again.` }))}
             onPlaylist={setPlaylistSubject}
             onInfo={(tracks) => {
               if (tracks.length > 1 || tracks[0]?.id === null) {
@@ -918,10 +938,10 @@ function App() {
                   onRate={(stars) => rate(`album:${state.source}:${view.albumRatingArtist}:${selectedAlbum}`, () => libraryGateway.setAlbumRating(state.source, view.albumRatingArtist!, selectedAlbum, stars))}
                 />
               )}
-              {state.notice && <div className="startup-notice"><span>{state.notice}</span><button aria-label="Dismiss notice" onClick={() => dispatch({ type: 'notice' })}>×</button></div>}
+              {state.notice && <div className="startup-notice"><span>{messageText(state.notice)}</span><button aria-label={t`Dismiss notice`} onClick={() => dispatch({ type: 'notice' })}>×</button></div>}
               <LibraryTrackList
                 projection={projection}
-                label={labels[state.source]}
+                label={labels()[state.source]}
                 selection={trackSelection}
                 playing={state.playing}
                 columnOrder={state.settings.columnOrder}
@@ -952,7 +972,7 @@ function App() {
             </>
           )}
           {state.error && <ErrorNotice className="error-banner" onDismiss={() => dispatch({ type: 'clear-error' })}><span>{state.error}</span></ErrorNotice>}
-          <StatusBar view={view} counts={selectedPlaylist ? playlistTotals?.playlistId === selectedPlaylist.id ? playlistTotals.counts : null : undefined} unit={selectedPlaylist ? 'track' : labels[state.source].item} browsePending={!selectedPlaylist && state.browsePending} syncPhase={state.syncPhase} syncProgress={state.syncProgress} importStatus={state.importStatus} spotifySyncStatus={state.spotifySyncStatus} lastfmImport={state.lastfmImport} onSpotifySync={syncSpotify} onLastfmImport={openLastfmImporter} empty={!selectedPlaylist && libraryEmpty} />
+          <StatusBar view={view} counts={selectedPlaylist ? playlistTotals?.playlistId === selectedPlaylist.id ? playlistTotals.counts : null : undefined} unit={selectedPlaylist ? 'track' : labels()[state.source].item} browsePending={!selectedPlaylist && state.browsePending} syncPhase={state.syncPhase && messageText(state.syncPhase)} syncProgress={state.syncProgress} importStatus={state.importStatus} spotifySyncStatus={state.spotifySyncStatus} lastfmImport={state.lastfmImport} onSpotifySync={syncSpotify} onLastfmImport={openLastfmImporter} empty={!selectedPlaylist && libraryEmpty} />
         </section>
       </div>
       {state.info?.kind === 'single' && <GetInfo key={state.info.track.id} track={state.info.track} onCancel={closeInfo} onSaved={closeInfo} onError={(error) => dispatch({ type: 'error', error })} />}
@@ -964,16 +984,16 @@ function App() {
       {trackDecision?.kind === 'remove' && <RemoveTrackDialog tracks={trackDecision.tracks} spotify={trackDecision.spotify} onClose={() => setTrackDecision(undefined)} onChanged={() => { dispatch({ type: 'refresh' }); trackSelection.reset() }} />}
       {state.setup && <SetupLibrary settings={state.settings} saving={setupSaving} connected={state.connection.connected} connectionHydrated={state.connectionHydrated} onCancel={() => dispatch({ type: 'setup', open: false })} onConnect={(clientId) => saveSetupClientId(clientId)
         .then(spotifyGateway.connect)
-        .catch(() => dispatch({ type: 'error', error: 'Couldn’t connect to Spotify. Try again.' }))} onSync={(clientId) => saveSetupClientId(clientId)
+        .catch(() => dispatch({ type: 'error', error: tNow`Couldn’t connect to Spotify. Try again.` }))} onSync={(clientId) => saveSetupClientId(clientId)
         .then((changed) => {
           dispatch({ type: 'setup', open: false })
           // A new Client ID ended the old connection. Connecting also syncs.
           return changed ? spotifyGateway.connect() : spotifyGateway.sync()
         })
-        .catch(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }))} />}
+        .catch(() => dispatch({ type: 'error', error: spotifySyncError() }))} />}
       {state.playbackAuthorization && <PlaybackAuthorization prompt={state.playbackAuthorization} onCancel={player.cancelPending} onAuthorize={spotifyGateway.authorizePlayback} />}
       {playlistSubject && <AddToPlaylist subject={playlistSubject} revision={state.playlistRevision} onAdd={addToPlaylist} onClose={() => setPlaylistSubject(undefined)} onError={(error) => dispatch({ type: 'error', error })} />}
-      {nativeDragActive && <div className="native-drop-overlay"><strong>Drop to add to Library</strong><span>Audio files and folders</span></div>}
+      {nativeDragActive && <div className="native-drop-overlay"><strong><Trans>Drop to add to Library</Trans></strong><span><Trans>Audio files and folders</Trans></span></div>}
     </main>
   )
 }
@@ -1008,13 +1028,14 @@ function useArtwork(uri: string | null | undefined, minWidth: number) {
 }
 
 function ArtworkPanel({ uri, name, onClose }: { uri: string; name: string; onClose: () => void }) {
+  const { t } = useLingui()
   const [expanded, setExpanded] = useState(false)
   const artwork = useArtwork(uri, 300)
   return <>
     <div className="sidebar-artwork">
-      <button type="button" className="sidebar-artwork-close" aria-label="Hide album artwork" onClick={onClose}>×</button>
-      <button type="button" className="sidebar-artwork-open" aria-label={`Enlarge artwork for ${name}`} disabled={!artwork} onClick={() => setExpanded(true)}>
-        {artwork ? <img src={artwork} alt={`${name} album artwork`} /> : <span aria-hidden="true">♪</span>}
+      <button type="button" className="sidebar-artwork-close" aria-label={t`Hide album artwork`} onClick={onClose}>×</button>
+      <button type="button" className="sidebar-artwork-open" aria-label={t`Enlarge artwork for ${name}`} disabled={!artwork} onClick={() => setExpanded(true)}>
+        {artwork ? <img src={artwork} alt={t`${name} album artwork`} /> : <span aria-hidden="true">♪</span>}
       </button>
     </div>
     {expanded && <TrackArtworkLightbox uri={uri} name={name} onClose={() => setExpanded(false)} />}
@@ -1028,6 +1049,24 @@ function TrackArtworkLightbox({ uri, name, onClose }: { uri: string; name: strin
 
 const noProgressSubscription = () => () => {}
 
+/** The transport draws again whenever the position changes. */
+const transportTexts = perLanguage(() => ({
+  unknownTrack: tNow`Unknown Track`,
+  previous: tNow`Previous track`,
+  next: tNow`Next track`,
+  play: tNow({ message: 'Play', comment: 'Button: start playback' }),
+  pause: tNow({ message: 'Pause', comment: 'Button: pause playback' }),
+  volume: tNow`Volume`,
+  showSource: tNow`Show playing source`,
+  showArtwork: tNow`Show album artwork`,
+  notPlaying: tNow`Not Playing`,
+  position: tNow`Playback position`,
+  searchLibrary: tNow`Search Library`,
+  searchSpotify: tNow`Search Spotify`,
+  searchScope: tNow`Search scope`,
+  library: tNow`Library`,
+}))
+
 export function TransportBar({ playing, progress, query, queryReset, scope, volume, searchRef, onQuery, onScope, onPlay, onPrepareStep, onPrev, onNext, onVolume, onSeek, onOrigin, onArtwork, onContextMenu }: {
   playing: State['playing']; query: string; queryReset?: number; scope: State['scope']
   progress?: ReturnType<typeof createPlaybackProgress>
@@ -1038,6 +1077,7 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
   onPlay: () => void; onPrev: () => void; onNext: () => void; onVolume: (volume: number) => void; onOrigin: () => void; onArtwork: () => void
   onContextMenu?: React.MouseEventHandler<HTMLDivElement>
 }) {
+  const texts = transportTexts()
   const [queryDraft, setQueryDraft] = useState(query)
   const queryTimer = useRef(0)
   const lastQueryEdit = useRef(-Infinity)
@@ -1058,7 +1098,7 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
   const nativeElapsed = useSyncExternalStore(progress?.subscribe ?? noProgressSubscription, progress?.getSnapshot ?? (() => playing?.elapsed ?? 0))
   const elapsed = !playing ? 0 : nativeElapsed
   const shown = playing && {
-    name: (playing.name ?? 'Unknown Track') + (playing.external ? ' (Spotify)' : ''),
+    name: (playing.name ?? texts.unknownTrack) + (playing.external ? ' (Spotify)' : ''),
     artist: playing.artist ?? '',
     album: playing.album ?? '',
   }
@@ -1073,18 +1113,18 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
   return <header className="transport">
     <div className="transport-controls">
       <div className="transport-buttons">
-        <button aria-label="Previous track" onMouseDown={event => prepareStep(event, -1)} onClick={onPrev}>⏮</button>
-        <button className="play-button" aria-label={playing?.isPlaying ? 'Pause' : 'Play'} onClick={onPlay}>{playing?.isPlaying ? '⏸' : '▶'}</button>
-        <button aria-label="Next track" onMouseDown={event => prepareStep(event, 1)} onClick={onNext}>⏭</button>
+        <button aria-label={texts.previous} onMouseDown={event => prepareStep(event, -1)} onClick={onPrev}>⏮</button>
+        <button className="play-button" aria-label={playing?.isPlaying ? texts.pause : texts.play} onClick={onPlay}>{playing?.isPlaying ? '⏸' : '▶'}</button>
+        <button aria-label={texts.next} onMouseDown={event => prepareStep(event, 1)} onClick={onNext}>⏭</button>
       </div>
-      <label className="volume-control"><span aria-hidden="true">−</span><input aria-label="Volume" type="range" min="0" max="100" value={volume} style={{ '--volume': `${volume}%` } as React.CSSProperties} onChange={(event) => onVolume(Number(event.target.value))} /><span aria-hidden="true">+</span></label>
+      <label className="volume-control"><span aria-hidden="true">−</span><input aria-label={texts.volume} type="range" min="0" max="100" value={volume} style={{ '--volume': `${volume}%` } as React.CSSProperties} onChange={(event) => onVolume(Number(event.target.value))} /><span aria-hidden="true">+</span></label>
     </div>
     <div
       className={`lcd ${playing?.external ? 'external' : ''} ${shown ? '' : 'idle'} ${playing?.origin ? 'returnable' : ''}`}
       role={playing?.origin ? 'button' : undefined}
       tabIndex={playing?.origin ? 0 : undefined}
-      aria-label={playing?.origin ? 'Show playing source' : undefined}
-      title={playing?.origin ? 'Show playing source' : undefined}
+      aria-label={playing?.origin ? texts.showSource : undefined}
+      title={playing?.origin ? texts.showSource : undefined}
       onContextMenu={onContextMenu}
       onClick={(event) => {
         if (!playing?.origin || (event.target as Element).closest('input')) return
@@ -1096,12 +1136,12 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
         onOrigin()
       }}
     >
-      <button type="button" className="lcd-artwork" aria-label="Show album artwork" disabled={!uri} onClick={(event) => { event.stopPropagation(); onArtwork() }}>{artwork ? <img src={artwork} alt="" /> : <span aria-hidden="true">♪</span>}</button>
+      <button type="button" className="lcd-artwork" aria-label={texts.showArtwork} disabled={!uri} onClick={(event) => { event.stopPropagation(); onArtwork() }}>{artwork ? <img src={artwork} alt="" /> : <span aria-hidden="true">♪</span>}</button>
       <div className="lcd-copy">
         <Marquee text={shown?.name ?? 'Retune'} strong />
-        <div className="lcd-meta">{shown ? <><span className="lcd-artist">{shown.artist}</span><span className="lcd-album"> · {shown.album}</span></> : 'Not Playing'}</div>
+        <div className="lcd-meta">{shown ? <><span className="lcd-artist">{shown.artist}</span><span className="lcd-album"> · {shown.album}</span></> : texts.notPlaying}</div>
         <div className="progress-row"><time>{shown ? formatTime(elapsed) : '—:—'}</time><input
-          aria-label="Playback position"
+          aria-label={texts.position}
           type="range"
           min="0"
           max={duration || 1}
@@ -1123,10 +1163,10 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
         // Yield the input event before projecting results, even with a warm index.
         const delay = scope === 'spotify' ? 80 : rapidEdit ? 12 : 0
         queryTimer.current = window.setTimeout(() => onQuery(next), delay)
-      }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ Search ${scope === 'library' ? 'Library' : 'Spotify'}`} />
+      }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ ${scope === 'library' ? texts.searchLibrary : texts.searchSpotify}`} />
       <div className="search-scope">
-        <div className="scope-pills" aria-label="Search scope">
-          <button className={scope === 'library' ? 'active' : ''} onClick={() => { commitQuery(queryDraft); onScope('library') }}>Library</button>
+        <div className="scope-pills" aria-label={texts.searchScope}>
+          <button className={scope === 'library' ? 'active' : ''} onClick={() => { commitQuery(queryDraft); onScope('library') }}>{texts.library}</button>
           <button className={scope === 'spotify' ? 'active' : ''} onClick={() => { commitQuery(queryDraft); onScope('spotify') }}>Spotify</button>
         </div>
       </div>
@@ -1154,6 +1194,9 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
   onError: (error: string) => void
   artwork?: React.ReactNode
 }) {
+  const { t } = useLingui()
+  const sources = labels()
+  const shadowHint = shadowPlaylistHint()
   const playlists = useMemo(() => incomingPlaylists ? [...incomingPlaylists.filter(p => !p.shadow), ...incomingPlaylists.filter(p => p.shadow)] : undefined, [incomingPlaylists])
   const [discovering, setDiscovering] = useState(false)
   const [shadowBusy, setShadowBusy] = useState(false)
@@ -1170,7 +1213,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
   const [name, setName] = useState('')
   usePlaylistDrop((id, subject) => {
     if (!playlists?.find((playlist) => playlist.id === id)?.owned) return
-    if (hasLocalTracks(subject)) onError(LOCAL_PLAYLIST_HINT)
+    if (hasLocalTracks(subject)) onError(localPlaylistHint())
     else onDrop(id, subject)
   })
   const dragSubject = usePlaylistDrag((drag) => drag?.subject)
@@ -1195,7 +1238,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
       setName('')
       setCreating(false)
     } catch {
-      onError('Couldn’t confirm playlist creation. Refresh Spotify playlists and try again.')
+      onError(tNow`Couldn’t confirm playlist creation. Refresh Spotify playlists and try again.`)
     } finally {
       createPending.current.delete('create')
       setCreateBusy(false)
@@ -1208,7 +1251,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
     setInsertBefore(undefined)
     onReorder(reordered)
     try { await spotifyGateway.reorderPlaylists(ids) }
-    catch { onReorder(playlists); onError('Couldn’t confirm playlist order. Refresh Spotify playlists and try again.') }
+    catch { onReorder(playlists); onError(tNow`Couldn’t confirm playlist order. Refresh Spotify playlists and try again.`) }
   }
   const cancelPlaylistDrag = () => {
     playlistDrag.current = undefined
@@ -1223,15 +1266,19 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
       await spotifyGateway.unfollowPlaylist(confirming.id)
       setConfirming(undefined)
     } catch {
-      onError('Couldn’t confirm unfollowing this playlist. Refresh Spotify playlists and try again.')
+      onError(tNow`Couldn’t confirm unfollowing this playlist. Refresh Spotify playlists and try again.`)
     } finally {
       setBusy(false)
     }
   }
+  const { repeat, shuffle } = state.settings
+  const shuffleLabel = shuffle ? t`Shuffle: on` : t`Shuffle: off`
+  const repeatLabel = repeat === 'off' ? t`Repeat: off` : repeat === 'all' ? t`Repeat: all` : t`Repeat: one`
+  const confirmingName = confirming?.name
   return <><aside className="sidebar" tabIndex={0} onPointerDownCapture={() => { playlistPrefix.current = { text: '', at: 0 } }} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) playlistPrefix.current = { text: '', at: 0 }
   }} onKeyDown={(event) => {
-    if (!event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1
       && (event.target === event.currentTarget || (event.target as Element).closest('.playlist-row, .source-row'))) {
       const now = performance.now()
       if (now - playlistPrefix.current.at > 1000) playlistPrefix.current.text = ''
@@ -1258,17 +1305,17 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
     next?.focus()
     next?.scrollIntoView({ block: 'nearest' })
   }}>
-    <div className="section-label">Library</div>
-    {(Object.keys(labels) as Source[]).map((source) => <button key={source} className={`source-row ${state.source === source && !state.selectedPlaylist ? 'active' : ''}`} onClick={() => onSource(source)}>
-      <span>{labels[source].icons}</span><span>{labels[source].name}</span><span className="source-count">{state.view?.counts.perSource[source] ?? '—'}</span>
+    <div className="section-label"><Trans>Library</Trans></div>
+    {(Object.keys(sources) as Source[]).map((source) => <button key={source} className={`source-row ${state.source === source && !state.selectedPlaylist ? 'active' : ''}`} onClick={() => onSource(source)}>
+      <span>{sources[source].icons}</span><span>{sources[source].name}</span><span className="source-count">{state.view?.counts.perSource[source] ?? '—'}</span>
     </button>)}
-    <button className="section-label playlists-label" aria-expanded={!state.settings.plCollapsed} onClick={onCollapse}><span className={`disclosure ${state.settings.plCollapsed ? 'collapsed' : ''}`} aria-hidden="true">▾</span><span>Playlists</span></button>
+    <button className="section-label playlists-label" aria-expanded={!state.settings.plCollapsed} onClick={onCollapse}><span className={`disclosure ${state.settings.plCollapsed ? 'collapsed' : ''}`} aria-hidden="true">▾</span><span><Trans>Playlists</Trans></span></button>
     <div className="playlist-list">
-    {!state.settings.plCollapsed && creating && <div className="playlist-new-row"><input autoFocus aria-label="Playlist name" disabled={createBusy} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
+    {!state.settings.plCollapsed && creating && <div className="playlist-new-row"><input autoFocus aria-label={t`Playlist name`} disabled={createBusy} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
       if (event.key === 'Enter') void create()
       else if (event.key === 'Escape') { setCreating(false); setName('') }
     }} /></div>}
-    {!state.settings.plCollapsed && playlists?.map((playlist, index) => <Fragment key={playlist.id}>{playlist.shadow && !playlists[index - 1]?.shadow && <div className="section-label">Shadowed playlists</div>}<button
+    {!state.settings.plCollapsed && playlists?.map((playlist, index) => <Fragment key={playlist.id}>{playlist.shadow && !playlists[index - 1]?.shadow && <div className="section-label"><Trans>Shadowed playlists</Trans></div>}<button
       data-playlist-name={playlist.name}
       data-playlist-id={playlist.id}
       className={`playlist-row ${state.selectedPlaylist === playlist.id || dropTarget === playlist.id ? 'active' : ''} ${dragging === playlist.id ? 'dragging' : ''} ${insertBefore === index ? 'insert-before' : ''} ${insertBefore === playlists.length && index === playlists.length - 1 ? 'insert-after' : ''}`}
@@ -1309,18 +1356,23 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
       onPointerCancel={cancelPlaylistDrag}
       onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, playlist }) }}
     >
-      <span title={playlist.shadow ? SHADOW_PLAYLIST_HINT : undefined}>{playlist.shadow ? '◐' : playlist.owned ? '' : '🌐'}</span><span title={playlist.name}>{playlist.name}</span><span className="source-count">{playlist.trackCount}</span>
-    </button>{menu?.playlist.id === playlist.id && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>{playlist.shadow ? <><button disabled={shadowBusy} onClick={() => void shadowAction(() => spotifyGateway.refreshShadows(playlist.id, true))}>Refresh shadow</button><button disabled={shadowBusy} onClick={() => void shadowAction(() => spotifyGateway.stopShadowing(playlist.id))}>Stop shadowing</button></> : <>{!playlist.owned && <button disabled={shadowBusy} onClick={() => void shadowAction(() => spotifyGateway.shadowPlaylist(playlist.id))}>Shadow playlist</button>}<button onClick={() => { setConfirming(playlist); setMenu(undefined) }}>{playlist.owned ? 'Delete Playlist…' : 'Unfollow Playlist…'}</button></>}</ContextMenu>}</Fragment>)}
+      <span title={playlist.shadow ? shadowHint : undefined}>{playlist.shadow ? '◐' : playlist.owned ? '' : '🌐'}</span><span title={playlist.name}>{playlist.name}</span><span className="source-count">{playlist.trackCount}</span>
+    </button>{menu?.playlist.id === playlist.id && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>{playlist.shadow ? <><button disabled={shadowBusy} onClick={() => void shadowAction(() => spotifyGateway.refreshShadows(playlist.id, true))}><Trans comment="Button: update Retune’s copy of the playlist">Refresh shadow</Trans></button><button disabled={shadowBusy} onClick={() => void shadowAction(() => spotifyGateway.stopShadowing(playlist.id))}><Trans>Stop shadowing</Trans></button></> : <>{!playlist.owned && <button disabled={shadowBusy} onClick={() => void shadowAction(() => spotifyGateway.shadowPlaylist(playlist.id))}><Trans comment="Button: keep a copy of this playlist in Retune">Shadow playlist</Trans></button>}<button onClick={() => { setConfirming(playlist); setMenu(undefined) }}>{playlist.owned ? <Trans>Delete Playlist…</Trans> : <Trans>Unfollow Playlist…</Trans>}</button></>}</ContextMenu>}</Fragment>)}
     </div>
-    <button className="shadow-discover-button" title={SHADOW_PLAYLIST_HINT} aria-description={SHADOW_PLAYLIST_HINT} onClick={() => setDiscovering(true)}>Shadow playlists…</button>
+    <button className="shadow-discover-button" title={shadowHint} aria-description={shadowHint} onClick={() => setDiscovering(true)}><Trans comment="Button: choose Spotify playlists to keep a copy of in Retune">Shadow playlists…</Trans></button>
     {artwork}
     <div className="sidebar-actions">
-      <button data-tooltip="New playlist" aria-label="New playlist" onClick={() => { setCreating(true); if (state.settings.plCollapsed) onCollapse() }}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="M9 3.6v10.8M3.6 9h10.8" /></svg></button>
-      <button className={state.settings.shuffle ? 'active' : ''} data-tooltip={`Shuffle: ${state.settings.shuffle ? 'on' : 'off'}`} aria-label={`Shuffle: ${state.settings.shuffle ? 'on' : 'off'}`} aria-pressed={state.settings.shuffle} onClick={() => onShuffle(!state.settings.shuffle)}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.6 5h3.2C7 5 7.9 6.4 9 9s2 4 3.2 4h2.6M2.6 13h3.2C7 13 7.9 11.6 9 9s2-4 3.2-4h2.6M12.9 3.1 15.1 5l-2.2 1.9M12.9 11.1l2.2 1.9-2.2 1.9" /></svg></button>
-      <button className={state.settings.repeat !== 'off' ? 'active' : ''} data-tooltip={`Repeat: ${state.settings.repeat}`} aria-label={`Repeat: ${state.settings.repeat}`} aria-pressed={state.settings.repeat !== 'off'} onClick={() => onRepeat(state.settings.repeat === 'off' ? 'all' : state.settings.repeat === 'all' ? 'one' : 'off')}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.9 9.4V7.2a3 3 0 0 1 3-3h6.5M11.6 2.4l2.1 1.8L11.6 6M14.1 8.6v2.2a3 3 0 0 1-3 3H4.6M6.4 12l-2.1 1.8 2.1 1.8" /></svg>{state.settings.repeat === 'one' && <span className="repeat-one-badge" aria-hidden="true">1</span>}</button>
+      <button data-tooltip={t`New playlist`} aria-label={t`New playlist`} onClick={() => { setCreating(true); if (state.settings.plCollapsed) onCollapse() }}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="M9 3.6v10.8M3.6 9h10.8" /></svg></button>
+      <button className={state.settings.shuffle ? 'active' : ''} data-tooltip={shuffleLabel} aria-label={shuffleLabel} aria-pressed={state.settings.shuffle} onClick={() => onShuffle(!state.settings.shuffle)}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.6 5h3.2C7 5 7.9 6.4 9 9s2 4 3.2 4h2.6M2.6 13h3.2C7 13 7.9 11.6 9 9s2-4 3.2-4h2.6M12.9 3.1 15.1 5l-2.2 1.9M12.9 11.1l2.2 1.9-2.2 1.9" /></svg></button>
+      <button className={state.settings.repeat !== 'off' ? 'active' : ''} data-tooltip={repeatLabel} aria-label={repeatLabel} aria-pressed={state.settings.repeat !== 'off'} onClick={() => onRepeat(state.settings.repeat === 'off' ? 'all' : state.settings.repeat === 'all' ? 'one' : 'off')}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.9 9.4V7.2a3 3 0 0 1 3-3h6.5M11.6 2.4l2.1 1.8L11.6 6M14.1 8.6v2.2a3 3 0 0 1-3 3H4.6M6.4 12l-2.1 1.8 2.1 1.8" /></svg>{state.settings.repeat === 'one' && <span className="repeat-one-badge" aria-hidden="true">1</span>}</button>
     </div>
-  </aside><PlaylistDragLabel zoom={appliedZoom(state.settings.zoom, ZOOM_BASE)} droppable={Boolean(dropTarget)} />{discovering && <ShadowDiscovery playlists={playlists ?? []} onClose={() => setDiscovering(false)} />}{confirming && <ModalDialog className="get-info playlist-confirm" labelledBy="playlist-confirm-title" onCancel={busy ? undefined : () => setConfirming(undefined)} onSubmit={busy ? undefined : unfollow} closeOnBackdrop><h2 id="playlist-confirm-title">{confirming.owned ? 'Delete Playlist?' : 'Unfollow Playlist?'}</h2><p>{confirming.owned ? `Delete “${confirming.name}” from Spotify?` : `Stop following “${confirming.name}”?`}</p><div className="modal-actions"><button type="button" autoFocus disabled={busy} onClick={() => setConfirming(undefined)}>Cancel</button><button type="submit" className="danger" disabled={busy}>{busy ? 'Working…' : confirming.owned ? 'Delete' : 'Unfollow'}</button></div></ModalDialog>}</>
+  </aside><PlaylistDragLabel zoom={appliedZoom(state.settings.zoom, ZOOM_BASE)} droppable={Boolean(dropTarget)} />{discovering && <ShadowDiscovery playlists={playlists ?? []} onClose={() => setDiscovering(false)} />}{confirming && <ModalDialog className="get-info playlist-confirm" labelledBy="playlist-confirm-title" onCancel={busy ? undefined : () => setConfirming(undefined)} onSubmit={busy ? undefined : unfollow} closeOnBackdrop><h2 id="playlist-confirm-title">{confirming.owned ? <Trans>Delete Playlist?</Trans> : <Trans>Unfollow Playlist?</Trans>}</h2><p>{confirming.owned ? <Trans>Delete “{confirmingName}” from Spotify?</Trans> : <Trans>Stop following “{confirmingName}”?</Trans>}</p><div className="modal-actions"><button type="button" autoFocus disabled={busy} onClick={() => setConfirming(undefined)}><Trans>Cancel</Trans></button><button type="submit" className="danger" disabled={busy}>{busy ? <Trans>Working…</Trans> : confirming.owned ? <Trans comment="Button: delete the playlist">Delete</Trans> : <Trans comment="Button: stop following the playlist">Unfollow</Trans>}</button></div></ModalDialog>}</>
 }
+
+const playlistHeadings = perLanguage(() => ({
+  ...trackColumnHeadings(labels().music),
+  track: tNow({ message: 'Track', comment: 'Column heading: number of the track on its album' }),
+}))
 
 function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, backLabel, revision, libraryRevision, playing, revealRequest, columnOrder, columnWidths, hiddenColumns, onBack, onPlay, onPreparePlay, onRate, onOpen, onPlaylist, onInfo, onReorder, onColumnWidths, onHiddenColumns, onError }: {
   playlist: PlaylistListView
@@ -1347,6 +1399,8 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   onHiddenColumns: (columns: ColumnKey[]) => void
   onError: (error: string) => void
 }) {
+  const { t } = useLingui()
+  const { name, owner, trackCount } = playlist
   const [shadowBusy, setShadowBusy] = useState(false)
   const [shadowProgress, setShadowProgress] = useState<ShadowProgressValue>()
   const [shadowError, setShadowError] = useState('')
@@ -1444,7 +1498,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
       // A newer version of the playlist is on its way and brings its own order.
       if (wantedSort.current !== wanted || latestTracks.current !== rows) return
       wantedSort.current = sort
-      onErrorRef.current('Couldn’t sort this playlist. Its order is unchanged. Try again.')
+      onErrorRef.current(tNow`Couldn’t sort this playlist. Its order is unchanged. Try again.`)
     })
   }
   const resortRows = useEffectEvent(sortRows)
@@ -1489,7 +1543,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         const listed = await spotifyGateway.playlists().catch(() => undefined)
         if (!active || (listed && !listed.some(({ id }) => id === playlist.id))) return
         setTrackState((current) => playlistRowsReady(current, playlist.id) ? current : failedPlaylistRows(current, playlist.id))
-        onErrorRef.current('Couldn’t load this playlist. Existing tracks are unchanged. Try again.')
+        onErrorRef.current(tNow`Couldn’t load this playlist. Existing tracks are unchanged. Try again.`)
       })
     return () => { active = false }
   }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist, orderRows])
@@ -1549,7 +1603,10 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     setFocusedUpstreamIndex(upstreamIndex)
     reveal(index)
   }, [revealRequest, trackState, playlist.id, rows, sortColumn, sortDesc, reveal])
-  const headings = { ...trackColumnHeadings(labels.music), track: 'Track' }
+  const headings = playlistHeadings()
+  const columnName = sortColumn && headings[sortColumn]
+  const label = labels().music
+  const shadowHint = shadowPlaylistHint()
   const customizableColumns = columnOrder.filter((column) => PLAYLIST_COLUMNS.includes(column))
   const visibleColumns = visibleColumnOrder(customizableColumns, hiddenColumns)
   const columns = trackGridColumns(visibleColumns, liveWidths, '35px')
@@ -1632,7 +1689,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     try {
       await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length)
     } catch {
-      onError('Couldn’t confirm track order in this playlist. Refresh Spotify and try again.')
+      onError(tNow`Couldn’t confirm track order in this playlist. Refresh Spotify and try again.`)
     } finally {
       setSelected(new Set())
       setSelectionAnchor(undefined)
@@ -1646,12 +1703,13 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   }
   const remove = async (target?: number) => {
     const indices = selectedIndices(target)
-    if (!indices.length || !window.confirm(`Remove ${indices.length} selected ${indices.length === 1 ? 'track' : 'tracks'} from “${playlist.name}”?`)) return
+    const count = indices.length
+    if (!count || !window.confirm(t`Remove ${plural(count, { one: '# selected track', other: '# selected tracks' })} from “${name}”?`)) return
     setMutating(true)
     try {
       await spotifyGateway.removeFromPlaylist(playlist.id, indices)
     } catch {
-      onError('Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again.')
+      onError(tNow`Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again.`)
     } finally {
       setSelected(new Set())
       setSelectionAnchor(undefined)
@@ -1667,7 +1725,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     try {
       await spotifyGateway.addTracks(uris)
     } catch {
-      onError('Couldn’t confirm adding these tracks to Retune. Refresh your library and try again.')
+      onError(tNow`Couldn’t confirm adding these tracks to Retune. Refresh your library and try again.`)
     } finally {
       setMutating(false)
       setAddingToLibrary(0)
@@ -1685,21 +1743,23 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     setMenu(undefined)
     onInfo(chosen)
   }
+  const updated = playlist.shadow && formatMoment(playlist.shadow.refreshedAt)
+  const refreshError = playlist.shadow?.error && messageText(playlist.shadow.error)
   return <div className="playlist-view">
     <SpotifyPageBack label={backLabel} onBack={onBack} />
-    <header className="playlist-header"><strong>{playlist.name}</strong><span>{playlist.trackCount} {playlist.trackCount === 1 ? 'track' : 'tracks'}{playlist.owner ? ` · by ${playlist.owner}` : ''}{sortColumn ? ` · sorted by ${headings[sortColumn]}` : ''}</span>{playlist.owned && <button disabled={!canChangePlaylist || !selected.size || mutating} onClick={() => void remove()}>Remove</button>}</header>
-    {addingToLibrary > 0 && <div className="shadow-progress" role="status"><span>Adding {addingToLibrary.toLocaleString()} {addingToLibrary === 1 ? 'song' : 'songs'} to your library…</span><progress aria-label="Adding songs to library" /></div>}
+    <header className="playlist-header"><strong>{name}</strong><span><Plural value={trackCount} one="# track" other="# tracks" />{owner ? <> · <Trans>by {owner}</Trans></> : ''}{columnName ? <> · <Trans>sorted by {columnName}</Trans></> : ''}</span>{playlist.owned && <button disabled={!canChangePlaylist || !selected.size || mutating} onClick={() => void remove()}><Trans comment="Button: remove the selected tracks from the playlist">Remove</Trans></button>}</header>
+    {addingToLibrary > 0 && <div className="shadow-progress" role="status"><span><Trans>Adding <Plural value={addingToLibrary} one="# song" other="# songs" /> to your library…</Trans></span><progress aria-label={t`Adding songs to library`} /></div>}
     {playlist.itemsAvailable && shadowBusy && <ShadowProgress progress={shadowProgress} />}
-    {playlist.itemsAvailable && shadowError && <p className="shadow-error" role="alert">Shadow failed. {shadowError}</p>}
-    {playlist.shadow && <div className="shadow-status"><span title={SHADOW_PLAYLIST_HINT}>◐ Shadow · read-only · Updated {new Date(playlist.shadow.refreshedAt * 1000).toLocaleString()}{playlist.shadow.error ? ` · Refresh failed: ${playlist.shadow.error} Cached tracks kept.` : ''}</span><button disabled={shadowBusy} onClick={() => void shadowAction()}>{shadowBusy ? 'Refreshing…' : 'Refresh shadow'}</button><button onClick={() => onOpen('app')}>Open in Spotify</button></div>}
-    {!playlist.itemsAvailable ? <div className="playlist-unavailable"><strong>Tracks unavailable in Retune</strong><span>Shadow this playlist to cache and play its tracks in Retune. The original stays read-only.</span>{shadowBusy && <ShadowProgress progress={shadowProgress} />}{shadowError && <p className="shadow-error" role="alert">Shadow failed. {shadowError}</p>}<div className="playlist-open-actions"><button disabled={shadowBusy} onClick={() => void shadowAction()}>{shadowBusy ? 'Shadowing…' : 'Shadow playlist'}</button><button onClick={() => onOpen('app')}>Open in Spotify app</button><button onClick={() => onOpen('web')}>Open on Spotify Web</button></div></div> : <>
-    <div ref={scroll} onScroll={readViewport} className="playlist-track-scroll" aria-label={`${playlist.name} tracks`} onClick={(event) => {
+    {playlist.itemsAvailable && shadowError && <p className="shadow-error" role="alert"><Trans>Shadow failed. {shadowError}</Trans></p>}
+    {playlist.shadow && <div className="shadow-status"><span title={shadowHint}>◐ <Trans>Shadow · read-only</Trans> · <Trans>Updated {updated}</Trans>{refreshError ? <> · <Trans>Refresh failed: {refreshError} Cached tracks kept.</Trans></> : ''}</span><button disabled={shadowBusy} onClick={() => void shadowAction()}>{shadowBusy ? <Trans>Refreshing…</Trans> : <Trans comment="Button: update Retune’s copy of the playlist">Refresh shadow</Trans>}</button><button onClick={() => onOpen('app')}><Trans>Open in Spotify</Trans></button></div>}
+    {!playlist.itemsAvailable ? <div className="playlist-unavailable"><strong><Trans>Tracks unavailable in Retune</Trans></strong><span><Trans>Shadow this playlist to cache and play its tracks in Retune. The original stays read-only.</Trans></span>{shadowBusy && <ShadowProgress progress={shadowProgress} />}{shadowError && <p className="shadow-error" role="alert"><Trans>Shadow failed. {shadowError}</Trans></p>}<div className="playlist-open-actions"><button disabled={shadowBusy} onClick={() => void shadowAction()}>{shadowBusy ? <Trans>Shadowing…</Trans> : <Trans comment="Button: keep a copy of this playlist in Retune">Shadow playlist</Trans>}</button><button onClick={() => onOpen('app')}><Trans>Open in Spotify app</Trans></button><button onClick={() => onOpen('web')}><Trans>Open on Spotify Web</Trans></button></div></div> : <>
+    <div ref={scroll} onScroll={readViewport} className="playlist-track-scroll" aria-label={t`${name} tracks`} onClick={(event) => {
       if (event.target !== event.currentTarget && !(event.target as Element).matches('.playlist-end-drop, .playlist-track-window')) return
       setSelected(new Set())
       setSelectionAnchor(undefined)
     }}>
       <div className="playlist-track-table"><div className="playlist-track-header track-header" style={{ gridTemplateColumns: columns }} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
-        <button type="button" aria-label="Restore Spotify playlist order" title="Spotify order · click to restore" className={sortColumn === null ? 'active' : ''} onClick={() => sortRows(null, false)}>#</button>
+        <button type="button" aria-label={t`Restore Spotify playlist order`} title={t`Spotify order · click to restore`} className={sortColumn === null ? 'active' : ''} onClick={() => sortRows(null, false)}>#</button>
         {visibleColumns.map((column) => <button type="button" key={column} data-column={column} className={COLUMN_SPECS[column].numeric ? 'track-number' : ''} onPointerDown={(event) => {
           if (event.button !== 0) return
           headerDragged.current = false
@@ -1712,7 +1772,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           if (headerDragged.current) return
           const wanted = wantedSort.current
           sortRows(column, wanted.column === column && !wanted.desc)
-        }}><span className="track-header-label">{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
+        }}><span className="track-header-label" title={headings[column]}>{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
           event.preventDefault()
           event.stopPropagation()
         }} onDragStart={(event) => {
@@ -1720,7 +1780,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           event.stopPropagation()
         }} /></button>)}
       </div>
-      <div className="playlist-track-window" role="list" aria-label="Playlist tracks" aria-busy={previewing} inert={previewing} style={{ height: rowCount * rowHeight }}>{rowIndices.map(rowIndex => {
+      <div className="playlist-track-window" role="list" aria-label={t`Playlist tracks`} aria-busy={previewing} inert={previewing} style={{ height: rowCount * rowHeight }}>{rowIndices.map(rowIndex => {
         const { track, upstreamIndex } = rows[rowIndex]
         return <div
         key={`${track.uri}-${upstreamIndex}`}
@@ -1728,7 +1788,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         aria-posinset={rowIndex + 1}
         aria-setsize={rowCount}
         data-upstream-index={upstreamIndex}
-        aria-label={`${track.name} by ${track.artist}`}
+        aria-label={label.row.track(track.name, track.artist)}
         data-keyboard-row
         tabIndex={rovingUpstreamIndex === upstreamIndex ? 0 : -1}
         className={`playlist-track-row track-row ${rowIndex % 2 === 0 ? 'alternate' : ''} ${canReorder && !mutating ? 'reorderable' : ''} ${selected.has(upstreamIndex) ? 'selected' : ''} ${insertBefore === upstreamIndex ? 'insert-before' : ''} ${isCurrentTrack(playing, track) ? 'playing' : ''}`}
@@ -1745,7 +1805,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         onDoubleClick={() => playRow(rowIndex)}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
-          if (!event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1) {
+          if (!event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1) {
             const now = performance.now()
             if (now - trackPrefix.current.at > 1000) trackPrefix.current.text = ''
             if (event.key !== ' ' || trackPrefix.current.text) {
@@ -1816,7 +1876,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           const target = dragInsertBefore.current
           const moved = drag.moved
           cancelTrackDrag()
-          if (moved && !range && event.clientX >= event.currentTarget.parentElement!.getBoundingClientRect().left) onError('Select a contiguous block of tracks to reorder.')
+          if (moved && !range && event.clientX >= event.currentTarget.parentElement!.getBoundingClientRect().left) onError(tNow`Select a contiguous block of tracks to reorder.`)
           if (!moved || !range || target === undefined) return
           event.preventDefault()
           suppressTrackClick.current = true
@@ -1830,18 +1890,18 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           if (!selected.has(upstreamIndex)) select(upstreamIndex, event)
           setMenu({ x: event.clientX, y: event.clientY, upstreamIndex })
         }}
-      ><span className="track-number">{upstreamIndex + 1}</span>{visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} facetTitle={headings.genre} playing={isCurrentTrack(playing, track) ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selected.has(upstreamIndex)} onRate={track.id === null ? undefined : onRate.bind(null, track.id)} />)}</div>
+      ><span className="track-number">{upstreamIndex + 1}</span>{visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} label={label} playing={isCurrentTrack(playing, track) ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selected.has(upstreamIndex)} onRate={track.id === null ? undefined : onRate.bind(null, track.id)} />)}</div>
       })}</div></div>
       {canReorder && <div className={`playlist-end-drop ${insertBefore === tracks.length ? 'insert-before' : ''}`} />}
     </div>
     {menu && (menu.upstreamIndex === undefined
       ? <CheckboxMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)} items={customizableColumns.map((column) => ({ key: column, label: headings[column], checked: !hiddenColumns.includes(column), disabled: column === 'name', onChange: (checked) => onHiddenColumns(checked ? hiddenColumns.filter((hidden) => hidden !== column) : [...hiddenColumns, column]) }))} />
       : <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>
-        <button onClick={() => { setSelected(new Set(tracks.map((_, index) => index))); setSelectionAnchor(tracks.length ? 0 : undefined); setMenu(undefined) }}>Select All</button>
-        <button disabled={mutating || !selectedIndices(menu.upstreamIndex).some((index) => tracks[index].id === null)} onClick={() => void addToLibrary(menu.upstreamIndex)}>Add to Library</button>
-        <button onClick={() => addToAnotherPlaylist(menu.upstreamIndex)}>Add to Playlist…</button>
-        <button onClick={() => getInfo(menu.upstreamIndex)}>Get Info</button>
-        {playlist.owned && <button disabled={!canChangePlaylist || mutating} onClick={() => { setMenu(undefined); void remove(menu.upstreamIndex) }}>Remove from Playlist…</button>}
+        <button onClick={() => { setSelected(new Set(tracks.map((_, index) => index))); setSelectionAnchor(tracks.length ? 0 : undefined); setMenu(undefined) }}><Trans>Select All</Trans></button>
+        <button disabled={mutating || !selectedIndices(menu.upstreamIndex).some((index) => tracks[index].id === null)} onClick={() => void addToLibrary(menu.upstreamIndex)}><Trans>Add to Library</Trans></button>
+        <button onClick={() => addToAnotherPlaylist(menu.upstreamIndex)}><Trans>Add to Playlist…</Trans></button>
+        <button onClick={() => getInfo(menu.upstreamIndex)}><Trans>Get Info</Trans></button>
+        {playlist.owned && <button disabled={!canChangePlaylist || mutating} onClick={() => { setMenu(undefined); void remove(menu.upstreamIndex) }}><Trans>Remove from Playlist…</Trans></button>}
       </ContextMenu>)}
     </>}
   </div>
@@ -1854,6 +1914,7 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
   onClose: () => void
   onError: (error: string) => void
 }) {
+  const { t } = useLingui()
   const local = hasLocalTracks(subject)
   const [playlists, setPlaylists] = useState<PlaylistListView[]>([])
   const [busy, setBusy] = useState<Set<string>>(new Set())
@@ -1865,14 +1926,14 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
     let active = true
     spotifyGateway.playlists(subject.kind === 'tracks' ? subject.uris : undefined)
       .then((rows) => active && setPlaylists(rows))
-      .catch(() => active && reportError('Couldn’t load your playlists. Existing playlists are unchanged. Try again.'))
+      .catch(() => active && reportError(tNow`Couldn’t load your playlists. Existing playlists are unchanged. Try again.`))
     return () => { active = false }
   }, [revision, subject])
   const add = async (id: string) => {
     if (!beginPendingEntity(pending.current, id)) return
     setBusy(pendingEntities(pending.current))
     try { await onAdd(id, subject) }
-    catch { onError('Couldn’t confirm adding this selection to the playlist. Refresh Spotify and try again.') }
+    catch { onError(tNow`Couldn’t confirm adding this selection to the playlist. Refresh Spotify and try again.`) }
     finally { pending.current.delete(id); setBusy(pendingEntities(pending.current)) }
   }
   const create = async () => {
@@ -1884,47 +1945,46 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
       setName('')
       setCreating(false)
     } catch {
-      onError('Couldn’t confirm creating the playlist or adding this selection. Refresh Spotify and try again.')
+      onError(tNow`Couldn’t confirm creating the playlist or adding this selection. Refresh Spotify and try again.`)
     } finally {
       pending.current.delete('new')
       setBusy(pendingEntities(pending.current))
     }
   }
   return <ModalDialog className="playlist-popover" labelledBy="add-to-playlist-title" onCancel={onClose} closeOnBackdrop>
-      <header><h2 id="add-to-playlist-title">Add to Playlist</h2><span>{subject.label}</span></header>
-      {local && <p className="playlist-local-hint">{LOCAL_PLAYLIST_HINT}</p>}
+      <header><h2 id="add-to-playlist-title"><Trans>Add to Playlist</Trans></h2><span>{subject.label}</span></header>
+      {local && <p className="playlist-local-hint">{localPlaylistHint()}</p>}
       <div className="playlist-popover-list">{playlists.map((playlist) => <button type="button" key={playlist.id} disabled={local || !playlist.owned || busy.has(playlist.id)} onClick={() => void add(playlist.id)}>
-        <span>{playlist.contains ? '✓' : ''}</span><span>{playlist.owned ? '' : '🌐'}</span><strong>{playlist.name}</strong>{busy.has(playlist.id) ? <small>Adding…</small> : !playlist.owned && <small>{playlist.owner}</small>}
+        <span>{playlist.contains ? '✓' : ''}</span><span>{playlist.owned ? '' : '🌐'}</span><strong>{playlist.name}</strong>{busy.has(playlist.id) ? <small><Trans>Adding…</Trans></small> : !playlist.owned && <small>{playlist.owner}</small>}
       </button>)}</div>
       <footer>{creating
-        ? <input autoFocus aria-label="Playlist name" disabled={busy.has('new')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
+        ? <input autoFocus aria-label={t`Playlist name`} disabled={busy.has('new')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
           if (event.key === 'Enter') void create()
         }} />
-        : <button type="button" className="new-playlist-button" disabled={local} onClick={() => setCreating(true)}>+ New Playlist</button>}
-        <button type="button" className="done-button" onClick={onClose}>Done</button></footer>
+        : <button type="button" className="new-playlist-button" disabled={local} onClick={() => setCreating(true)}>+ <Trans>New Playlist</Trans></button>}
+        <button type="button" className="done-button" onClick={onClose}><Trans>Done</Trans></button></footer>
   </ModalDialog>
 }
 
-function statusTimestamp(value: number | null) {
-  if (value === null) return 'never'
-  return new Date(value * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+function localImportText(status: NonNullable<State['importStatus']>) {
+  if (status === 'importing') return tNow`Importing local files…`
+  const { added, duplicates } = status
+  const failed = formatNumber(status.failureCount)
+  return tNow`Imported ${plural(added, { one: '# track', other: '# tracks' })} (${plural(duplicates, { one: '# duplicate skipped', other: '# duplicates skipped' })}, ${failed} failed)`
 }
 
-function statusDuration(totalSeconds: number) {
-  let seconds = Math.max(0, totalSeconds)
-  const weeks = Math.floor(seconds / 604_800)
-  seconds %= 604_800
-  const days = Math.floor(seconds / 86_400)
-  seconds %= 86_400
-  const hours = Math.floor(seconds / 3_600)
-  seconds %= 3_600
-  const minutes = Math.floor(seconds / 60)
-  const parts: string[] = []
-  if (weeks) parts.push(`${weeks}w`)
-  if (days) parts.push(`${days}d`)
-  if (hours) parts.push(`${hours}h`)
-  if (minutes) parts.push(`${minutes}m`)
-  return parts.slice(0, 3).join(' ') || '<1m'
+const syncedTracks = (count: number) => plural(count, { one: '# track synced', other: '# tracks synced' })
+
+type TotalsUnit = SourceLabels['item'] | 'track'
+
+function libraryTotals(unit: TotalsUnit, count: number, totalSecs: number) {
+  const time = `${Math.floor(totalSecs / 3600)}:${String(Math.floor((totalSecs % 3600) / 60)).padStart(2, '0')}`
+  switch (unit) {
+    case 'song': return tNow`${plural(count, { one: '# song', other: '# songs' })}, ${time} hours`
+    case 'episode': return tNow`${plural(count, { one: '# episode', other: '# episodes' })}, ${time} hours`
+    case 'chapter': return tNow`${plural(count, { one: '# chapter', other: '# chapters' })}, ${time} hours`
+    case 'track': return tNow`${plural(count, { one: '# track', other: '# tracks' })}, ${time} hours`
+  }
 }
 
 // The labels use whole minutes. Elapsed minutes roll over at the boundary,
@@ -1956,31 +2016,37 @@ function useSyncStatusTime({ connected, running, lastFullSync, nextSync, cooldow
   return now
 }
 
-export function StatusBar({ view, counts = view?.counts, unit, browsePending, syncPhase, syncProgress, importStatus, spotifySyncStatus, lastfmImport, onSpotifySync, onLastfmImport, empty }: { view: Pick<BrowseView, 'counts'> | null; counts?: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null; unit: string; browsePending?: boolean; syncPhase?: string; syncProgress?: { tracks: number; fraction: number }; importStatus?: string; spotifySyncStatus: SpotifySyncStatus; lastfmImport: LastFmImportState; onSpotifySync: () => void; onLastfmImport: () => void; empty: boolean }) {
-  const total = counts?.totalSecs ?? 0
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const count = counts?.tracks ?? 0
+export function StatusBar({ view, counts = view?.counts, unit, browsePending, syncPhase, syncProgress, importStatus, spotifySyncStatus, lastfmImport, onSpotifySync, onLastfmImport, empty }: { view: Pick<BrowseView, 'counts'> | null; counts?: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null; unit: TotalsUnit; browsePending?: boolean; syncPhase?: string; syncProgress?: { tracks: number; fraction: number }; importStatus?: State['importStatus']; spotifySyncStatus: SpotifySyncStatus; lastfmImport: LastFmImportState; onSpotifySync: () => void; onLastfmImport: () => void; empty: boolean }) {
+  const { t } = useLingui()
   const sourceWork = lastfmImport.phase === 'downloading' || lastfmImport.phase === 'aggregating'
-  const lastfmLoading = lastfmImport.syncProblem === 'Retune is still loading Last.fm import state.'
-  const progress = importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))
+  const lastfmLoading = lastfmImport.syncProblem?.code === 'lastfm-loading'
   const now = useSyncStatusTime(spotifySyncStatus)
   const cooldown = spotifySyncStatus.cooldown?.deadline ?? 0
   const pausedUntil = cooldown > now ? cooldown : null
 
-  const librarySummary = importStatus ?? (browsePending ? 'Filtering library…' : empty ? 'No library — set up to begin' : counts === null ? 'Track totals unavailable' : `${count.toLocaleString()} ${count === 1 ? unit : `${unit}s`}, ${hours}:${String(minutes).padStart(2, '0')} hours`)
+  const librarySummary = importStatus ? localImportText(importStatus)
+    : browsePending ? t`Filtering library…`
+      : empty ? t`No library — set up to begin`
+        : counts === null ? t`Track totals unavailable`
+          : libraryTotals(unit, counts?.tracks ?? 0, counts?.totalSecs ?? 0)
+  const { lastFullSync, nextSync } = spotifySyncStatus
+  const sinceSync = lastFullSync && formatDuration(now - lastFullSync)
+  const untilSync = nextSync && formatDuration(nextSync - now)
+  const pause = pausedUntil && formatDuration(pausedUntil - now)
+  const pauseEnd = pausedUntil && formatMoment(pausedUntil)
   const spotifySegment = spotifySyncStatus.running
-    ? <span className="sync-status status-spotify"><span>⟳ {syncPhase ?? 'Syncing from Spotify…'}</span>{syncProgress && <><progress className="sync-meter" max={1} value={syncProgress.fraction} /><span>{syncProgress.tracks} tracks synced</span></>}</span>
+    ? <span className="sync-status status-spotify"><span>⟳ {syncPhase ?? t`Syncing from Spotify…`}</span>{syncProgress && <><progress className="sync-meter" max={1} value={syncProgress.fraction} /><span>{syncedTracks(syncProgress.tracks)}</span></>}</span>
     : spotifySyncStatus.connected
-      ? <span className="status-spotify">Last sync: {spotifySyncStatus.lastFullSync ? statusDuration(now - spotifySyncStatus.lastFullSync) : 'never'} · {pausedUntil
-        ? <span title={`Spotify is limiting requests until ${statusTimestamp(pausedUntil)}`}>Sync available in {statusDuration(pausedUntil - now)}</span>
-        : <>Next sync: {spotifySyncStatus.nextSync ? statusDuration(spotifySyncStatus.nextSync - now) : 'not scheduled'}</>} · <button type="button" className="status-sync-link" disabled={pausedUntil !== null} onClick={onSpotifySync}>Sync now</button></span>
-      : <span className="status-spotify">Spotify disconnected</span>
+      ? <span className="status-spotify"><span className="status-facts">{sinceSync ? t`Last sync: ${sinceSync}` : t`Last sync: never`} · {pausedUntil
+        ? <span title={t`Spotify is limiting requests until ${pauseEnd}`}>{t`Sync available in ${pause}`}</span>
+        : untilSync ? t`Next sync: ${untilSync}` : t`Next sync: not scheduled`}</span><span> · </span><button type="button" className="status-sync-link" disabled={pausedUntil !== null} onClick={onSpotifySync}><Trans>Sync now</Trans></button></span>
+      : <span className="status-spotify"><Trans>Spotify disconnected</Trans></span>
+  const plays = lastfmImport.matchedScrobbles ?? 0
   const lastfmSegment = sourceWork
-    ? <span className="status-lastfm">{importStatusText(lastfmImport.phase, lastfmImport.username)} · {progress}</span>
-    : lastfmImport.syncing ? <span className="status-lastfm">⟳ Syncing Last.fm plays…</span>
-      : lastfmLoading ? <span className="status-lastfm">⟳ Loading Last.fm…</span>
-      : <span className="status-lastfm">{lastfmImport.syncProblem ? '⚠' : '♪'} {(lastfmImport.matchedScrobbles ?? 0).toLocaleString()} plays <button type="button" className="status-import-link" onClick={onLastfmImport}>matched</button> from Last.fm</span>
+    ? <span className="status-lastfm">{importStatusText(lastfmImport.phase, lastfmImport.username)} · {importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))}</span>
+    : lastfmImport.syncing ? <span className="status-lastfm">⟳ <Trans>Syncing Last.fm plays…</Trans></span>
+      : lastfmLoading ? <span className="status-lastfm">⟳ <Trans>Loading Last.fm…</Trans></span>
+      : <span className="status-lastfm">{lastfmImport.syncProblem ? '⚠' : '♪'} <Trans><Plural value={plays} one="# play" other="# plays" /> <button type="button" className="status-import-link" onClick={onLastfmImport}>matched</button> from Last.fm</Trans></span>
   return <footer className="status-bar">{spotifySegment}<span className="status-library" role={browsePending ? 'status' : undefined}>{librarySummary}</span>{lastfmSegment}</footer>
 }
 

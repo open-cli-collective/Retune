@@ -1,6 +1,7 @@
 #[cfg(test)]
 use retune_spotify::client::{SpotifyClient, Transport};
 
+use crate::message::{MessageCode, UserMessage};
 use crate::store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState};
 
 use crate::lastfm::review::model::{ApplyFailure, ApplyFailureCode};
@@ -36,20 +37,10 @@ impl MembershipStore for FsSpotifyLibraryStore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SpotifyActionFailureKind {
-    RateLimited,
-    QuotaExhausted,
-    Other,
-}
-
 #[derive(Debug)]
 pub struct SpotifyActionFailure {
-    pub kind: SpotifyActionFailureKind,
-    pub message: String,
+    pub message: UserMessage,
     pub endpoint_family: Option<String>,
-    pub retry_at: Option<u64>,
-    pub ambiguous_outcome: bool,
     pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -66,25 +57,22 @@ pub fn record_cooldown(
 }
 
 impl SpotifyActionFailure {
-    pub fn other(message: impl Into<String>) -> Self {
+    pub fn other(message: impl Into<UserMessage>) -> Self {
         Self {
-            kind: SpotifyActionFailureKind::Other,
             message: message.into(),
             endpoint_family: None,
-            retry_at: None,
-            ambiguous_outcome: false,
             source: None,
         }
     }
 
-    pub fn into_message(self) -> String {
+    pub fn into_message(self) -> UserMessage {
         self.message
     }
 }
 
 impl std::fmt::Display for SpotifyActionFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+        self.message.fmt(formatter)
     }
 }
 
@@ -102,14 +90,23 @@ impl From<String> for SpotifyActionFailure {
     }
 }
 
+impl From<UserMessage> for SpotifyActionFailure {
+    fn from(message: UserMessage) -> Self {
+        Self::other(message)
+    }
+}
+
 impl From<store::StoreError> for SpotifyActionFailure {
     fn from(error: store::StoreError) -> Self {
         Self {
-            kind: SpotifyActionFailureKind::Other,
-            message: error.to_string(),
+            message: match error {
+                store::StoreError::Io(ref io) => {
+                    io.get_ref().and_then(|inner| inner.downcast_ref()).cloned()
+                }
+                _ => None,
+            }
+            .unwrap_or_else(|| MessageCode::ChangeNotSaved.saying(error.to_string())),
             endpoint_family: None,
-            retry_at: None,
-            ambiguous_outcome: false,
             source: Some(Box::new(error)),
         }
     }
@@ -117,67 +114,24 @@ impl From<store::StoreError> for SpotifyActionFailure {
 
 impl From<SpotifyActionFailure> for ApplyFailure {
     fn from(failure: SpotifyActionFailure) -> Self {
-        let code = match failure.kind {
-            SpotifyActionFailureKind::RateLimited => ApplyFailureCode::SpotifyRateLimited,
-            SpotifyActionFailureKind::QuotaExhausted => ApplyFailureCode::SpotifyQuotaExhausted,
-            SpotifyActionFailureKind::Other => ApplyFailureCode::ApplyFailed,
+        let (code, retry_at) = match failure.message.reason {
+            MessageCode::SpotifyLimited {
+                quota_exhausted: false,
+                resume_at,
+            } => (ApplyFailureCode::SpotifyRateLimited, resume_at),
+            MessageCode::SpotifyLimited {
+                quota_exhausted: true,
+                resume_at,
+            } => (ApplyFailureCode::SpotifyQuotaExhausted, resume_at),
+            _ => (ApplyFailureCode::ApplyFailed, None),
         };
         Self {
             code,
-            message: failure.message,
             endpoint_family: failure.endpoint_family,
-            retry_at: failure.retry_at,
-            ambiguous_outcome: failure.ambiguous_outcome,
+            retry_at,
+            ambiguous_outcome: failure.message.reason == MessageCode::SpotifyChangeUncertain,
+            message: failure.message.into(),
         }
-    }
-}
-
-struct SpotifyActionCooldown {
-    endpoint: String,
-    kind: store::CooldownKind,
-    deadline: u64,
-}
-
-fn classify_spotify_action_error(
-    error: &retune_spotify::Error,
-    now: u64,
-) -> (
-    SpotifyActionFailureKind,
-    Option<u64>,
-    Option<SpotifyActionCooldown>,
-) {
-    match error {
-        retune_spotify::Error::RateLimited {
-            endpoint,
-            retry_after_secs,
-        } => {
-            let deadline = now.saturating_add(*retry_after_secs);
-            (
-                SpotifyActionFailureKind::RateLimited,
-                Some(deadline),
-                Some(SpotifyActionCooldown {
-                    endpoint: endpoint.clone(),
-                    kind: store::CooldownKind::Transient,
-                    deadline,
-                }),
-            )
-        }
-        retune_spotify::Error::QuotaExceeded {
-            endpoint,
-            retry_after_secs,
-        } => {
-            let deadline = retry_after_secs.map(|seconds| now.saturating_add(seconds));
-            (
-                SpotifyActionFailureKind::QuotaExhausted,
-                deadline,
-                deadline.map(|deadline| SpotifyActionCooldown {
-                    endpoint: endpoint.clone(),
-                    kind: store::CooldownKind::Quota,
-                    deadline,
-                }),
-            )
-        }
-        _ => (SpotifyActionFailureKind::Other, None, None),
     }
 }
 
@@ -186,28 +140,30 @@ fn spotify_action_failure(
     error: retune_spotify::Error,
     now: u64,
 ) -> SpotifyActionFailure {
-    let (kind, retry_at, cooldown) = classify_spotify_action_error(&error, now);
-    let endpoint_family = error
-        .endpoint()
-        .map(retune_spotify::client::endpoint_family);
-    let ambiguous_outcome = error.ambiguous_outcome();
-    if let Some(cooldown) = cooldown {
-        if let Err(persist_error) = record_cooldown(
-            cooldown_store,
-            &cooldown.endpoint,
-            cooldown.kind,
-            cooldown.deadline,
-            now,
-        ) {
+    let message = UserMessage::from_spotify(&error, now);
+    if let (
+        MessageCode::SpotifyLimited {
+            quota_exhausted,
+            resume_at: Some(deadline),
+        },
+        Some(endpoint),
+    ) = (&message.reason, error.endpoint())
+    {
+        let kind = if *quota_exhausted {
+            store::CooldownKind::Quota
+        } else {
+            store::CooldownKind::Transient
+        };
+        if let Err(persist_error) = record_cooldown(cooldown_store, endpoint, kind, *deadline, now)
+        {
             log::warn!("Could not persist Spotify action cooldown: {persist_error}");
         }
     }
     SpotifyActionFailure {
-        kind,
-        message: error.to_string(),
-        endpoint_family,
-        retry_at,
-        ambiguous_outcome,
+        message,
+        endpoint_family: error
+            .endpoint()
+            .map(retune_spotify::client::endpoint_family),
         source: Some(Box::new(error)),
     }
 }
@@ -257,27 +213,34 @@ mod action_tests;
 mod tests {
     use super::*;
 
+    fn quota(resume_at: Option<u64>) -> MessageCode {
+        MessageCode::SpotifyLimited {
+            quota_exhausted: true,
+            resume_at,
+        }
+    }
+
     #[test]
-    fn spotify_action_classification_preserves_typed_kind_and_supplied_deadline() {
-        let quota = retune_spotify::Error::QuotaExceeded {
-            endpoint: "/me/library".into(),
-            retry_after_secs: Some(120),
+    fn a_quota_is_only_remembered_with_the_deadline_spotify_gave() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsCooldownStore::new(directory.path());
+        let failure = |retry_after_secs| {
+            let error = retune_spotify::Error::QuotaExceeded {
+                endpoint: "/me/library".into(),
+                retry_after_secs,
+            };
+            spotify_action_failure(&store, error, 1_000).message.reason
         };
-        let (kind, retry_at, cooldown) = classify_spotify_action_error(&quota, 1_000);
-        assert_eq!(kind, SpotifyActionFailureKind::QuotaExhausted);
-        assert_eq!(retry_at, Some(1_120));
-        let cooldown = cooldown.unwrap();
-        assert_eq!(cooldown.endpoint, "/me/library");
-        assert_eq!(cooldown.kind, crate::store::CooldownKind::Quota);
-        assert_eq!(cooldown.deadline, 1_120);
-        let unknown = retune_spotify::Error::QuotaExceeded {
-            endpoint: "/me/library".into(),
-            retry_after_secs: None,
-        };
-        let (kind, retry_at, cooldown) = classify_spotify_action_error(&unknown, 1_000);
-        assert_eq!(kind, SpotifyActionFailureKind::QuotaExhausted);
-        assert_eq!(retry_at, None);
-        assert!(cooldown.is_none());
+        assert_eq!(failure(None), quota(None));
+        assert!(store.cooldowns(1_000).unwrap().is_empty());
+        assert_eq!(failure(Some(120)), quota(Some(1_120)));
+        assert_eq!(
+            store.effective_cooldown(1_000).unwrap(),
+            Some(store::Cooldown {
+                kind: store::CooldownKind::Quota,
+                deadline: 1_120,
+            })
+        );
     }
 
     #[test]
@@ -296,8 +259,13 @@ mod tests {
             1_000,
         );
 
-        assert_eq!(failure.kind, SpotifyActionFailureKind::RateLimited);
-        assert_eq!(failure.retry_at, Some(1_017));
+        assert_eq!(
+            failure.message.reason,
+            MessageCode::SpotifyLimited {
+                quota_exhausted: false,
+                resume_at: Some(1_017),
+            }
+        );
     }
 
     #[test]
@@ -316,7 +284,7 @@ mod tests {
         );
 
         assert_eq!(failure.endpoint_family.as_deref(), Some("/me/tracks"));
-        assert!(failure.ambiguous_outcome);
         assert!(std::error::Error::source(&failure).is_some());
+        assert!(ApplyFailure::from(failure).ambiguous_outcome);
     }
 }

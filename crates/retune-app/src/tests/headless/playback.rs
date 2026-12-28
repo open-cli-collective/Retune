@@ -1,6 +1,7 @@
 //! Real controller, empty in-memory credentials and no physical output.
 use crate::{
     library::{BrowseSnapshot, LibrarySession},
+    message::{MessageCode, UserMessage},
     playback::{
         ListeningFact, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackBackend,
         PlaybackDurableEffect, PlaybackEffect, PlaybackEffects, PlaybackRequests, PlaybackSources,
@@ -26,10 +27,10 @@ impl PlaybackSources for NativeSources<'_> {
     fn library(&self) -> BrowseSnapshot {
         self.library.browse_snapshot(None)
     }
-    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage> {
         Ok(self.playlist.clone().into_cache())
     }
-    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, UserMessage> {
         if id != "offline" {
             return Err("No access to playlist".into());
         }
@@ -45,7 +46,7 @@ pub async fn exercise(
     library: &LibrarySession,
     selection: LibraryQueue,
     row: usize,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let session = Arc::new(SpotifySession::default());
     let tokens: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::default());
     let tokens = Arc::new(CachedTokenStore::new(tokens));
@@ -170,7 +171,7 @@ pub async fn exercise(
     tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(event) = rx.recv().await {
             if let PlaybackEffect::OperationError { message: error, .. } = event {
-                return if error.contains("unavailable") {
+                return if matches!(error.reason, MessageCode::TrackUnavailable { .. }) {
                     Ok(())
                 } else {
                     Err(error)
@@ -192,7 +193,7 @@ async fn exercise_requests(
     selection: LibraryQueue,
     row: usize,
     track: &SnapshotTrack,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let sources = requests.sources;
     let rows = sources.library.snapshot().tracks();
     let player = requests.player;
@@ -306,7 +307,7 @@ async fn exercise_requests(
 
 // No audio is played. Feed a known pair to the same ordered persistence worker
 // the desktop uses, with a small in-memory library in place of its disk store.
-async fn simulate_completion(track: SnapshotTrack) -> Result<(), String> {
+async fn simulate_completion(track: SnapshotTrack) -> Result<(), UserMessage> {
     use retune_core::{model::NewTrack, Library};
     let mut library = Library::new();
     library.add(NewTrack {

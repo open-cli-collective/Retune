@@ -8,7 +8,7 @@ async fn reconcile<P: MediaProvider, S: OverlayStore>(
     library: &mut Library,
     store: &S,
     first_sync: bool,
-    mut progress: impl FnMut(&str) + Send,
+    mut progress: impl FnMut(LibraryKind) + Send,
 ) -> Result<(), String> {
     let (candidate, _) =
         working_snapshot(provider, library, first_sync, &mut progress, &|_| {}).await?;
@@ -19,7 +19,7 @@ async fn working_snapshot<P: MediaProvider>(
     provider: &P,
     current: &Library,
     first_sync: bool,
-    progress: impl FnMut(&str) + Send,
+    progress: impl FnMut(LibraryKind) + Send,
     on_batch: &(dyn Fn(&SyncBatch) + Send + Sync),
 ) -> Result<(Library, SnapshotOutcome), String> {
     let mut outcome = snapshot(provider, progress, &|batch| on_batch(&batch)).await?;
@@ -420,10 +420,10 @@ mod tests {
             quota_exhausted: false,
         };
         let store = RecordingStore::default();
-        let mut phases: Vec<String> = vec![];
+        let mut phases: Vec<LibraryKind> = vec![];
 
         reconcile(&provider, &mut library, &store, true, |phase| {
-            phases.push(phase.into())
+            phases.push(phase)
         })
         .await
         .unwrap();
@@ -438,7 +438,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(store.0.lock().unwrap().len(), 2);
-        assert_eq!(phases.len(), LibraryKind::ALL.len());
+        assert_eq!(phases, LibraryKind::ALL);
         assert!(library
             .tracks()
             .iter()

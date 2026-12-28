@@ -1,5 +1,6 @@
 //! Spotify's side of the library, playlists and settings.
 use super::spotify_sync::album_page_view;
+use crate::message::MessageCode;
 use crate::{
     restore_latch,
     spotify_actions::album_id,
@@ -44,7 +45,7 @@ async fn artist_albums_outcome<T: Transport>(
     offset: u32,
     now: u64,
     display_now: chrono::DateTime<chrono::Local>,
-) -> Result<ArtistAlbumsPage, String> {
+) -> Result<ArtistAlbumsPage, crate::message::UserMessage> {
     browse::artist_releases(
         provider,
         cooldown_store,
@@ -62,7 +63,11 @@ async fn startup_file_recovery_preserves_corrupt_evidence() {
     std::fs::write(dir.path().join("library.json"), "invalid library").unwrap();
     let loaded = load(dir.path().to_path_buf()).await.unwrap();
     assert!(loaded.library.tracks().is_empty());
-    assert!(loaded.recovery_notice.is_some());
+    let notice = loaded.recovery_notice.unwrap();
+    let MessageCode::LibraryDamaged { moved_to } = notice.reason else {
+        panic!("{notice}");
+    };
+    assert!(std::path::Path::new(&moved_to).exists());
     assert!(std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(Result::ok)
@@ -361,6 +366,13 @@ fn playlist_client(responses: impl IntoIterator<Item = Response>) -> SpotifyClie
     fake_client(responses, &auth::SCOPES)
 }
 
+fn quota_until(resume_at: Option<u64>) -> MessageCode {
+    MessageCode::SpotifyLimited {
+        quota_exhausted: true,
+        resume_at,
+    }
+}
+
 #[tokio::test]
 async fn artist_albums_reports_persisted_quota_cooldown() {
     let dir = tempfile::tempdir().unwrap();
@@ -380,7 +392,7 @@ async fn artist_albums_reports_persisted_quota_cooldown() {
         .await
         .unwrap_err();
 
-    assert!(error.contains("quota is still exhausted"));
+    assert_eq!(error.reason, quota_until(Some(200)));
     assert!(client.transport().requests().is_empty());
     assert_eq!(
         store.cooldowns(100).unwrap()[store::GLOBAL_QUOTA_KEY].kind,
@@ -398,8 +410,7 @@ async fn artist_albums_persists_live_quota_deadline() {
         .await
         .unwrap_err();
 
-    assert!(error.contains("quota is exhausted; try artist albums again"));
-    assert!(!error.contains("still exhausted"));
+    assert_eq!(error.reason, quota_until(Some(220)));
     assert_eq!(
         store.cooldowns(100).unwrap()[store::GLOBAL_QUOTA_KEY],
         store::Cooldown {
@@ -419,7 +430,7 @@ async fn artist_albums_does_not_invent_live_quota_deadline() {
         .await
         .unwrap_err();
 
-    assert!(error.contains("after Spotify resets it"));
+    assert_eq!(error.reason, quota_until(None));
     assert!(store.cooldowns(100).unwrap().is_empty());
 }
 

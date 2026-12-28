@@ -5,7 +5,7 @@ use retune_app::api::{
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportApplyFinished, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportQueuePage, ImportQueueRequest, ImportQueueWindow,
     ImportStateView, ReviewAction, ReviewBatchKey, ReviewControls, ReviewReceipt, SyncStatus,
-    LASTFM_QUEUE_PAGE_LIMIT,
+    UserMessage, LASTFM_QUEUE_PAGE_LIMIT,
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -46,20 +46,26 @@ pub(crate) async fn lastfm_sync_status(app: tauri::AppHandle) -> SyncStatus {
 }
 
 #[tauri::command]
-pub(crate) async fn sync_lastfm_plays(app: tauri::AppHandle) -> Result<ImportStateView, String> {
+pub(crate) async fn sync_lastfm_plays(
+    app: tauri::AppHandle,
+) -> Result<ImportStateView, UserMessage> {
     app.state::<crate::AppState>().services.sync_plays().await
 }
 
-pub(crate) fn build_importer_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    WebviewWindowBuilder::new(app, "lastfm-importer", WebviewUrl::App("index.html".into()))
-        .title("Last.fm importer")
-        .inner_size(1320.0, 840.0)
-        .resizable(true)
-        .build()
+pub(crate) fn build_importer_window(
+    app: &tauri::AppHandle,
+    language: Option<&str>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let window =
+        WebviewWindowBuilder::new(app, "lastfm-importer", WebviewUrl::App("index.html".into()))
+            .title(text!("title-importer"))
+            .inner_size(1320.0, 840.0)
+            .resizable(true);
+    crate::language::tell(window, language).build()
 }
 
 #[tauri::command]
-pub(crate) async fn open_lastfm_importer(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) async fn open_lastfm_importer(app: tauri::AppHandle) -> Result<(), UserMessage> {
     let services = std::sync::Arc::clone(&app.state::<crate::AppState>().services);
     services.set_importer_open(true);
     if let Some(window) = app.get_webview_window("lastfm-importer") {
@@ -67,15 +73,18 @@ pub(crate) async fn open_lastfm_importer(app: tauri::AppHandle) -> Result<(), St
         window.set_focus().map_err(|error| error.to_string())?;
         return Ok(());
     }
-    let result = build_importer_window(&app);
+    let result = build_importer_window(&app, services.settings().language.as_deref());
     if result.is_err() && app.get_webview_window("lastfm-importer").is_none() {
         services.set_importer_open(false);
     }
-    result.map(|_| ()).map_err(|error| error.to_string())
+    result.map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
-pub(crate) async fn lastfm_import_state(app: tauri::AppHandle) -> Result<ImportStateView, String> {
+pub(crate) async fn lastfm_import_state(
+    app: tauri::AppHandle,
+) -> Result<ImportStateView, UserMessage> {
     app.state::<crate::AppState>().services.import_state().await
 }
 
@@ -92,17 +101,13 @@ pub(crate) async fn lastfm_import_queue(
     cursor: Option<usize>,
     limit: Option<usize>,
     view: Option<ImportQueueRequest>,
-) -> Result<QueueResponse, String> {
+) -> Result<QueueResponse, UserMessage> {
     let cursor = cursor.unwrap_or_default();
     let limit = limit.unwrap_or(LASTFM_QUEUE_PAGE_LIMIT);
     let state = app.state::<crate::AppState>();
     if let Some(request) = view {
-        let opening = matches!(request, ImportQueueRequest::Open { .. });
         if let Some(window) = state.services.import_queue_window(request).await? {
             return Ok(QueueResponse::Window(window));
-        }
-        if !opening {
-            return Err("Last.fm queue snapshot expired.".into());
         }
     }
     state
@@ -119,7 +124,7 @@ pub(crate) async fn lastfm_import_page(
     artist: String,
     album: String,
     prepare_only: Option<bool>,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .import_page(
@@ -137,7 +142,7 @@ pub(crate) async fn lastfm_import_page(
 pub(crate) async fn lastfm_import_combine_batches(
     app: tauri::AppHandle,
     batch_ids: Vec<u32>,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .combine_import_batches(&batch_ids)
@@ -151,7 +156,7 @@ pub(crate) async fn lastfm_import_rename_batch(
     artist: String,
     album: String,
     name: String,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<crate::AppState>()
         .services
         .rename_import_batch(
@@ -172,7 +177,7 @@ pub(crate) async fn lastfm_import_review(
     action: ReviewAction,
     artist: String,
     album: String,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .review_import_batch(
@@ -193,7 +198,7 @@ pub(crate) async fn lastfm_import_options(
     artist: String,
     album: String,
     options: ReviewControls,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<crate::AppState>()
         .services
         .set_import_options(
@@ -212,7 +217,7 @@ pub(crate) async fn lastfm_import_count_mode(
     app: tauri::AppHandle,
     target_uri: String,
     mode: CountMode,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .set_import_count_mode(&target_uri, mode)
@@ -223,7 +228,7 @@ pub(crate) async fn lastfm_import_count_mode(
 pub(crate) async fn lastfm_import_search_terms(
     app: tauri::AppHandle,
     show: bool,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .show_import_search_terms(show)
@@ -236,7 +241,7 @@ pub(crate) async fn lastfm_import_select_match(
     batch_id: u32,
     id: String,
     uri: String,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .select_import_matches(batch_id, vec![ImportMatchSelection { id, uri }])
@@ -248,7 +253,7 @@ pub(crate) async fn lastfm_import_select_matches(
     app: tauri::AppHandle,
     batch_id: u32,
     selections: Vec<ImportMatchSelection>,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .select_import_matches(batch_id, selections)
@@ -261,7 +266,7 @@ pub(crate) async fn lastfm_import_collection_search_albums(
     batch_id: u32,
     artist: String,
     query: String,
-) -> Result<Vec<CollectionAlbumCandidate>, String> {
+) -> Result<Vec<CollectionAlbumCandidate>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .search_import_albums(batch_id, &artist, &query)
@@ -274,7 +279,7 @@ pub(crate) async fn lastfm_import_collection_preview_album(
     batch_id: u32,
     artist: String,
     uri: String,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .try_import_album(batch_id, &artist, &uri, false)
@@ -287,7 +292,7 @@ pub(crate) async fn lastfm_import_collection_add_album(
     batch_id: u32,
     artist: String,
     uri: String,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .try_import_album(batch_id, &artist, &uri, true)
@@ -300,7 +305,7 @@ pub(crate) async fn lastfm_import_collection_remove_album(
     batch_id: u32,
     artist: String,
     uri: String,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .remove_import_album(batch_id, &artist, &uri)
@@ -314,7 +319,7 @@ pub(crate) async fn lastfm_import_collection_set_album_import(
     artist: String,
     uri: String,
     enabled: bool,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .set_import_album_included(batch_id, &artist, &uri, enabled)
@@ -327,7 +332,7 @@ pub(crate) async fn lastfm_import_change_track(
     batch_id: u32,
     id: String,
     query: String,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .change_import_track(batch_id, &id, &query)
@@ -342,7 +347,7 @@ pub(crate) async fn lastfm_import_change_album(
     query: String,
     webview: tauri::Webview,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     let preview = preview.map(|id| id.channel_on(webview));
     app.state::<crate::AppState>()
         .services
@@ -360,7 +365,7 @@ pub(crate) async fn lastfm_import_activate_collection(
     batch_id: u32,
     artist: String,
     album: String,
-) -> Result<Option<ImportPageView>, String> {
+) -> Result<Option<ImportPageView>, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .activate_import_collection(ReviewBatchKey {
@@ -383,7 +388,7 @@ pub(crate) async fn lastfm_import_apply(
     archive_remainder: bool,
     options: ReviewControls,
     next: Option<ReviewBatchKey>,
-) -> Result<ReviewReceipt, String> {
+) -> Result<ReviewReceipt, UserMessage> {
     let state = app.state::<crate::AppState>();
     state
         .services
@@ -406,7 +411,7 @@ pub(crate) async fn lastfm_import_apply(
 pub(crate) async fn lastfm_import_retry_apply(
     app: tauri::AppHandle,
     batch_id: u32,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     let state = app.state::<crate::AppState>();
     state.services.retry_import(batch_id).await
 }
@@ -414,7 +419,7 @@ pub(crate) async fn lastfm_import_retry_apply(
 #[tauri::command]
 pub(crate) async fn lastfm_import_prepare_accept_all(
     app: tauri::AppHandle,
-) -> Result<AcceptAllSummary, String> {
+) -> Result<AcceptAllSummary, UserMessage> {
     app.state::<crate::AppState>()
         .services
         .prepare_accept_all()
@@ -424,7 +429,7 @@ pub(crate) async fn lastfm_import_prepare_accept_all(
 #[tauri::command]
 pub(crate) async fn lastfm_import_accept_all(
     app: tauri::AppHandle,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     let state = app.state::<crate::AppState>();
     state.services.accept_all_imports().await
 }
@@ -433,7 +438,7 @@ pub(crate) async fn lastfm_import_accept_all(
 pub(crate) async fn start_lastfm_import(
     app: tauri::AppHandle,
     defaults: Option<ImportDefaults>,
-) -> Result<ImportStateView, String> {
+) -> Result<ImportStateView, UserMessage> {
     let state = app.state::<crate::AppState>();
     state.services.start_import(defaults).await
 }

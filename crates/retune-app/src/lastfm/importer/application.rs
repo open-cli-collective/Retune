@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use super::model::{ApplyFailure, ApplyPlan};
 #[cfg(test)]
-use super::model::{ApplyFailureCode, ImportQueueItem};
+use super::model::ImportQueueItem;
+use super::model::{ApplyFailure, ApplyPlan};
 use super::{
     apply::{apply_page, commit_apply_plan, run_apply_upstream_effect, save_limit},
     apply_frozen_mappings, current_account_binding, ensure_import_readable, lastfm_username,
@@ -12,7 +12,10 @@ use super::{
     ReviewAction, ReviewBatchKey, ReviewControls, Service,
 };
 
-use crate::lastfm::deferred::{self, SaveHost, UpstreamHost};
+use crate::{
+    lastfm::deferred::{self, SaveHost, UpstreamHost},
+    message::{MessageCode, UserMessage},
+};
 
 pub struct UseCases<'a, Provider, Connected> {
     service: &'a Arc<Service>,
@@ -37,25 +40,25 @@ pub struct Owners<'a> {
 
 impl<Provider, Connected> crate::lastfm::service::ImportHost for UseCases<'_, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String>,
-    Connected: Fn() -> Result<bool, String>,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, UserMessage>,
+    Connected: Fn() -> Result<bool, UserMessage>,
 {
     type Guard = super::RunnerGuard;
     type View = ImportStateView;
 
-    async fn user(&self) -> Result<String, String> {
+    async fn user(&self) -> Result<String, UserMessage> {
         lastfm_username(self.lastfm).await
     }
     async fn view(&self) -> ImportStateView {
         self.service.state().await
     }
-    async fn history_cutoff(&self, user: &str) -> Result<u64, String> {
+    async fn history_cutoff(&self, user: &str) -> Result<u64, UserMessage> {
         crate::lastfm::importer::history_cutoff(self.settings, user).await
     }
     async fn owner(&self) -> Option<super::service::ImportOwnerPhase> {
         self.service.owner_phase().await
     }
-    async fn verify_owner(&self) -> Result<bool, String> {
+    async fn verify_owner(&self) -> Result<bool, UserMessage> {
         let Some(owner) = self.service.owner_phase().await else {
             return Ok(true);
         };
@@ -66,7 +69,7 @@ where
         user: &str,
         cutoff: u64,
         defaults: Option<ImportDefaults>,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         self.service.start_or_resume(user, cutoff, defaults).await
     }
     fn claim_history(&self) -> Option<Self::Guard> {
@@ -75,7 +78,7 @@ where
     fn claim_sync(&self) -> Option<Self::Guard> {
         self.service.claim_sync_runner()
     }
-    async fn set_problem(&self, problem: Option<String>) -> Result<(), String> {
+    async fn set_problem(&self, problem: Option<UserMessage>) -> Result<(), UserMessage> {
         set_sync_problem(self.service, problem).await
     }
     async fn apply_pending(&self) -> bool {
@@ -90,13 +93,13 @@ where
             .await
             && super::cached_spotify_account(self.membership).is_none()
     }
-    fn connected(&self) -> Result<bool, String> {
+    fn connected(&self) -> Result<bool, UserMessage> {
         (self.connected)()
     }
-    async fn recover_identity(&self) -> Result<(), String> {
+    async fn recover_identity(&self) -> Result<(), UserMessage> {
         super::incremental::recover_sync_identity(self.membership, &self.provider).await
     }
-    async fn reconcile(&self, user: &str) -> Result<(), String> {
+    async fn reconcile(&self, user: &str) -> Result<(), UserMessage> {
         run_incremental_sync(
             self.library,
             self.membership,
@@ -113,12 +116,12 @@ const ACCOUNT_CHANGED: &str =
 
 impl<Provider, Connected> SaveHost for UseCases<'_, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String> + Sync,
-    Connected: Fn() -> Result<bool, String> + Sync,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, UserMessage> + Sync,
+    Connected: Fn() -> Result<bool, UserMessage> + Sync,
 {
     type Account = crate::spotify_membership::SpotifyMembershipGuard;
 
-    fn limit(&self) -> Result<Option<ApplyFailure>, String> {
+    fn limit(&self) -> Result<Option<ApplyFailure>, UserMessage> {
         save_limit(self.cooldown_store)
     }
     async fn save(
@@ -145,8 +148,8 @@ where
 
 impl<Provider, Connected> UpstreamHost for UseCases<'_, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String> + Sync,
-    Connected: Fn() -> Result<bool, String> + Sync,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, UserMessage> + Sync,
+    Connected: Fn() -> Result<bool, UserMessage> + Sync,
 {
     type Review = super::service::SessionSnapshot;
 
@@ -159,7 +162,7 @@ where
             .await
             .map(drop)
     }
-    async fn review(&self) -> Result<Option<Self::Review>, String> {
+    async fn review(&self) -> Result<Option<Self::Review>, UserMessage> {
         self.service.snapshot_for_work().await
     }
     fn now(&self) -> u64 {
@@ -169,8 +172,8 @@ where
 
 impl<'a, Provider, Connected> UseCases<'a, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String>,
-    Connected: Fn() -> Result<bool, String>,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, UserMessage>,
+    Connected: Fn() -> Result<bool, UserMessage>,
 {
     pub fn new(owners: Owners<'a>, provider: Provider, connected: Connected) -> Self {
         Self {
@@ -192,7 +195,7 @@ where
         self
     }
 
-    async fn readable(&self) -> Result<bool, String> {
+    async fn readable(&self) -> Result<bool, UserMessage> {
         if !self.service.is_hydrated() || !self.lastfm.is_hydrated() {
             return Ok(false);
         }
@@ -207,14 +210,14 @@ where
         page
     }
 
-    pub async fn state(&self, now: u64) -> Result<ImportStateView, String> {
+    pub async fn state(&self, now: u64) -> Result<ImportStateView, UserMessage> {
         let loading = !self.service.is_hydrated() || !self.lastfm.is_hydrated();
         if !loading && self.service.has_session().await {
             let _ = self.readable().await?;
         }
         let mut view = self.service.state().await;
         if loading && view.sync_problem.is_none() {
-            view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
+            view.sync_problem = Some(MessageCode::LastfmLoading.into());
         }
         if view.phase.is_none() {
             view.username = lastfm_username(self.lastfm).await.ok();
@@ -229,7 +232,7 @@ where
     pub async fn queue_view(
         &self,
         request: super::QueueRequest,
-    ) -> Result<Option<super::QueueWindow>, String> {
+    ) -> Result<Option<super::QueueWindow>, UserMessage> {
         if !self.readable().await? {
             return Ok(None);
         }
@@ -243,7 +246,7 @@ where
         self.service.queue_view(request, cooldown).await
     }
 
-    pub async fn queue(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, String> {
+    pub async fn queue(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, UserMessage> {
         if !self.readable().await? {
             if cursor != 0 {
                 return Err("Last.fm import queue cursor is out of range.".into());
@@ -267,7 +270,7 @@ where
     pub async fn page(
         &self,
         key: ReviewBatchKey,
-    ) -> Result<(Option<ImportPageView>, bool, bool), String> {
+    ) -> Result<(Option<ImportPageView>, bool, bool), UserMessage> {
         self.detail(key, super::DetailIntent::Open).await
     }
 
@@ -275,7 +278,7 @@ where
         &self,
         key: ReviewBatchKey,
         intent: super::DetailIntent,
-    ) -> Result<(Option<ImportPageView>, bool, bool), String> {
+    ) -> Result<(Option<ImportPageView>, bool, bool), UserMessage> {
         if !self.readable().await? {
             return Ok((None, false, false));
         }
@@ -297,20 +300,21 @@ where
     pub async fn combine_batches(
         &self,
         batch_ids: &[u32],
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         if !self.readable().await? {
-            return Err("The Last.fm import is not available for this account.".into());
+            return Err(MessageCode::ImportAccountMismatch
+                .saying("The Last.fm import is not available for this account."));
         }
         super::ensure_review_mutable(self.service).await?;
         let owner = self
             .service
             .owner_phase()
             .await
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-        let spotify_account_id = owner
-            .spotify_account_id
-            .as_deref()
-            .ok_or_else(|| "Connect Spotify before changing Last.fm batches.".to_string())?;
+            .ok_or(MessageCode::ImportNotActive)?;
+        let spotify_account_id = owner.spotify_account_id.as_deref().ok_or_else(|| {
+            MessageCode::SpotifyNotConnected
+                .saying("Connect Spotify before changing Last.fm batches.")
+        })?;
         let (batch_id, artist, album) = self
             .service
             .combine_batches(&owner.lastfm_username, spotify_account_id, batch_ids)
@@ -322,20 +326,21 @@ where
         ))
     }
 
-    pub async fn rename_batch(&self, key: ReviewBatchKey, name: &str) -> Result<(), String> {
+    pub async fn rename_batch(&self, key: ReviewBatchKey, name: &str) -> Result<(), UserMessage> {
         if !self.readable().await? {
-            return Err("The Last.fm import is not available for this account.".into());
+            return Err(MessageCode::ImportAccountMismatch
+                .saying("The Last.fm import is not available for this account."));
         }
         super::ensure_review_mutable(self.service).await?;
         let owner = self
             .service
             .owner_phase()
             .await
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-        let spotify_account_id = owner
-            .spotify_account_id
-            .as_deref()
-            .ok_or_else(|| "Connect Spotify before renaming Last.fm batches.".to_string())?;
+            .ok_or(MessageCode::ImportNotActive)?;
+        let spotify_account_id = owner.spotify_account_id.as_deref().ok_or_else(|| {
+            MessageCode::SpotifyNotConnected
+                .saying("Connect Spotify before renaming Last.fm batches.")
+        })?;
         self.service
             .rename_batch(
                 &owner.lastfm_username,
@@ -352,7 +357,7 @@ where
         &self,
         key: ReviewBatchKey,
         action: ReviewAction,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         super::review_import(
             self.service,
             self.lastfm,
@@ -370,7 +375,7 @@ where
         &self,
         key: ReviewBatchKey,
         options: ReviewControls,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         super::update_import_options(
             self.service,
             self.lastfm,
@@ -387,7 +392,7 @@ where
         &self,
         target_uri: &str,
         mode: CountMode,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         super::update_import_count_mode(
             self.service,
             self.lastfm,
@@ -400,7 +405,7 @@ where
         .await
     }
 
-    pub async fn search_terms(&self, show: bool) -> Result<ImportStateView, String> {
+    pub async fn search_terms(&self, show: bool) -> Result<ImportStateView, UserMessage> {
         super::update_import_search_terms(
             self.service,
             self.lastfm,
@@ -416,7 +421,7 @@ where
         &self,
         batch_id: u32,
         selections: Vec<ImportMatchSelection>,
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         let selections = selections
             .into_iter()
             .map(|selection| (selection.id, selection.uri))
@@ -439,7 +444,7 @@ where
         batch_id: u32,
         artist: &str,
         query: &str,
-    ) -> Result<(Vec<CollectionAlbumCandidate>, bool), String> {
+    ) -> Result<(Vec<CollectionAlbumCandidate>, bool), UserMessage> {
         let (albums, source) = super::search_collection_albums_with_source(
             self.service,
             self.lastfm,
@@ -464,7 +469,7 @@ where
         artist: &str,
         uri: &str,
         add: bool,
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         super::preview_or_add_collection_album(
             self.service,
             self.lastfm,
@@ -486,7 +491,7 @@ where
         batch_id: u32,
         artist: &str,
         uri: &str,
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         super::remove_collection_album(
             self.service,
             self.lastfm,
@@ -508,7 +513,7 @@ where
         artist: &str,
         uri: &str,
         enabled: bool,
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         super::set_collection_album_import(
             self.service,
             self.lastfm,
@@ -529,7 +534,7 @@ where
         batch_id: u32,
         id: &str,
         query: &str,
-    ) -> Result<(Option<ImportPageView>, bool), String> {
+    ) -> Result<(Option<ImportPageView>, bool), UserMessage> {
         let (page, source) = super::change_import_track_with_source(
             self.service,
             self.lastfm,
@@ -555,7 +560,7 @@ where
         id: &str,
         query: &str,
         preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
-    ) -> Result<(Option<ImportPageView>, bool), String> {
+    ) -> Result<(Option<ImportPageView>, bool), UserMessage> {
         let (page, source) = super::change_import_album_with_source(
             self.service,
             self.lastfm,
@@ -578,7 +583,7 @@ where
     pub async fn activate_collection(
         &self,
         key: ReviewBatchKey,
-    ) -> Result<Option<ImportPageView>, String> {
+    ) -> Result<Option<ImportPageView>, UserMessage> {
         super::activate_collection(
             self.service,
             self.lastfm,
@@ -597,7 +602,7 @@ where
         defaults: Option<ImportDefaults>,
         spawn: Spawn,
         changed: Changed,
-    ) -> Result<ImportStateView, String>
+    ) -> Result<ImportStateView, UserMessage>
     where
         Spawn: FnOnce(
             super::service::RunnerGuard,
@@ -622,7 +627,7 @@ where
         &self,
         start_worker: StartWorker,
         changed: Changed,
-    ) -> Result<ImportStateView, String>
+    ) -> Result<ImportStateView, UserMessage>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -641,7 +646,7 @@ where
         next: Option<ReviewBatchKey>,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<crate::lastfm::review::ReviewReceipt, String>
+    ) -> Result<crate::lastfm::review::ReviewReceipt, UserMessage>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -703,7 +708,7 @@ where
         batch_id: u32,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<ImportStateView, String>
+    ) -> Result<ImportStateView, UserMessage>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -726,7 +731,7 @@ where
             .owner_phase()
             .await
             .map(|owner| owner.cache_id)
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            .ok_or(MessageCode::ImportNotActive)?;
         let view = self
             .service
             .retry_failed_apply(
@@ -741,7 +746,7 @@ where
         Ok(view)
     }
 
-    pub async fn prepare_accept_all(&self) -> Result<(AcceptAllSummary, bool, bool), String> {
+    pub async fn prepare_accept_all(&self) -> Result<(AcceptAllSummary, bool, bool), UserMessage> {
         if !self.readable().await? {
             return Ok((
                 AcceptAllSummary {
@@ -785,7 +790,7 @@ where
         &self,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<ImportStateView, String>
+    ) -> Result<ImportStateView, UserMessage>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -795,14 +800,14 @@ where
             .service
             .owner_phase()
             .await
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            .ok_or(MessageCode::ImportNotActive)?;
         let username = owner.lastfm_username.clone();
-        let spotify_account_id = owner
-            .spotify_account_id
-            .clone()
-            .ok_or_else(|| "Prepare Spotify matches before accepting all imports.".to_string())?;
+        let spotify_account_id = owner.spotify_account_id.clone().ok_or_else(|| {
+            MessageCode::ImportMatchNeeded
+                .saying("Prepare Spotify matches before accepting all imports.")
+        })?;
         if self.service.sync_state.lock().await.accept_all.is_some() {
-            return Err("Accept All is already applying this Last.fm review.".into());
+            return Err(MessageCode::ImportAcceptAllRunning.into());
         }
         self.service
             .mutate_sync(|sync| {
@@ -848,7 +853,7 @@ where
         Ok(provider)
     }
 
-    pub async fn send_deferred_saves(&self) -> Result<usize, String>
+    pub async fn send_deferred_saves(&self) -> Result<usize, UserMessage>
     where
         Provider: Sync,
     {
@@ -957,7 +962,7 @@ fn project_authoritative_retry_at(
 mod tests {
     use super::*;
 
-    fn queue_item(code: ApplyFailureCode, retry_at: Option<u64>) -> ImportQueueItem {
+    fn queue_item(reason: MessageCode, retry_at: Option<u64>) -> ImportQueueItem {
         ImportQueueItem {
             source_search: "artist album".into(),
             page: 1,
@@ -977,19 +982,23 @@ mod tests {
             album_entities: 0,
             track_entities: 0,
             status: Some(super::super::model::QueueStatus::Failed),
-            error: Some("Spotify rate limited".into()),
-            error_code: Some(code),
+            problem: Some(reason.into()),
             retry_at,
         }
     }
 
     #[test]
     fn queue_retry_at_projects_the_authoritative_effective_deadline() {
+        let limited = |quota_exhausted, resume_at| MessageCode::SpotifyLimited {
+            quota_exhausted,
+            resume_at,
+        };
+        let reason = |item: &ImportQueueItem| item.problem.clone().unwrap().reason;
         let mut page = ImportQueuePage {
             items: vec![
-                queue_item(ApplyFailureCode::SpotifyRateLimited, Some(999)),
-                queue_item(ApplyFailureCode::SpotifyQuotaExhausted, Some(888)),
-                queue_item(ApplyFailureCode::ApplyFailed, Some(777)),
+                queue_item(limited(false, Some(999)), Some(999)),
+                queue_item(limited(true, Some(888)), Some(888)),
+                queue_item(MessageCode::Other, Some(777)),
             ],
             cursor: 0,
             next_cursor: None,
@@ -1004,10 +1013,13 @@ mod tests {
         );
         assert_eq!(page.items[0].retry_at, Some(1_234));
         assert_eq!(page.items[1].retry_at, Some(1_234));
+        assert_eq!(reason(&page.items[0]), limited(false, Some(1_234)));
+        assert_eq!(reason(&page.items[1]), limited(true, Some(1_234)));
         assert_eq!(page.items[2].retry_at, Some(777));
 
         project_authoritative_retry_at(&mut page, None);
         assert_eq!(page.items[0].retry_at, None);
         assert_eq!(page.items[1].retry_at, None);
+        assert_eq!(reason(&page.items[1]), limited(true, None));
     }
 }

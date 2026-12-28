@@ -8,5 +8,8 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
+/* Japanese may break almost anywhere, which tears words apart. Korean has spaces between them. */
+:root:lang(ja) { word-break: auto-phrase; line-break: strict; }
+:root:lang(ko) { word-break: keep-all; overflow-wrap: break-word; }
 html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 button, input { font: inherit; }

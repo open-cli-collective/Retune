@@ -1,6 +1,7 @@
+import { commandError, hasCode, messageText, QUEUE_EXPIRED, queueExpired, type UserMessage } from '../src/messages.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import { test } from 'vitest'
 import { createAppGateway } from '../src/appGateway.ts'
 import { createLibraryData, projectTracks } from '../src/libraryData.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'
@@ -144,17 +145,17 @@ test('main event dispatch is exhaustive over the tagged contract', () => {
     spotifyPlayRequested: () => received.push('spotifyPlayRequested'),
     playerState: () => received.push('playerState'),
     playbackAuthorizationRequired: () => received.push('playbackAuthorizationRequired'),
-    operationError: (payload: string) => received.push(payload),
+    operationError: (payload: UserMessage) => received.push(payload.code),
     spotifySyncError: () => received.push('spotifySyncError'),
     operationRecovered: () => received.push('operationRecovered'),
     localImportComplete: () => received.push('localImportComplete'),
-    startupNotice: (payload: string) => received.push(payload),
+    startupNotice: (payload: UserMessage) => received.push(messageText(payload)),
   }
-  dispatchMainEvent({ type: 'operationError', payload: 'error' }, handlers)
+  dispatchMainEvent({ type: 'operationError', payload: { code: 'spotify-sync-failed', message: 'error' } }, handlers)
   dispatchMainEvent({ type: 'spotifySyncError' }, handlers)
   dispatchMainEvent({ type: 'operationRecovered' }, handlers)
-  dispatchMainEvent({ type: 'startupNotice', payload: 'notice' }, handlers)
-  assert.deepEqual(received, ['error', 'spotifySyncError', 'operationRecovered', 'notice'])
+  dispatchMainEvent({ type: 'startupNotice', payload: { code: 'other', message: 'notice' } }, handlers)
+  assert.deepEqual(received, ['spotify-sync-failed', 'spotifySyncError', 'operationRecovered', 'notice'])
 })
 
 test('main event registration serializes StrictMode cleanup before replacement', async () => {
@@ -201,7 +202,7 @@ test('main event channel can dispatch through the latest render handler without 
   let received = ''
   current = (event) => { received = event.type }
 
-  channel.onmessage({ type: 'startupNotice', payload: 'ready' })
+  channel.onmessage({ type: 'startupNotice', payload: { code: 'other', message: 'ready' } })
 
   assert.equal(received, 'startupNotice')
 })
@@ -1196,4 +1197,20 @@ test('accept starts in the click handler when no draft save is pending', async (
   const receipt = writes.accept('ready', async () => { submitted = true })
   assert.equal(submitted, true)
   await receipt
+})
+
+test('a refused command says why as text and as a code', () => {
+  const contracts = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/ipc-contracts.json', import.meta.url), 'utf8'))
+  const refused = commandError(contracts.importQueueExpired)
+  assert.equal(String(refused), contracts.importQueueExpired.message)
+  assert.ok(hasCode(refused, QUEUE_EXPIRED))
+  assert.ok(hasCode(queueExpired(), QUEUE_EXPIRED))
+
+  // Tauri refuses with text, and nothing may depend on its wording.
+  const text = commandError('Last.fm queue snapshot expired.')
+  assert.equal(String(text), 'Last.fm queue snapshot expired.')
+  assert.equal(hasCode(text, QUEUE_EXPIRED), false)
+
+  const bug = new TypeError('x')
+  assert.equal(commandError(bug), bug)
 })

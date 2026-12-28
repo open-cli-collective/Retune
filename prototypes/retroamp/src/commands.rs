@@ -1,7 +1,7 @@
 //! What the menus ask of the player. Each says how it ended.
-use crate::{browser::Tab, menus::RETUNE, player::Player};
+use crate::{browser::Tab, language::t, menus::RETUNE, player::Player, words::words};
 use gpui::{Context, PathPromptOptions, PromptLevel, Window};
-use retune_app::api::{BackupImport, Services};
+use retune_app::api::{BackupImport, Services, UserMessage};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -24,10 +24,10 @@ impl Player {
             // The steps are there.
             return self.show_library(Some(Tab::Spotify), cx);
         }
-        self.say("Continue in your browser", cx);
+        self.say(t!("says-continue-in-browser"), cx);
         self.ask(
             |on| async move { on.connect_spotify().await },
-            |this, (), cx| this.say("Spotify connected", cx),
+            |this, (), cx| this.say(t!("says-spotify-connected"), cx),
             cx,
         );
     }
@@ -35,36 +35,39 @@ impl Player {
     pub fn disconnect_spotify(&mut self, cx: &mut Context<Self>) {
         self.ask(
             |on| async move { on.disconnect_spotify().await },
-            |this, (), cx| this.say("Spotify disconnected", cx),
+            |this, (), cx| this.say(t!("says-spotify-disconnected"), cx),
             cx,
         );
     }
 
     /// Retune's own, which works on what is open here.
     pub fn open_importer(&mut self, cx: &mut Context<Self>) {
-        self.say("Opening the importer...", cx);
+        self.say(t!("says-opening-importer"), cx);
         self.ask(
             |on| async move { on.open_importer(RETUNE).await },
-            |this, (), cx| this.say("The importer is open", cx),
+            |this, (), cx| this.say(t!("says-importer-open"), cx),
             cx,
         );
     }
 
     pub fn sync_spotify(&mut self, cx: &mut Context<Self>) {
         if !self.is_connected() {
-            self.say("Connect Spotify first", cx);
+            self.say(t!("says-connect-spotify-first"), cx);
             return self.show_library(Some(Tab::Spotify), cx);
         }
         self.syncing = true;
-        self.say("Syncing with Spotify...", cx);
-        let sync = |on: Arc<Services>| async move {
-            let result = sync(&on).await;
-            // What went wrong is the answer, too.
-            Ok(result.unwrap_or_else(|error| error))
-        };
-        let done = |this: &mut Self, result, cx: &mut Context<Self>| {
+        self.say(t!("says-syncing"), cx);
+        // What went wrong is the answer, too.
+        let sync = |on: Arc<Services>| async move { Ok(sync(&on).await) };
+        let done = |this: &mut Self, synced: Result<_, _>, cx: &mut Context<Self>| {
             this.syncing = false;
-            this.say(result, cx);
+            let how = match synced {
+                Ok(Synced::Already) => t!("says-syncing-already").into(),
+                Ok(Synced::Later) => t!("says-sync-waits").into(),
+                Ok(Synced::Now) => t!("says-synced").into(),
+                Err(error) => words(error),
+            };
+            this.say(how, cx);
         };
         self.ask(sync, done, cx);
     }
@@ -73,7 +76,7 @@ impl Player {
         let home = std::env::home_dir().unwrap_or_default();
         let documents = Some(home.join("Documents")).filter(|folder| folder.is_dir());
         let folder = documents.unwrap_or(home);
-        let chosen = cx.prompt_for_new_path(&folder, Some("Retune Library.json"));
+        let chosen = cx.prompt_for_new_path(&folder, Some(&t!("export-file-name")));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(file))) = chosen.await {
                 let _ = this.update(cx, |this, cx| this.export_to(file, cx));
@@ -86,7 +89,7 @@ impl Player {
         let name = name(&file);
         self.ask(
             move |on| async move { on.export_backup(file).await },
-            move |this, (), cx| this.say(format!("Library exported to {name}"), cx),
+            move |this, (), cx| this.say(t!("says-exported", file = name), cx),
             cx,
         );
     }
@@ -100,7 +103,10 @@ impl Player {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(if replace { "Restore" } else { "Merge" }.into()),
+            prompt: Some(match replace {
+                true => t!("restore-button").into(),
+                false => t!("merge-button").into(),
+            }),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(files))) = chosen.await else {
@@ -128,17 +134,15 @@ impl Player {
         let ask_first = move |this: &mut Self, backup: BackupImport, cx: &mut Context<Self>| {
             let tracks = backup.track_count();
             let sure = backup.replaces_library().then(|| {
-                let title = "Replace your library?";
-                let detail = format!(
-                    "This puts the {tracks} tracks, the playlists and the settings of the backup \
-                     in place of yours. It cannot be undone."
-                );
+                let title = t!("replace-question");
+                let detail = t!("replace-detail", count = tracks);
+                let answers = [t!("replace-button"), t!("cancel-button")];
                 window.update(cx, |_, window, cx| {
                     window.prompt(
                         PromptLevel::Warning,
-                        title,
+                        &title,
                         Some(&detail),
-                        &["Replace", "Cancel"],
+                        &answers.each_ref().map(String::as_str),
                         cx,
                     )
                 })
@@ -165,8 +169,8 @@ impl Player {
     pub fn apply_backup(&mut self, backup: BackupImport, cx: &mut Context<Self>) {
         let tracks = backup.track_count();
         let done = match backup.replaces_library() {
-            true => format!("Library restored: {tracks} tracks"),
-            false => format!("Merged a library of {tracks} tracks"),
+            true => t!("says-restored", count = tracks),
+            false => t!("says-merged", count = tracks),
         };
         self.ask(
             move |on| async move { on.apply_backup(backup).await },
@@ -176,20 +180,25 @@ impl Player {
     }
 }
 
-/// Says how it went.
-async fn sync(on: &Arc<Services>) -> Result<String, String> {
+enum Synced {
+    Now,
+    Later,
+    /// By itself, before someone asked.
+    Already,
+}
+
+async fn sync(on: &Arc<Services>) -> Result<Synced, UserMessage> {
     // A second one would answer at once.
     if on.sync_status().await?.running {
-        return Ok("Spotify is syncing already".into());
+        return Ok(Synced::Already);
     }
     on.sync_spotify().await?;
     // Spotify can refuse without an error.
     let refused = on.sync_status().await?.cooldown.is_some();
     Ok(match refused {
-        true => "Spotify asks to wait. The sync continues later",
-        false => "Spotify library synced",
-    }
-    .into())
+        true => Synced::Later,
+        false => Synced::Now,
+    })
 }
 
 fn name(file: &Path) -> String {

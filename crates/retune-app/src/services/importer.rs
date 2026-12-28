@@ -3,7 +3,7 @@
 use super::{spotify::stored_connection_state, AppEvent, Services};
 use crate::{
     lastfm::{
-        connection::{LastFmState, PRO_REQUIRED},
+        connection::LastFmState,
         history_worker::{resume_history, HistoryResume},
         importer::{
             check_progress_owner, different_account_connected, execute_apply_job, lastfm_username,
@@ -15,6 +15,7 @@ use crate::{
         service::should_poll,
         worker::{drain_apply, Handoff},
     },
+    message::{MessageCode, UserMessage},
     spotify_session::Provider,
     unix_now,
 };
@@ -25,8 +26,8 @@ impl Services {
         &self,
     ) -> UseCases<
         '_,
-        impl Fn() -> Result<Arc<Provider>, String> + '_,
-        impl Fn() -> Result<bool, String> + '_,
+        impl Fn() -> Result<Arc<Provider>, UserMessage> + '_,
+        impl Fn() -> Result<bool, UserMessage> + '_,
     > {
         UseCases::new(
             Owners {
@@ -59,7 +60,7 @@ impl Services {
         self.lastfm.state().await
     }
 
-    pub async fn disconnect_lastfm(&self) -> Result<LastFmState, String> {
+    pub async fn disconnect_lastfm(&self) -> Result<LastFmState, UserMessage> {
         self.lastfm.disconnect().await
     }
 
@@ -75,14 +76,15 @@ impl Services {
 
     /// Returns the Last.fm page where the user approves access. Open it, then
     /// call `finish_lastfm` once they have.
-    pub async fn connect_lastfm(&self) -> Result<LastFmState, String> {
+    pub async fn connect_lastfm(&self) -> Result<LastFmState, UserMessage> {
         let (url, state) = self.lastfm.connect().await?;
-        (self.open_url)(url.as_str())
-            .map_err(|_| "Could not open Last.fm in the system browser.")?;
+        (self.open_url)(url.as_str()).map_err(|_| {
+            MessageCode::BrowserNotOpened.saying("Could not open Last.fm in the system browser.")
+        })?;
         Ok(state)
     }
 
-    pub async fn finish_lastfm(self: &Arc<Self>) -> Result<LastFmState, String> {
+    pub async fn finish_lastfm(self: &Arc<Self>) -> Result<LastFmState, UserMessage> {
         self.lastfm.finish().await?;
         self.lastfm.activate_connection().await;
         let services = Arc::clone(self);
@@ -234,7 +236,9 @@ impl Services {
                 continue;
             }
             let status = self.lastfm_import.sync_status().await;
-            let blocked = status.sync_problem.as_deref() == Some(PRO_REQUIRED);
+            let blocked = status
+                .sync_problem
+                .is_some_and(|problem| problem.reason == MessageCode::LastfmProRequired);
             if !should_poll(status.syncing, blocked) {
                 continue;
             }
@@ -243,14 +247,14 @@ impl Services {
     }
 
     /// Adds plays recorded by Last.fm since the last sync.
-    pub async fn sync_plays(self: &Arc<Self>) -> Result<ImportStateView, String> {
+    pub async fn sync_plays(self: &Arc<Self>) -> Result<ImportStateView, UserMessage> {
         self.sync_plays_with(false).await
     }
 
     async fn sync_plays_with(
         self: &Arc<Self>,
         background: bool,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let mut publications = self.library.subscribe();
         let before = publications.current();
         let mut starting = true;
@@ -289,7 +293,7 @@ impl Services {
     pub async fn start_import(
         self: &Arc<Self>,
         defaults: Option<ImportDefaults>,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<ImportStateView, UserMessage> {
         let services = Arc::clone(self);
         self.importer()
             .start_import(
@@ -312,7 +316,7 @@ impl Services {
         archive_remainder: bool,
         options: ReviewControls,
         next: Option<ReviewBatchKey>,
-    ) -> Result<ReviewReceipt, String> {
+    ) -> Result<ReviewReceipt, UserMessage> {
         let batch_id = batch.batch_id;
         self.importer()
             .apply(
@@ -331,7 +335,10 @@ impl Services {
             })
     }
 
-    pub async fn retry_import(self: &Arc<Self>, batch_id: u32) -> Result<ImportStateView, String> {
+    pub async fn retry_import(
+        self: &Arc<Self>,
+        batch_id: u32,
+    ) -> Result<ImportStateView, UserMessage> {
         self.importer()
             .retry_apply(
                 batch_id,
@@ -362,7 +369,7 @@ impl Services {
     }
 
     /// Queues every batch with a confident match.
-    pub async fn accept_all_imports(self: &Arc<Self>) -> Result<ImportStateView, String> {
+    pub async fn accept_all_imports(self: &Arc<Self>) -> Result<ImportStateView, UserMessage> {
         self.importer()
             .accept_all(|| self.start_apply_worker(), || self.import_changed())
             .await

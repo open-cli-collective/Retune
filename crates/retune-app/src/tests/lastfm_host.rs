@@ -8,9 +8,10 @@ use crate::lastfm::{
     },
     status::ImportStateView,
 };
+use crate::message::UserMessage;
 
 #[test]
-fn history_to_review_and_archive_without_a_desktop_host() -> Result<(), String> {
+fn history_to_review_and_archive_without_a_desktop_host() -> Result<(), UserMessage> {
     let mut session = LastFmImportSessionV2::new("user".into(), "account".into(), 100);
     session.record_history_metadata(1, 4)?;
     let mut page = ParsedRecentTracksPage {

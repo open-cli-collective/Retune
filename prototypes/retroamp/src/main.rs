@@ -8,6 +8,8 @@ mod frame;
 #[cfg(target_os = "macos")]
 mod icon;
 mod info;
+mod label;
+mod language;
 mod lastfm;
 mod layout;
 mod menus;
@@ -15,18 +17,20 @@ mod places;
 mod player;
 mod playlist;
 mod preferences;
+mod region;
 mod resize;
 mod rows;
+mod words;
 
 use gpui::{
-    point, prelude::*, px, App, Bounds, Pixels, Task, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions,
+    point, prelude::*, px, App, Bounds, Pixels, SharedString, Task, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use layout::Layout;
 use menus::RETUNE;
 use player::Player;
 use retune_app::{
-    api::{self, credentials_from, AppEvent, Background, Host, Services},
+    api::{self, credentials_from, AppEvent, Background, Host, Services, UserMessage},
     tasks,
 };
 use std::{
@@ -67,7 +71,7 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
 }
 
 /// A window that draws its own frame and buttons.
-fn window_options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOptions {
+fn window_options(title: impl Into<SharedString>, bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -113,6 +117,15 @@ fn open_player(
     })
 }
 
+/// Why the services did not open. They could not say the language either.
+fn said(error: Error, data: &Path) -> String {
+    language::choose(api::saved_language(data).as_deref());
+    match error.downcast::<UserMessage>() {
+        Ok(message) => words::words(*message).into(),
+        Err(error) => error.to_string(),
+    }
+}
+
 /// Nobody is left without a player because this one cannot open.
 fn open_retune_instead(error: impl std::fmt::Display, data: &Path) {
     eprintln!("{error}");
@@ -136,7 +149,7 @@ fn main() -> ExitCode {
     let (services, messages) = match open(&data) {
         Ok(opened) => opened,
         Err(error) => {
-            open_retune_instead(error, &data);
+            open_retune_instead(said(error, &data), &data);
             return ExitCode::FAILURE;
         }
     };

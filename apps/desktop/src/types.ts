@@ -1,3 +1,5 @@
+import type { UserMessage } from './messages.ts'
+
 export type Source = 'music' | 'podcasts' | 'audiobooks'
 export type Theme = 'light' | 'dark' | 'system'
 export type PlaybackBackend = 'connect' | 'local'
@@ -10,6 +12,8 @@ export type ActivePane = 'track' | keyof Selection
 
 export type Settings = {
   theme: Theme
+  /** The language chosen for the interface, or null for the system's. */
+  language: string | null
   zoom: number
   zebra: boolean
   plCollapsed: boolean
@@ -44,7 +48,7 @@ export type AudioCacheUsage = { bytes: number; otherQualityBytes: number }
 
 export type TrackSort = { column: ColumnKey | null; desc: boolean; ignoreLeadingThe: boolean }
 export type SettingsPatch = Partial<Omit<Settings, 'repeat' | 'shuffle' | 'volume'>>
-export type Appearance = Pick<Settings, 'theme'>
+export type Appearance = Pick<Settings, 'theme' | 'language'>
 
 export type ConnectionState = { connected: boolean; needsReauth: boolean; playbackAuthorized: boolean; missingScopes?: string[] }
 export type SpotifySyncStatus = {
@@ -60,7 +64,7 @@ export type LastFmState = {
   username: string | null
   pending: boolean
   reconnectRequired: boolean
-  problem: string | null
+  problem: UserMessage | null
 }
 export type LastFmImportDefaults = {
   importContent: boolean
@@ -82,14 +86,14 @@ export type LastFmImportState = {
   matchedScrobbles: number
   defaults: LastFmImportDefaults
   remaining: number
-  retryableError: { message: string; attempt: number; retryable: boolean } | null
+  retryableError: UserMessage & { attempt: number; retryable: boolean } | null
   searchTerms: boolean
   syncing: boolean
   syncProgress?: { downloadedPages: number; totalPages: number | null } | null
   lastSyncedAt: number | null
   pendingReview: number
   pendingSpotifySaves: number
-  syncProblem: string | null
+  syncProblem: UserMessage | null
   applyingAll: boolean
   spotifyLimit: { kind: 'transient' | 'quota'; deadline: number } | null
 }
@@ -109,7 +113,7 @@ export type PlaylistListView = {
   contains: boolean
   trackCount: number
   itemsAvailable: boolean
-  shadow?: { account: string; refreshedAt: number; attemptedAt: number; error: string | null } | null
+  shadow?: { account: string; refreshedAt: number; attemptedAt: number; error: UserMessage | null } | null
 }
 type RatingView = { stars: number; explicit: boolean }
 export type SearchAlbum = {
@@ -122,7 +126,7 @@ export type SearchAlbum = {
   trackCount: number
   inLibrary: boolean
 }
-export type SearchArtist = { id: string; name: string; descriptor: string; imageUrl: string | null }
+export type SearchArtist = { id: string; name: string; genre: string | null; followers: number | null; imageUrl: string | null }
 export type SearchTrack = { uri: string; name: string; artist: string; album: string; durationSecs: number; imageUrl: string | null; albumUri: string | null; inLibrary: boolean }
 export type SpotifyResultGroup<T> = { items: T[]; total: number; nextOffset: number | null }
 export type SpotifyResultGroupKey = 'artists' | 'albums' | 'tracks'
@@ -161,7 +165,8 @@ export type AlbumPageView = {
 export type ArtistPageView = {
   id: string
   name: string
-  descriptor: string
+  genre: string | null
+  followers: number | null
   imageUrl: string | null
 }
 

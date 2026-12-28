@@ -10,6 +10,7 @@ use retune_spotify::{
 };
 
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 use crate::playlists::{CachedPlaylist, CachedTrack, PlaylistCache, TRACK_METADATA_VERSION};
 
 fn cached() -> PlaylistCache {
@@ -55,7 +56,13 @@ fn shadow_failure_keeps_tracks_and_survives_disk_round_trip() {
     assert_eq!(cache.playlists[0].snapshot_id, before.snapshot_id);
     assert_eq!(cache.playlists[0].shadow.as_ref().unwrap().refreshed_at, 10);
     assert_eq!(
-        cache.playlists[0].shadow.as_ref().unwrap().error.as_deref(),
+        cache.playlists[0]
+            .shadow
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
         Some("offline")
     );
     let dir = tempfile::tempdir().unwrap();
@@ -215,10 +222,11 @@ fn local_uri_guard_accepts_spotify_and_names_local_tracks() {
         reject_local_uris(&["file:///tmp/Fallback%20name.mp3".into()], |_| {
             Some("Library name".into())
         }),
-        Err(
-            "1 local file track can't be added to Spotify: Library name. Local files stay local."
-                .into()
-        )
+        Err(MessageCode::FilesNotForSpotify {
+            count: 1,
+            names: vec!["Library name".into()],
+        }
+        .into())
     );
 }
 
@@ -231,7 +239,11 @@ fn local_uri_guard_bounds_reported_names() {
 
     assert_eq!(
         reject_local_uris(&uris, |_| None),
-        Err("5 local file tracks can't be added to Spotify: Track 1.mp3, Track 2.mp3, Track 3.mp3 + 2 more. Local files stay local.".into())
+        Err(MessageCode::FilesNotForSpotify {
+            count: 5,
+            names: [1, 2, 3].map(|index| format!("Track {index}.mp3")).into(),
+        }
+        .into())
     );
 }
 
@@ -261,16 +273,17 @@ fn forbidden_with_missing_scopes_is_typed_reconnect_regardless_of_body() {
 
 #[test]
 fn spotify_failure_containing_reconnect_copy_remains_spotify_failure() {
+    let hint = UserMessage::from(MessageCode::SpotifyPermissionsMissing).message;
     let error = Error::Http {
         endpoint: "/playlists/id/tracks".into(),
         status: 500,
-        body: RECONNECT_HINT.into(),
+        body: hint.clone(),
     };
 
     assert!(matches!(
         classify_error(error, None),
         PlaylistFailure::Spotify(Error::Http { status: 500, body, .. })
-            if body == RECONNECT_HINT
+            if body == hint
     ));
 }
 
@@ -290,7 +303,9 @@ async fn add_rejects_mixed_local_uris_before_transport_or_playlist_validation() 
     .await
     .unwrap_err();
 
-    assert!(matches!(error, PlaylistAddError::Local(message) if message.contains("Local song")));
+    assert!(
+        matches!(error, PlaylistAddError::Local(message) if message.message.contains("Local song"))
+    );
     assert!(client.transport().requests().is_empty());
 }
 

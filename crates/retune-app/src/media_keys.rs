@@ -1,5 +1,6 @@
 //! The media keys, and what the system shows as playing. For frontends with an
 //! event loop, which macOS needs for this.
+use crate::message::UserMessage;
 use crate::{artwork::Cover, playback::PlayerStateEvent, services::Services, tasks};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use playwire::{Event, MediaControls, PlaybackState, PlayerConfig, Track};
@@ -191,7 +192,7 @@ enum MediaControl {
 }
 
 impl MediaControl {
-    async fn apply(self, services: &Arc<Services>) -> Result<(), String> {
+    async fn apply(self, services: &Arc<Services>) -> Result<(), UserMessage> {
         match self {
             Self::SetPlaying(playing) => services.set_playing(playing).await,
             Self::Toggle => services.toggle_playback().await,

@@ -5,20 +5,21 @@ use std::{
 };
 
 use crate::{
+    message::{MessageCode, UserMessage},
     persistence::{LibraryState, OverlayStore, WritePolicy},
     playback::Playback,
     spotify_sync::PublishedMembership,
 };
 use retune_core::model::{
     EffectiveRating, Library, MergePlayCount, MergeRecord, NewTrack, Rating, TrackEdit, TrackId,
-    TrackMergeOptions, TrackMergeTarget, TrackRecord,
+    TrackMergeOptions, TrackMergeTarget, TrackRecord, UnknownTrack,
 };
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 pub const MAX_LIBRARY_METADATA_BYTES: usize = 4 * 1024;
-pub fn validate_metadata(label: &str, value: &str) -> Result<(), String> {
+pub fn validate_metadata(label: &str, value: &str) -> Result<(), UserMessage> {
     if value.len() > MAX_LIBRARY_METADATA_BYTES {
-        return Err(format!("{label} is too long."));
+        return Err(MessageCode::TextTooLong.saying(format!("{label} is too long.")));
     }
     Ok(())
 }
@@ -134,19 +135,25 @@ pub struct TrackMergePreview {
     pub revision: String,
 }
 
-fn selected_tracks<'a>(library: &'a Library, ids: &[u64]) -> Result<Vec<&'a TrackRecord>, String> {
+fn selected_tracks<'a>(
+    library: &'a Library,
+    ids: &[u64],
+) -> Result<Vec<&'a TrackRecord>, UserMessage> {
     if ids.len() < 2 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-        return Err("Select at least two distinct tracks to merge.".into());
+        return Err(MessageCode::TooFewTracksToMerge.into());
     }
     let selected = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
     let tracks = library
         .active_positions(&selected)
-        .ok_or("A selected track is no longer in the library. Reopen the merge dialog.")?
+        .ok_or_else(|| {
+            MessageCode::TrackNotInLibrary
+                .saying("A selected track is no longer in the library. Reopen the merge dialog.")
+        })?
         .into_iter()
         .map(|i| &library.tracks()[i])
         .collect::<Vec<_>>();
     if tracks.iter().any(|track| track.source != tracks[0].source) {
-        return Err("Choose tracks of the same media type.".into());
+        return Err(MessageCode::MixedMediaToMerge.into());
     }
     Ok(tracks)
 }
@@ -182,7 +189,7 @@ pub fn preview(
     ids: &[u64],
     target_uri: Option<String>,
     external: Option<NewTrack>,
-) -> Result<TrackMergePreview, String> {
+) -> Result<TrackMergePreview, UserMessage> {
     let tracks = selected_tracks(library, ids)?;
     let views = decision_tracks(library, membership, tracks.iter().copied());
     let selected = match target_uri.as_deref() {
@@ -210,7 +217,7 @@ pub fn preview(
         view.id = None;
         (target, view)
     } else {
-        return Err("The chosen recording is no longer available.".into());
+        return Err(MessageCode::MergeTargetGone.into());
     };
     Ok(TrackMergePreview {
         tracks: views,
@@ -241,7 +248,7 @@ pub fn apply_merge(
     external: Option<NewTrack>,
     edit: MergeEdit,
     expected_revision: &str,
-) -> Result<u64, String> {
+) -> Result<u64, UserMessage> {
     merge_recorded(library, ids, target_uri, external, edit, expected_revision)
         .map(|r| r.target().0)
 }
@@ -253,7 +260,7 @@ fn merge_recorded(
     external: Option<NewTrack>,
     edit: MergeEdit,
     expected_revision: &str,
-) -> Result<MergeRecord, String> {
+) -> Result<MergeRecord, UserMessage> {
     let tracks = selected_tracks(library, ids)?;
     let mut temporary = Library::new();
     let external_id = external.clone().map(|track| temporary.add(track));
@@ -264,16 +271,14 @@ fn merge_recorded(
         .or_else(|| library.get_by_uri(target_uri));
     let target = local
         .or_else(|| external_id.and_then(|id| temporary.get(id)))
-        .ok_or("The chosen recording is no longer available.")?;
+        .ok_or(MessageCode::MergeTargetGone)?;
     if revision(library, &tracks, Some(target)) != expected_revision {
-        return Err("These tracks changed while the dialog was open. Reload the merge preview and review the updated history.".into());
+        return Err(MessageCode::MergePreviewOutdated.into());
     }
     let target = if let Some(track) = local {
         TrackMergeTarget::Existing(track.id)
     } else {
-        TrackMergeTarget::New(Box::new(
-            external.ok_or("The chosen recording is no longer available.")?,
-        ))
+        TrackMergeTarget::New(Box::new(external.ok_or(MessageCode::MergeTargetGone)?))
     };
     let rating = edit
         .rating
@@ -288,7 +293,7 @@ fn merge_recorded(
         validate_metadata(label, value)?;
     }
     let ids = ids.iter().map(|id| TrackId(*id)).collect::<Vec<_>>();
-    library.merge_recorded(
+    Ok(library.merge_recorded(
         &ids,
         target,
         TrackMergeOptions {
@@ -305,7 +310,7 @@ fn merge_recorded(
                 .unwrap_or_default()
                 .as_secs(),
         },
-    )
+    )?)
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
@@ -328,7 +333,7 @@ pub struct RatingChange {
     pub stars: Option<u8>,
 }
 
-fn validate_track_edit(edit: &GetInfoEdit) -> Result<(), String> {
+fn validate_track_edit(edit: &GetInfoEdit) -> Result<(), UserMessage> {
     for (label, value) in [
         ("Track name", edit.name.as_deref()),
         ("Artist", edit.art.as_deref()),
@@ -342,14 +347,14 @@ fn validate_track_edit(edit: &GetInfoEdit) -> Result<(), String> {
     Ok(())
 }
 
-fn rating_change(edit: &GetInfoEdit) -> Result<Option<Option<Rating>>, String> {
+fn rating_change(edit: &GetInfoEdit) -> Result<Option<Option<Rating>>, UserMessage> {
     edit.rating_change
         .as_ref()
         .map(|change| {
             change
                 .stars
                 .map(|stars| {
-                    Rating::new(stars).ok_or_else(|| format!("invalid star rating {stars}"))
+                    Rating::new(stars).ok_or_else(|| format!("invalid star rating {stars}").into())
                 })
                 .transpose()
         })
@@ -361,7 +366,7 @@ fn apply_track_info(
     id: u64,
     edit: &GetInfoEdit,
     rating_change: Option<Option<Rating>>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     validate_track_edit(edit)?;
     library
         .edit(
@@ -373,11 +378,11 @@ fn apply_track_info(
                 cat: edit.cat.clone(),
             },
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(track_not_in_library)?;
     if let Some(rating) = rating_change {
         library
             .set_track_rating(TrackId(id), rating)
-            .map_err(|error| error.to_string())?;
+            .map_err(track_not_in_library)?;
     }
     Ok(())
 }
@@ -386,7 +391,7 @@ pub fn apply_track_infos(
     library: &mut Library,
     ids: &[u64],
     edit: &GetInfoEdit,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     validate_track_edit(edit)?;
     if ids.is_empty() {
         return Err("at least one track id is required".into());
@@ -404,7 +409,11 @@ pub fn apply_track_infos(
             },
             rating_change,
         )
-        .map_err(|error| error.to_string())
+        .map_err(track_not_in_library)
+}
+
+fn track_not_in_library(error: UnknownTrack) -> UserMessage {
+    MessageCode::TrackNotInLibrary.saying(error.to_string())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -445,7 +454,11 @@ impl GetInfoTargets {
         }
     }
 
-    pub(crate) fn apply(&self, library: &mut Library, edit: &GetInfoEdit) -> Result<(), String> {
+    pub(crate) fn apply(
+        &self,
+        library: &mut Library,
+        edit: &GetInfoEdit,
+    ) -> Result<(), UserMessage> {
         match self {
             Self::One(id) => apply_track_info(library, *id, edit, rating_change(edit)?),
             Self::Batch(ids) => apply_track_infos(library, ids, edit),
@@ -473,18 +486,18 @@ pub enum StructuralEdit {
 }
 
 impl StructuralEdit {
-    pub fn replay(self, library: &mut Library) -> Result<(), String> {
+    pub fn replay(self, library: &mut Library) -> Result<(), UserMessage> {
         match self {
             Self::Metadata(ids, edit) => ids.apply(library, &edit),
-            Self::Merge(record) => record.replay(library),
-            Self::Remove(ids) => library.remove_tracks(&ids),
+            Self::Merge(record) => Ok(record.replay(library)?),
+            Self::Remove(ids) => Ok(library.remove_tracks(&ids)?),
             Self::Restore(uri, id) => {
                 if library.restore_track(&uri) != Some(id) {
                     return Err("Invalid restored track identity".into());
                 }
                 Ok(())
             }
-            Self::Undo(id) => library.undo_track_merge(id).map(|_| ()),
+            Self::Undo(id) => Ok(library.undo_track_merge(id).map(|_| ())?),
         }
     }
 }
@@ -495,7 +508,7 @@ pub struct TrackEdits<'a, S, P, M> {
     pub playback: &'a Playback,
 }
 
-fn validate_uri(uri: &str) -> Result<(), String> {
+fn validate_uri(uri: &str) -> Result<(), UserMessage> {
     if uri.len() > 2048 {
         return Err("Recording URI is too long.".into());
     }
@@ -505,11 +518,11 @@ fn validate_uri(uri: &str) -> Result<(), String> {
 impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembership> + Sync>
     TrackEdits<'_, S, P, M>
 {
-    async fn external_target<F: Future<Output = Result<NewTrack, String>>>(
+    async fn external_target<F: Future<Output = Result<NewTrack, UserMessage>>>(
         &self,
         uri: Option<&str>,
         lookup: impl FnOnce(String) -> F,
-    ) -> Result<Option<NewTrack>, String> {
+    ) -> Result<Option<NewTrack>, UserMessage> {
         let Some(uri) = uri else { return Ok(None) };
         validate_uri(uri)?;
         let view = self.library.browse_snapshot(None);
@@ -518,12 +531,11 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
             let uri = requested.as_str();
             let library = view.library();
             if view.track_at_uri(library.canonical_uri(uri)).is_some() {
-                return Ok::<_, String>(true);
+                return Ok::<_, UserMessage>(true);
             }
             if library.archived_tracks().any(|track| track.uri == uri) {
-                return Err(
-                    "Restore this recording to Retune before choosing it for a merge.".into(),
-                );
+                return Err(MessageCode::TrackRemoved
+                    .saying("Restore this recording to Retune before choosing it for a merge."));
             }
             Ok(false)
         })
@@ -533,16 +545,16 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
             return Ok(None);
         }
         let id = retune_spotify::spotify_id(uri, "track")
-            .map_err(|_| "Choose an existing library entry or a Spotify track.")?;
+            .map_err(|_| MessageCode::MergeTargetInvalid)?;
         lookup(id.to_owned()).await.map(Some)
     }
 
-    pub async fn preview<F: Future<Output = Result<NewTrack, String>>>(
+    pub async fn preview<F: Future<Output = Result<NewTrack, UserMessage>>>(
         &self,
         ids: Vec<u64>,
         target_uri: Option<String>,
         lookup: impl FnOnce(String) -> F,
-    ) -> Result<TrackMergePreview, String> {
+    ) -> Result<TrackMergePreview, UserMessage> {
         let external = self.external_target(target_uri.as_deref(), lookup).await?;
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
@@ -553,14 +565,14 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         .map_err(|e| e.to_string())?
     }
 
-    pub async fn merge<F: Future<Output = Result<NewTrack, String>>>(
+    pub async fn merge<F: Future<Output = Result<NewTrack, UserMessage>>>(
         &self,
         ids: Vec<u64>,
         uri: String,
         edit: MergeEdit,
         expected: String,
         lookup: impl FnOnce(String) -> F,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, UserMessage> {
         let external = self.external_target(Some(&uri), lookup).await?;
         let publication = self
             .library
@@ -580,7 +592,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         publication.status.map(|()| id)
     }
 
-    pub async fn undo(&self, id: u64) -> Result<(), String> {
+    pub async fn undo(&self, id: u64) -> Result<(), UserMessage> {
         let publication = self
             .library
             .structural_async(move |library| {
@@ -596,7 +608,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         publication.status
     }
 
-    pub async fn remove(&self, ids: Vec<u64>) -> Result<(), String> {
+    pub async fn remove(&self, ids: Vec<u64>) -> Result<(), UserMessage> {
         let publication = self
             .library
             .structural_async(move |library| {
@@ -609,15 +621,15 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         publication.status
     }
 
-    pub async fn removed(&self) -> Result<Vec<DecisionTrack>, String> {
+    pub async fn removed(&self) -> Result<Vec<DecisionTrack>, UserMessage> {
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
         tokio::task::spawn_blocking(move || removed_tracks(&library, &membership))
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string().into())
     }
 
-    pub async fn restore(&self, uri: String) -> Result<u64, String> {
+    pub async fn restore(&self, uri: String) -> Result<u64, UserMessage> {
         validate_uri(&uri)?;
         self.library
             .structural_async(move |library| {
@@ -627,7 +639,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
                 library
                     .get_by_uri(&uri)
                     .map(|track| (track.id.0, None))
-                    .ok_or_else(|| "This track is no longer in Removed tracks.".to_string())
+                    .ok_or_else(|| MessageCode::TrackNotRemoved.into())
             })
             .await?
             .finish()
@@ -639,17 +651,22 @@ fn removed_tracks(library: &Library, membership: &PublishedMembership) -> Vec<De
 }
 /// Tell the host after a committed edit, including one whose save reported an
 /// error after replacing the published library.
-pub async fn notify_edit<S: OverlayStore, P: WritePolicy, T>(
+pub async fn notify_edit<
+    S: OverlayStore,
+    P: WritePolicy,
+    T,
+    E: From<String> + From<UserMessage>,
+>(
     library: &LibraryState<S, P>,
-    edit: impl std::future::Future<Output = Result<T, String>>,
+    edit: impl std::future::Future<Output = Result<T, E>>,
     notify: impl FnOnce() -> Result<(), String>,
-) -> Result<T, String> {
+) -> Result<T, E> {
     let before = library.read_snapshot();
     let result = edit.await;
     if result.is_ok() || !std::sync::Arc::ptr_eq(&before, &library.read_snapshot()) {
         let emitted = notify();
         // Preserve the persistence error even if delivery also failed.
-        return result.and_then(|value| emitted.map(|()| value));
+        return result.and_then(|value| Ok(emitted.map(|()| value)?));
     }
     result
 }
@@ -698,7 +715,7 @@ mod tests {
     #[derive(Default)]
     struct Policy;
     impl WritePolicy for Policy {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             Ok(())
         }
         fn mark_recovery_required(&self) {
@@ -722,7 +739,7 @@ mod tests {
             Ok(())
         }
     }
-    async fn offline(_: String) -> Result<NewTrack, String> {
+    async fn offline(_: String) -> Result<NewTrack, UserMessage> {
         panic!("local decision made a remote request")
     }
 
@@ -746,7 +763,8 @@ mod tests {
             assert_eq!(
                 GetInfoTargets::Consecutive { first, count }
                     .apply(&mut Library::new(), &GetInfoEdit::default())
-                    .unwrap_err(),
+                    .unwrap_err()
+                    .message,
                 expected
             );
         }
@@ -781,7 +799,10 @@ mod tests {
                 playback: &playback,
                 membership: || PublishedMembership::new(Default::default()),
             };
-            assert_eq!(service.remove(vec![b]).await.unwrap_err(), "save failed");
+            assert_eq!(
+                service.remove(vec![b]).await.unwrap_err().message,
+                "save failed"
+            );
             assert_eq!(
                 playback.test_queue_ids().await,
                 if installed { vec![a] } else { vec![a, b] }
@@ -836,7 +857,7 @@ mod tests {
                     .mutate(|library| {
                         library
                             .set_track_enabled(TrackId(target), false)
-                            .map_err(|e| e.to_string())
+                            .map_err(track_not_in_library)
                     })
                     .unwrap();
             }
@@ -902,6 +923,7 @@ mod tests {
             .await
             .err()
             .unwrap()
+            .message
             .contains("Restore"));
         assert_eq!(service.restore("b".into()).await.unwrap(), id);
         assert_eq!(service.restore("b".into()).await.unwrap(), id);

@@ -1,5 +1,6 @@
 //! Playlist transactions shared by native and webview hosts.
 use crate::{
+    message::{MessageCode, UserMessage},
     persistence::WritePolicy,
     playlist_remote::{self as playlists, PlaylistAddError, PlaylistMutationError as Failure},
     playlist_state::{PlaylistOperation, PlaylistState, PlaylistStore},
@@ -58,7 +59,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         operation: PlaylistOperation,
         cache: PlaylistCache,
         revision: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let guard = match revision {
             Some(r) => Some(self.session.commit_revision(r).await?),
             None => None,
@@ -70,13 +71,13 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         operation: PlaylistOperation,
         cache: PlaylistCache,
         guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.state
             .commit_guarded(operation, cache, guard, self.changed.clone())
             .await
             .map(|_| ())
     }
-    pub async fn reorder_sidebar(&self, ids: &[String]) -> Result<(), String> {
+    pub async fn reorder_sidebar(&self, ids: &[String]) -> Result<(), UserMessage> {
         playlists::validate_playlist_ids(ids)?;
         let (operation, mut cache) = self.state.begin_mutation().await?;
         playlists::reorder_playlists(&mut cache, ids)?;
@@ -85,8 +86,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
     pub async fn sync(
         &self,
         client: &SpotifyClient<HttpTransport>,
-        notify: impl FnOnce(String),
-    ) -> Result<(), String> {
+        notify: impl FnOnce(UserMessage),
+    ) -> Result<(), UserMessage> {
         let revision = self.session.revision_for(client)?;
         let (operation, current) = self.state.begin_sync().await?;
         let result = if self.state.read_snapshot().is_err() {
@@ -110,7 +111,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         album_uri: String,
         album_label: Option<&str>,
         library: &Library,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         playlists::validate_playlist_id(id)?;
         playlists::validate_playlist_uris(std::slice::from_ref(&album_uri))?;
         playlists::reject_local_uris(std::slice::from_ref(&album_uri), |_| {
@@ -128,7 +129,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         &self,
         client: &SpotifyClient<HttpTransport>,
         edit: Edit<'_>,
-    ) -> Result<Option<PlaylistListView>, String> {
+    ) -> Result<Option<PlaylistListView>, UserMessage> {
         self.execute(client, self.session.revision_for(client)?, edit)
             .await
     }
@@ -137,7 +138,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         client: &SpotifyClient<T>,
         revision: u64,
         edit: Edit<'_>,
-    ) -> Result<Option<PlaylistListView>, String> {
+    ) -> Result<Option<PlaylistListView>, UserMessage> {
         let label = edit.log_label();
         let result = self.execute_edit(client, revision, edit).await;
         match &result {
@@ -151,13 +152,10 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         client: &SpotifyClient<T>,
         revision: u64,
         edit: Edit<'_>,
-    ) -> Result<Option<PlaylistListView>, String> {
+    ) -> Result<Option<PlaylistListView>, UserMessage> {
         match &edit {
             Edit::Create(name) => {
                 playlists::validate_playlist_name(name)?;
-                if name.trim().is_empty() {
-                    return Err("Playlist name is required.".into());
-                }
             }
             Edit::Add { id, uris, .. } => {
                 playlists::validate_playlist_id(id)?;
@@ -184,11 +182,11 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                     .await
                     .map_err(|e| match e {
                         PlaylistAddError::Local(m) => Failure::Other(m),
-                        PlaylistAddError::Unknown(id) => {
-                            Failure::Other(format!("Unknown playlist {id}"))
+                        PlaylistAddError::Unknown => {
+                            Failure::Other(MessageCode::PlaylistNotFound.into())
                         }
                         PlaylistAddError::ReadOnly => {
-                            Failure::Other("Only your playlists can be changed.".into())
+                            Failure::Other(MessageCode::PlaylistNotOwned.into())
                         }
                         PlaylistAddError::Spotify(e) => Failure::Spotify(e),
                         PlaylistAddError::Refresh(e) => Failure::Refresh(e),
@@ -227,12 +225,12 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
             }
             Err(Failure::Reloaded) => {
                 self.publish(operation, cache, Some(guard)).await?;
-                Err(playlists::STALE_PLAYLIST.into())
+                Err(MessageCode::PlaylistReloaded.into())
             }
-            Err(Failure::Refresh(error)) => Err(format!(
+            Err(Failure::Refresh(error)) => Err(MessageCode::PlaylistsOutdated.saying(format!(
                 "Refresh playlists before another change. {}",
                 playlist_error(client, error).await
-            )),
+            ))),
             Err(Failure::Other(message)) => {
                 operation.remote_resolved();
                 Err(message)
@@ -245,11 +243,13 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                 let message = playlist_error(client, error).await;
                 let recovery = match playlists::reconcile(client, &cache).await {
                     Ok(next) => self.publish(operation, next, Some(guard)).await,
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(error.into()),
                 };
                 Err(match recovery {
                     Ok(()) => message,
-                    Err(e) => format!("{message} Reconciliation failed: {e}"),
+                    Err(e) => {
+                        message.worded(|message| format!("{message} Reconciliation failed: {e}"))
+                    }
                 })
             }
         }
@@ -258,11 +258,10 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
 async fn album_uris<T: Transport>(
     client: &SpotifyClient<T>,
     uri: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, UserMessage> {
     let album = client
         .album(retune_spotify::spotify_id(uri, "album")?)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let tracks = album
         .tracks
         .filter(|page| {
@@ -272,18 +271,23 @@ async fn album_uris<T: Transport>(
                 && page.items.len() == page.total as usize
                 && (album.total_tracks == 0 || album.total_tracks == page.total)
         })
-        .ok_or_else(|| "Spotify returned incomplete album tracks. Try again later.".to_string())?;
+        .ok_or_else(|| {
+            MessageCode::SpotifyUnavailable
+                .saying("Spotify returned incomplete album tracks. Try again later.")
+        })?;
     Ok(tracks.items.into_iter().map(|t| t.uri).collect())
 }
 
 async fn playlist_error<T: retune_spotify::client::Transport>(
     client: &retune_spotify::client::SpotifyClient<T>,
     error: retune_spotify::Error,
-) -> String {
+) -> UserMessage {
     let tokens = client.load_tokens().await.ok().flatten();
     match playlists::classify_error(error, tokens.as_ref()) {
-        playlists::PlaylistFailure::ReconnectRequired => playlists::RECONNECT_HINT.into(),
-        playlists::PlaylistFailure::Spotify(error) => error.to_string(),
+        playlists::PlaylistFailure::ReconnectRequired => {
+            MessageCode::SpotifyPermissionsMissing.into()
+        }
+        playlists::PlaylistFailure::Spotify(error) => error.into(),
     }
 }
 
@@ -291,13 +295,13 @@ fn dispatch_playlist_error(
     notified: &AtomicBool,
     error: retune_spotify::Error,
     tokens: Option<&Tokens>,
-    notify: impl FnOnce(String),
-) -> Option<String> {
+    notify: impl FnOnce(UserMessage),
+) -> Option<UserMessage> {
     match playlists::classify_error(error, tokens) {
-        playlists::PlaylistFailure::Spotify(error) => Some(error.to_string()),
+        playlists::PlaylistFailure::Spotify(error) => Some(error.into()),
         playlists::PlaylistFailure::ReconnectRequired => {
             if !notified.swap(true, Ordering::Relaxed) {
-                notify(playlists::RECONNECT_HINT.into());
+                notify(MessageCode::SpotifyPermissionsMissing.into());
             }
             None
         }
@@ -337,13 +341,14 @@ mod tests {
             }),
             None
         );
-        assert_eq!(messages, [playlists::RECONNECT_HINT]);
+        let hint = UserMessage::from(MessageCode::SpotifyPermissionsMissing);
+        assert_eq!(messages, std::slice::from_ref(&hint));
         let unrelated = retune_spotify::Error::Http {
             endpoint: "/playlists/id/tracks".into(),
             status: 500,
-            body: playlists::RECONNECT_HINT.into(),
+            body: hint.message,
         };
-        let expected = unrelated.to_string();
+        let expected = MessageCode::SpotifyRefused { status: 500 }.saying(unrelated.to_string());
         assert_eq!(
             dispatch_playlist_error(&notified, unrelated, Some(&legacy), |_| panic!()),
             Some(expected)
@@ -392,7 +397,7 @@ mod tests {
     #[derive(Default)]
     struct Policy;
     impl WritePolicy for Policy {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             Ok(())
         }
         fn mark_recovery_required(&self) {
@@ -432,6 +437,7 @@ mod tests {
                 .await
                 .err()
                 .unwrap()
+                .message
                 .contains("Refresh playlists"));
             assert!(state.read_snapshot().is_err());
             assert!(service
@@ -454,7 +460,7 @@ mod tests {
                 state: &state,
                 session: &session,
                 changed: move || {
-                    assert!(published.read_snapshot()?.playlists.is_empty());
+                    assert!(published.read_snapshot().unwrap().playlists.is_empty());
                     signal.store(true, Ordering::Relaxed);
                     Ok(())
                 },
@@ -526,7 +532,10 @@ mod tests {
         }
         session.invalidate().await;
         drop(gate);
-        assert!(removal.await.unwrap_err().contains("connection changed"));
+        assert_eq!(
+            removal.await.unwrap_err().reason,
+            MessageCode::SpotifyConnectionChanged
+        );
         assert_eq!(state.snapshot().unwrap().playlists.len(), 2);
         let (mut operation, _) = state.begin_mutation().await.unwrap();
         operation.remote_started();

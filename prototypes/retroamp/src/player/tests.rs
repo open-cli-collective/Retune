@@ -1,12 +1,12 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
-use crate::lastfm::STRIP_HEIGHT;
 use crate::places::tests::{screen, MadeUp};
 use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
+use crate::{language::Language, lastfm::STRIP_HEIGHT};
 use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
-use retune_app::api::{Background, LastFmState};
+use retune_app::api::{Background, LastFmState, MessageCode, SettingsPatch};
 use serde_json::json;
-use std::{path::Path, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, path::Path, time::Instant};
 
 pub struct Rig {
     pub cx: HeadlessAppContext,
@@ -67,10 +67,37 @@ fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
     gpui_platform::current_platform(true).text_system()
 }
 
+thread_local! {
+    /// The texts that were drawn, how wide they are, and how wide their place is.
+    static DRAWN: RefCell<BTreeMap<String, (f32, f32)>> = RefCell::default();
+}
+
+fn cut(drawn: BTreeMap<String, (f32, f32)>) -> BTreeMap<String, (f32, f32)> {
+    let mut cut = drawn;
+    // GPUI knows the width of the text better than half a skin pixel.
+    cut.retain(|_, (needed, room)| *needed > *room + 0.5);
+    cut
+}
+
+/// Notes how much room the text has, when it is drawn.
+pub fn watch(text: SharedString, letters: f32, room: f32) -> impl IntoElement {
+    let measure = move |_, window: &mut Window, _: &mut App| {
+        let needed = crate::label::width(&text, letters, window);
+        DRAWN.with_borrow_mut(|drawn| drawn.insert(text.to_string(), (needed, room)));
+    };
+    gpui::canvas(measure, |_, (), _, _| ()).absolute()
+}
+
 /// Unlike a real window, this one does not say when it was resized.
 fn draw(window: &mut Window, cx: &mut gpui::App) {
     window.bounds_changed(cx);
     window.draw(cx).clear(cx);
+}
+
+fn in_use(error: &crate::Error) -> bool {
+    let message = error.downcast_ref::<UserMessage>();
+    let code = message.map(|message| &message.reason);
+    matches!(code, Some(MessageCode::FolderInUse { .. }))
 }
 
 impl Rig {
@@ -79,7 +106,18 @@ impl Rig {
     }
 
     pub fn open_in(data: tempfile::TempDir) -> Self {
-        let (services, messages) = crate::open(data.path()).unwrap();
+        // After a restart, work in the background can hold the last services,
+        // and with them the folder, a little longer. A program that quits
+        // cannot leave any behind.
+        let start = Instant::now();
+        let (services, messages) = loop {
+            match crate::open(data.path()) {
+                Err(error) if in_use(&error) && start.elapsed() < Duration::from_secs(8) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                opened => break opened.unwrap(),
+            }
+        };
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
             Arc::new(()),
@@ -252,14 +290,34 @@ impl Rig {
             .unwrap();
     }
 
-    /// Saves what the window looks like, if asked to.
+    /// Every text of the window, but not of its lists.
+    pub fn drawn(&mut self) -> BTreeMap<String, (f32, f32)> {
+        DRAWN.take();
+        self.redraw();
+        DRAWN.take()
+    }
+
+    /// As the preferences do.
+    pub fn speak(&mut self, language: Language) {
+        let patch = SettingsPatch {
+            language: Some(Some(language.tag().into())),
+            ..Default::default()
+        };
+        tasks::block_on(self.services.update_settings(patch)).unwrap();
+        self.wait(language.tag(), |_| language::chosen() == Some(language));
+    }
+
+    /// Every text of the window has to fit. Saves what it looks like, if asked to.
+    #[track_caller]
     pub fn picture(&mut self, name: &str) {
+        let drawn = self.drawn();
+        // What is made up is longer than any limit.
+        if self.services.settings().language.as_deref() != Some("en-XA") {
+            assert_eq!(cut(drawn), BTreeMap::new(), "cut off in {name}");
+        }
         let Some(folder) = std::env::var_os("RETROAMP_PICTURES") else {
             return;
         };
-        self.cx
-            .update_window(self.at, |_, window, cx| draw(window, cx))
-            .unwrap();
         let image = self.cx.capture_screenshot(self.at).unwrap();
         image.save(Path::new(&folder).join(name)).unwrap();
     }
@@ -314,7 +372,7 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
             p.state.queue_index == Some(1)
                 && p.state.is_playing == playing
                 && (120..125).contains(&p.state.elapsed)
-                && p.playlist.name == "Now playing"
+                && p.playlist.name() == "Now playing"
                 && p.playlist.len() == 2
         });
         assert_eq!(rig.services.settings().volume, 0);
@@ -332,7 +390,7 @@ fn the_importer_can_ask_for_the_account() {
     }
     // Without Retune next to it there is no importer, and it says so.
     rig.menu(crate::menus::OpenImporter);
-    rig.wait_to_say("retune-desktop is not installed next to this program.");
+    rig.wait_to_say("Not installed next to Retroamp: retune-desktop");
 }
 
 #[test]
@@ -494,7 +552,7 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
             .height
     };
     assert_eq!(height(&mut rig), px((HEIGHT + 146.) * SCALE));
-    assert_eq!(rig.read(|p| p.playlist.name.clone()), "Now playing");
+    assert_eq!(rig.read(|p| p.playlist.name()), "Now playing");
     assert_eq!(rig.read(|p| p.playlist.rows.selected), Some(0));
     assert!(rig.read(follows));
     let order = rig.read(shown);
@@ -637,13 +695,34 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
 }
 
 #[test]
+fn a_start_that_fails_says_why() {
+    let rig = Rig::open();
+    let folder = rig._data.path();
+    // It is open already.
+    let error = crate::open(folder).err().unwrap();
+    assert!(in_use(&error));
+    let said = crate::said(error, folder);
+    assert_eq!(
+        said,
+        format!("Another Retune is using {}", folder.display())
+    );
+}
+
+#[test]
 fn long_titles_scroll_around() {
     assert_eq!(scroll("short", 99), "short");
     let long = "東京 a title that is far too long to fit in the window";
     assert!(long.starts_with(&scroll(long, 0)));
     let around = long.chars().count() + 7;
     assert_eq!(scroll(long, around), scroll(long, 0));
-    assert_eq!(scroll(long, 3).chars().count(), TITLE_CHARS);
+    assert_eq!(scroll(long, 3).chars().count(), TITLE_ROOM as usize);
+    // Wide letters need more room, so fewer of them are there at a time.
+    let wide = "東京の夜はとても長くて窓に入りきらない題名です";
+    assert_eq!(scroll(wide, 0), "東京の夜はとても長くて窓に入りきらない");
+    assert_eq!(
+        scroll("東京の夜はとても長くて", 5),
+        "東京の夜はとても長くて"
+    );
 }
 
 #[test]
@@ -681,7 +760,7 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
 
     // This build has no keys for Last.fm, and says so.
     rig.click(230., HEIGHT + 27.);
-    rig.wait("connect", |p| p.title().contains("Last.fm is unavailable"));
+    rig.wait("connect", |p| p.title() == "Last.fm: not available");
     rig.click(30., HEIGHT + 27.);
     rig.wait("scrobble", |p| p.title() == "Connect Last.fm first");
 
@@ -702,6 +781,11 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
         pending: true,
         ..account.clone()
     };
+    let broken = LastFmState {
+        available: false,
+        problem: Some(MessageCode::LastfmStorageFailed.into()),
+        ..account.clone()
+    };
     let expired = LastFmState {
         reconnect_required: true,
         ..account.clone()
@@ -710,6 +794,11 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
         (account, art::DIM, "Last.fm: not connected"),
         (pending, art::GOLD, "Last.fm: allow Retune in your browser"),
         (expired, art::GOLD, "Last.fm: signed out, connect again"),
+        (
+            broken,
+            art::DIM,
+            "Last.fm is off. Restart Retroamp to repair it",
+        ),
         (connected, art::GREEN, "Last.fm: scrobbling as someone"),
     ] {
         rig.cx

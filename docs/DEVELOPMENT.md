@@ -93,6 +93,27 @@ break a Mac test together.
 Windows and Linux build only for releases. A failure specific to them stops the
 release after merging, before anything is tagged.
 
+### Texts and translations
+
+Write texts in English in the code, inside Lingui's macros: `t` and `<Trans>`, and
+`plural` or `<Plural>` for amounts. Write whole sentences with placeholders, and do
+not put them together from parts. Then run `npm run texts` in `apps/desktop`, which
+updates the catalogs in `src/locales`, and commit them. `npm run lint` fails when they
+are out of date. A text without a translation appears in English. To see what is not in a
+macro yet, choose `Pseudo (en-XA)` in the preferences of a development build.
+
+Texts of the menus, native dialogs and window titles are in
+`src-tauri/i18n/<language>/retune_desktop.ftl`. A test fails if a language lacks one.
+
+A new language needs these two files, one line in `languages` in `src/language.ts` and
+its tag in `LANGUAGES` in `src-tauri/src/language.rs`. Tests fail if one is missing.
+
+Retroamp's texts are in `prototypes/retroamp/i18n/<language>/retroamp.ftl`.
+
+Before translating, read the glossary of the language in [`docs/translation`](translation).
+It has the form of address, the word for each thing, and at its end what a native speaker
+should still check. A new language gets one of its own.
+
 ## Release automation
 
 `auto-release.yml` runs on every merge to `main` in three stages:
@@ -152,7 +173,7 @@ Each release publishes exactly `Retune-<version>-aarch64.zip`,
 
 To start a new release line, update the checked-in Tauri version, desktop Cargo
 version, and matching `Cargo.lock` package entry together (for example,
-`0.4.0`); do not add a `version.txt` file. The automatic workflow then uses
+`0.5.0`); do not add a `version.txt` file. The automatic workflow then uses
 that line for subsequent tags.
 
 Run the local release contract check with:

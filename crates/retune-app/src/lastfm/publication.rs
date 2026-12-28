@@ -9,6 +9,7 @@ use super::{
         ImportSessionStore,
     },
 };
+use crate::message::UserMessage;
 use std::{
     future::Future,
     sync::{Arc, Mutex},
@@ -21,8 +22,8 @@ pub trait HistoryOwner: Sync {
     fn commit(
         &self,
         user: &str,
-        write: impl Future<Output = Result<(), String>> + Send,
-    ) -> impl Future<Output = Result<bool, String>> + Send;
+        write: impl Future<Output = Result<(), UserMessage>> + Send,
+    ) -> impl Future<Output = Result<bool, UserMessage>> + Send;
 }
 
 pub trait PublicationHost: HistoryHost {
@@ -34,14 +35,14 @@ pub trait PublicationHost: HistoryHost {
         &self,
         user: &str,
         account: Option<&str>,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
 }
 
 pub async fn publish_history<H: PublicationHost>(
     host: &H,
     connector: &impl HistoryOwner,
     session: H::Snapshot,
-) -> Result<(), String>
+) -> Result<(), UserMessage>
 where
     H::Snapshot: 'static,
 {
@@ -69,7 +70,7 @@ where
                     && same_owner(&owner, &ImportOwnerPhase::from(&*current))
                     && current.phase == ImportPhase::Aggregating
                 {
-                    store.rewind_download(current, &error);
+                    store.rewind_download(current, &error.message);
                 }
                 Ok(())
             })

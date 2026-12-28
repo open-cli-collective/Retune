@@ -1,5 +1,6 @@
 //! Review changes that span multiple batches.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 pub fn set_count_mode_in_review(
     session: Option<LastFmImportSessionV2>,
     persisted: PersistedLastFmMappings,
@@ -7,9 +8,9 @@ pub fn set_count_mode_in_review(
     spotify_account_id: &str,
     target_uri: &str,
     mode: CountMode,
-) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings), String> {
+) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings), UserMessage> {
     let Some(mut session) = session else {
-        return Err("No Last.fm import session is active.".into());
+        return Err(MessageCode::ImportNotActive.into());
     };
     if session.lastfm_username != username
         || session
@@ -18,7 +19,8 @@ pub fn set_count_mode_in_review(
             .is_some_and(|bound| bound != spotify_account_id)
         || !review_phase_allowed(session.phase)
     {
-        return Err("The Last.fm import is no longer active for this account or phase.".into());
+        return Err(MessageCode::ImportNotActive
+            .saying("The Last.fm import is no longer active for this account or phase."));
     }
     if persisted
         .lastfm_username
@@ -29,7 +31,8 @@ pub fn set_count_mode_in_review(
             .as_deref()
             .is_some_and(|existing| existing != spotify_account_id)
     {
-        return Err("Last.fm mappings belong to another account and are dormant.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("Last.fm mappings belong to another account and are dormant."));
     }
     if session.spotify_account_id.is_none() {
         session.spotify_account_id = Some(spotify_account_id.to_owned());
@@ -41,7 +44,7 @@ pub fn set_count_mode_in_review(
         .unwrap_or(session.default_count_mode);
     let locked = locked_count_modes(&session);
     if current != mode && locked.contains(target_uri) {
-        return Err("This Spotify target's play-count strategy is locked after import.".into());
+        return Err(MessageCode::ImportPlayCountsLocked.into());
     }
     session.default_count_mode = mode;
     session
@@ -64,10 +67,10 @@ pub fn set_count_mode_in_review(
 pub fn combine_review_batches(
     session: &mut LastFmImportSessionV2,
     batch_ids: &[u32],
-) -> Result<(u32, String, String), String> {
+) -> Result<(u32, String, String), UserMessage> {
     let requested = batch_ids.iter().copied().collect::<BTreeSet<_>>();
     if requested.len() < 2 || requested.len() != batch_ids.len() {
-        return Err("Choose at least two distinct Last.fm batches to combine.".into());
+        return Err(MessageCode::ImportTooFewBatches.into());
     }
     let batches = review_batches_for_read(session);
     let selected = batches
@@ -81,7 +84,8 @@ pub fn combine_review_batches(
             .collect::<BTreeSet<_>>()
             != requested
     {
-        return Err("A selected Last.fm batch is no longer available.".into());
+        return Err(MessageCode::ImportBatchNotFound
+            .saying("A selected Last.fm batch is no longer available."));
     }
     // Index just the requested sources. Keep session order for the new
     // batch and the original batch order for resolving review options.
@@ -95,18 +99,16 @@ pub fn combine_review_batches(
         let id = row.stable_id.as_str();
         if wanted.contains(id) {
             if rows_by_id.insert(id, row).is_some() {
-                return Err(
-                    "A selected Last.fm batch contains unavailable or duplicate source rows."
-                        .into(),
-                );
+                return Err(MessageCode::ImportReviewChanged.saying(
+                    "A selected Last.fm batch contains unavailable or duplicate source rows.",
+                ));
             }
             ordered_source_ids.push(row.stable_id.clone());
         }
     }
     if rows_by_id.len() != selected.iter().map(|b| b.source_ids.len()).sum::<usize>() {
-        return Err(
-            "A selected Last.fm batch contains unavailable or duplicate source rows.".into(),
-        );
+        return Err(MessageCode::ImportReviewChanged
+            .saying("A selected Last.fm batch contains unavailable or duplicate source rows."));
     }
     let rows = selected
         .iter()
@@ -146,10 +148,7 @@ pub fn combine_review_batches(
             || option.genre != first_options.genre
             || option.rating != first_options.rating
     }) {
-        return Err(
-            "Selected batches have different import options; make them match before combining."
-                .into(),
-        );
+        return Err(MessageCode::ImportOptionsDiffer.into());
     }
     let mut combined_options = first_options.clone();
     combined_options.whole_album = false;

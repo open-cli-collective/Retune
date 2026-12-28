@@ -6,6 +6,7 @@ use super::{
 use crate::{
     handover::Handover,
     local_files,
+    message::{MessageCode, UserMessage},
     playback::{PlaybackBackend, PlaybackWorker},
     spotify_sync::scheduled_sync_deadline,
     store::{Cooldown, StoreError},
@@ -24,7 +25,7 @@ use std::{
 
 /// Kept from `open` until `start`.
 pub(super) struct Boot {
-    pub(super) recovery_notice: Option<String>,
+    pub(super) recovery_notice: Option<UserMessage>,
     pub(super) cooldown: Option<Cooldown>,
     pub(super) catalog_hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
     pub(super) playback_worker: PlaybackWorker,
@@ -54,7 +55,8 @@ impl Services {
         if background == Background::Full {
             let session = boot.handover.and_then(|handover| handover.session);
             if let Some(Err(error)) = session.map(|left| self.playback.expect_session(left)) {
-                self.notify_error(format!("Could not go on with what was playing: {error}"));
+                let cause = error.into();
+                self.notify_error(MessageCode::PlaybackNotResumed { cause });
             }
         }
         let mut tasks = vec![
@@ -96,9 +98,13 @@ impl Services {
                 log::debug!("Skipped stale Spotify catalog hydration");
             }
             Ok(Err(error)) => {
-                self.notify_error(format!("Could not load the Spotify catalog: {error}"))
+                let text = format!("Could not load the Spotify catalog: {error}");
+                self.notify_error(MessageCode::SpotifyLibraryNotLoaded.saying(text))
             }
-            Err(error) => self.notify_error(format!("Spotify catalog hydration failed: {error}")),
+            Err(error) => {
+                let text = format!("Spotify catalog hydration failed: {error}");
+                self.notify_error(MessageCode::SpotifyLibraryNotLoaded.saying(text))
+            }
         }
         self.hydration_done();
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -175,7 +181,7 @@ impl Services {
 
     /// Sets aside a token file that cannot be decrypted, so the user can
     /// connect again.
-    fn load_credentials(&self) -> Result<(ConnectionState, Option<String>), String> {
+    fn load_credentials(&self) -> Result<(ConnectionState, Option<UserMessage>), UserMessage> {
         match self.token_store.load() {
             Ok(tokens) => Ok((ConnectionState::from_tokens(tokens), None)),
             Err(retune_spotify::Error::TokenStoreCorrupt(error)) => {
@@ -184,13 +190,15 @@ impl Services {
                     self.development_credentials,
                     unix_now(),
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| {
+                    MessageCode::SpotifyTokensInaccessible.saying(error.to_string())
+                })?;
+                let moved_to = corrupt.display().to_string();
                 Ok((
                     ConnectionState::from_tokens(None),
-                    Some(format!(
-                        "Retune could not load your Spotify credentials ({error}). The damaged file was moved to {}. Reconnect Spotify to continue.",
-                        corrupt.display()
-                    )),
+                    Some(MessageCode::SpotifySignInDamaged { moved_to: moved_to.clone() }.saying(format!(
+                        "Retune could not load your Spotify credentials ({error}). The damaged file was moved to {moved_to}. Reconnect Spotify to continue."
+                    ))),
                 ))
             }
             Err(error) => {
@@ -205,7 +213,7 @@ impl Services {
         let services = Arc::clone(&self);
         let loaded = crate::tasks::spawn_blocking(move || services.load_credentials())
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string().into())
             .and_then(|loaded| loaded);
         let (connection, notice) = loaded.unwrap_or_else(|error| {
             self.notify_error(error);
@@ -267,13 +275,12 @@ impl Services {
         }
     }
 
-    async fn switch_to_local(&self, volume: u8) -> Result<(), String> {
+    async fn switch_to_local(&self, volume: u8) -> Result<(), UserMessage> {
         let client = self.provider()?;
-        client
-            .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Connect to Spotify before enabling built-in playback.".to_string())?;
+        client.load_tokens().await?.ok_or_else(|| {
+            MessageCode::SpotifyNotConnected
+                .saying("Connect to Spotify before enabling built-in playback.")
+        })?;
         self.playback.switch_to_local(client.as_ref(), volume).await
     }
 
@@ -413,7 +420,7 @@ fn startup_action(
 
 /// `Nothing` still refreshes playlists in the background. Nobody asked for that
 /// and the cached playlists stay in place, so its failure is only logged.
-fn startup_failure_event(action: StartupAction, error: String) -> Option<AppEvent> {
+fn startup_failure_event(action: StartupAction, error: UserMessage) -> Option<AppEvent> {
     match action {
         StartupAction::Sync => Some(AppEvent::SyncFailed),
         StartupAction::Connect => Some(AppEvent::OperationError(error)),
@@ -553,7 +560,7 @@ mod tests {
 
     #[test]
     fn startup_playlist_refresh_failure_is_not_shown() {
-        let quota = || "Spotify Development Mode quota exhausted for /me".to_string();
+        let quota = || UserMessage::from("Spotify Development Mode quota exhausted for /me");
         assert!(startup_failure_event(StartupAction::Nothing, quota()).is_none());
         assert!(matches!(
             startup_failure_event(StartupAction::Sync, quota()),

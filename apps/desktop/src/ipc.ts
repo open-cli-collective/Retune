@@ -1,11 +1,13 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { commandError, type UserMessage } from './messages.ts'
 import type { ImportSummary, PlaybackAuthorizationPrompt, PlayerState } from './types.ts'
 
 export type Invoker = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 
 export const createProgressChannel = <T>(handler: (progress: T) => void) => new Channel<T>(handler)
 
-export const tauriInvoker: Invoker = (command, args) => invoke(command, args)
+export const tauriInvoker: Invoker = <T>(command: string, args?: Record<string, unknown>) =>
+  invoke<T>(command, args).catch((reason) => { throw commandError(reason) })
 
 export type SpotifyPlayRequest = { uri: string; name: string; artist: string; album: string; durationSecs: number }
 
@@ -13,11 +15,11 @@ export type MainEvent =
   | { type: 'spotifyPlayRequested'; payload: SpotifyPlayRequest }
   | { type: 'playerState'; payload: PlayerState }
   | { type: 'playbackAuthorizationRequired'; payload: PlaybackAuthorizationPrompt }
-  | { type: 'operationError'; payload: string }
+  | { type: 'operationError'; payload: UserMessage }
   | { type: 'spotifySyncError' }
   | { type: 'operationRecovered' }
   | { type: 'localImportComplete'; payload: ImportSummary }
-  | { type: 'startupNotice'; payload: string }
+  | { type: 'startupNotice'; payload: UserMessage }
 
 export type MainEventHandlers = {
   [Kind in MainEvent['type']]: Extract<MainEvent, { type: Kind }> extends { payload: infer Payload }

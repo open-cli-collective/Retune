@@ -1,6 +1,7 @@
 //! Schedule-only and journaled sync publication share a cancellation-safe owner.
 use super::{record_sync_schedule, schedule_only, PublishedMembership, SpotifyLibraryState};
 use crate::{
+    message::UserMessage,
     persistence::{LibraryState, LibraryTransactionGuard, OverlayStore, WritePolicy},
     settings::Settings,
     settings_session::{SettingsSession, SettingsStore},
@@ -37,7 +38,7 @@ pub trait SyncStore<P>: Clone + Send + 'static {
         self,
         changes: Changes,
         policy: &P,
-    ) -> Result<(SpotifyLibraryState, Library, Settings), String>;
+    ) -> Result<(SpotifyLibraryState, Library, Settings), UserMessage>;
 }
 async fn files_present<P>(store: impl SyncStore<P>) -> bool {
     tokio::task::spawn_blocking(move || store.files_present())
@@ -62,7 +63,7 @@ pub async fn commit_sync_state<P: WritePolicy>(
     committed_at: u64,
     cooldown_deadline: Option<u64>,
     session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
-) -> Result<SyncCommitReceipt, String> {
+) -> Result<SyncCommitReceipt, UserMessage> {
     tokio::spawn(async move {
         let mut settings_guard = settings.begin_transaction().await?;
         let before_library = library.snapshot();

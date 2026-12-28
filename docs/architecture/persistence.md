@@ -117,6 +117,10 @@ owners. Full Spotify sync receives both; content actions and importer policy
 receive only cooldown persistence. Their filenames and JSON formats are
 unchanged.
 
+`language` in `settings.json` is an opaque choice of the user for all frontends,
+or `null` for the system's language. It is only checked for its length, never
+interpreted, and like other preferences of this machine it is not in backups.
+
 `settings.json` retains `next_spotify_sync` as a serde-defaulted private Unix
 deadline. It is written with the rest of settings but is omitted from
 `SettingsView` and `SettingsPatch`, so the frontend cannot accidentally edit the
@@ -834,6 +838,15 @@ cooldown reads run together on the blocking pool. The shell publishes their
 results only after all reads succeed; application commands wait at the shell
 dispatcher until initialization finishes. Existing valid settings are read without
 a redundant save; missing defaults still use atomic persistence.
+
+### Saved messages
+
+A problem that is saved keeps its English text in the field that always had it:
+`syncProblem` of the Last.fm sync state, `error` of an import job and of a shadow
+playlist, and `message` of the importer's `retryableError`. Its code and values are
+beside it, in `syncProblemReason`, in `errorReason`, or as `code` and `args`. Older
+versions of Retune read only the text. Without a code, or with one that this version
+does not know, a message has the code `other`. This needs no new file version.
 
 ### Shadow playlist cache
 

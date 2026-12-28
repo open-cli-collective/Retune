@@ -1,4 +1,5 @@
 //! Reading saved music from Spotify, and what album pages show of it.
+use crate::message::MessageCode;
 use crate::spotify_actions::validate_spotify_track_uris;
 use crate::spotify_membership::SpotifyMembership;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -51,7 +52,7 @@ async fn commit_sync_state(
     cooldown_deadline: Option<u64>,
     session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
     commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
-) -> Result<SyncCommitReceipt, String> {
+) -> Result<SyncCommitReceipt, crate::message::UserMessage> {
     crate::spotify_sync::commit_sync_state(
         membership,
         library,
@@ -559,8 +560,9 @@ fn artist_follow_failure_remains_unavailable() {
     )
     .unwrap_err();
 
-    assert!(error.contains("artist"));
-    assert!(error.contains("offline"));
+    assert_eq!(error.reason, MessageCode::SpotifyUnreachable);
+    assert!(error.message.contains("artist"));
+    assert!(error.message.contains("offline"));
 }
 
 #[test]

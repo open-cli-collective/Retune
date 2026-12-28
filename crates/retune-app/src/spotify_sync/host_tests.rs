@@ -25,7 +25,7 @@ impl MembershipGuard for Host {
     }
 }
 impl WritePolicy for Host {
-    fn ensure_allowed(&self) -> Result<(), String> {
+    fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
         Ok(())
     }
     fn mark_recovery_required(&self) {
@@ -60,7 +60,7 @@ impl SyncStore<Host> for Host {
         self,
         c: Changes,
         _: &Host,
-    ) -> Result<(SpotifyLibraryState, Library, Settings), String> {
+    ) -> Result<(SpotifyLibraryState, Library, Settings), UserMessage> {
         assert!(Membership::published(&self).state().saved_tracks.is_empty());
         assert_eq!(c.membership.after.saved_tracks.len(), 1);
         assert_eq!(c.library.after.tracks().len(), 1);
@@ -98,7 +98,7 @@ impl MediaProvider for Source {
             genres_degraded: false,
             progress: None,
             section_progress: SectionProgress {
-                label: kind.label(),
+                section: kind,
                 done: 1,
                 total: Some(1),
             },

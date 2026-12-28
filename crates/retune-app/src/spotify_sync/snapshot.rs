@@ -3,9 +3,12 @@ use super::{
     SpotifyTrackIdentity,
 };
 use retune_core::model::{Library, NewTrack};
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// A part of what the user saved in Spotify.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum LibraryKind {
     Tracks,
     Albums,
@@ -24,13 +27,11 @@ impl LibraryKind {
         Self::Audiobooks,
     ];
 
-    pub const fn phase(self) -> &'static str {
+    /// What Spotify calls it. `label` is what Retune does.
+    pub const fn saved_as(self) -> &'static str {
         match self {
-            Self::Tracks => "Syncing saved tracks…",
-            Self::Albums => "Syncing saved albums…",
-            Self::Shows => "Syncing saved shows…",
-            Self::Episodes => "Syncing saved episodes…",
-            Self::Audiobooks => "Syncing saved audiobooks…",
+            Self::Shows => "shows",
+            _ => self.label(),
         }
     }
 
@@ -57,9 +58,10 @@ pub struct Snapshot {
     pub section_progress: SectionProgress,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// How many items of a section were read. Without a `total` it has not begun.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 pub struct SectionProgress {
-    pub label: &'static str,
+    pub section: LibraryKind,
     pub done: u32,
     pub total: Option<u32>,
 }
@@ -236,7 +238,7 @@ impl SpotifyTrackIndex {
 
 pub async fn snapshot<P: MediaProvider>(
     provider: &P,
-    mut progress: impl FnMut(&str) + Send,
+    mut progress: impl FnMut(LibraryKind) + Send,
     on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
 ) -> Result<SnapshotOutcome, String> {
     let mut incoming = vec![];
@@ -247,11 +249,7 @@ pub async fn snapshot<P: MediaProvider>(
     let mut account_id = None;
     let mut saved_tracks = None;
     let mut saved_albums = None;
-    let mut on_section = |kind: LibraryKind| progress(kind.phase());
-    for snapshot in provider
-        .complete_snapshot(&mut on_section, on_batch)
-        .await?
-    {
+    for snapshot in provider.complete_snapshot(&mut progress, on_batch).await? {
         genres_degraded |= snapshot.genres_degraded;
         partial |= snapshot.partial;
         quota_exhausted |= snapshot.quota_exhausted;

@@ -1,20 +1,24 @@
 //! The LIBRARY tab: the user's music and playlists.
 use super::{
-    cell, choice, columns::Shown, inside, Action, Browser, Cell, Choice, Column, Extra, Pane, Row,
-    ROW, SEARCH, SIDE_ROW,
+    cell, choice,
+    columns::{Heading, Shown},
+    inside, Action, Browser, Cell, Choice, Column, Extra, Pane, Row, ROW, SEARCH, SIDE_ROW,
 };
 use crate::{
     art,
     field::{field, Field},
     info::About,
+    language::{self, t},
     player::{minutes, Area},
-    playlist::hours,
+    playlist::tracks,
     rows::Rows,
+    words::words,
 };
-use chrono::{DateTime, Datelike, Local, TimeDelta};
-use gpui::{div, prelude::*, Context, Div, Entity, Task};
+use chrono::{DateTime, Local};
+use gpui::{div, prelude::*, Context, Div, Entity, Task, Window};
 use retune_app::api::{
-    PlaylistListView, Services, Sort, SortColumn, Track, TrackFilter, TrackRef, UNCATEGORIZED,
+    PlaylistListView, Services, Sort, SortColumn, Track, TrackFilter, TrackRef, UserMessage,
+    UNCATEGORIZED,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -32,16 +36,29 @@ pub enum View {
     Playlist(String),
 }
 
-const VIEWS: [(View, &str); 6] = [
-    (View::All, "All music"),
-    (View::Added, "Recently added"),
-    (View::Played, "Recently played"),
-    (View::Most, "Most played"),
-    (View::Rated, "Top rated"),
-    (View::Never, "Never played"),
+const VIEWS: [View; 6] = [
+    View::All,
+    View::Added,
+    View::Played,
+    View::Most,
+    View::Rated,
+    View::Never,
 ];
 
 impl View {
+    /// A playlist has a name of its own.
+    fn name(&self) -> String {
+        match self {
+            Self::All => t!("all-music"),
+            Self::Added => t!("view-added"),
+            Self::Played => t!("view-played"),
+            Self::Most => t!("view-most"),
+            Self::Rated => t!("view-rated"),
+            Self::Never => t!("view-never"),
+            Self::Playlist(_) => String::new(),
+        }
+    }
+
     fn filter(&self) -> TrackFilter {
         TrackFilter {
             played: match self {
@@ -125,7 +142,7 @@ impl Song {
     }
 }
 
-async fn songs(on: &Arc<Services>, view: View, sort: Sort) -> Result<Vec<Song>, String> {
+async fn songs(on: &Arc<Services>, view: View, sort: Sort) -> Result<Vec<Song>, UserMessage> {
     let View::Playlist(id) = view else {
         let page = on.tracks(view.filter(), sort).await?;
         return Ok(page.tracks.into_iter().map(Song::track).collect());
@@ -368,6 +385,14 @@ impl Mine {
         });
     }
 
+    /// That a song was heard, which would take days.
+    #[cfg(test)]
+    pub fn pretend(&mut self, song: usize, plays: u32, stars: u8, last_played: u64) {
+        let song = &mut self.songs[song];
+        (song.plays, song.stars) = (plays, stars);
+        song.last_played = Some(last_played);
+    }
+
     fn song(&self, row: usize) -> Option<&Song> {
         self.found.get(row).map(|&at| &self.songs[at])
     }
@@ -385,7 +410,7 @@ impl Mine {
     }
 
     fn view_at(&self, row: usize) -> Option<View> {
-        if let Some((view, _)) = row.checked_sub(1).and_then(|row| VIEWS.get(row)) {
+        if let Some(view) = row.checked_sub(1).and_then(|row| VIEWS.get(row)) {
             return Some(view.clone());
         }
         let playlist = self.playlists.get(row.checked_sub(VIEWS.len() + 2)?)?;
@@ -397,14 +422,15 @@ impl Mine {
             cells,
             color: art::GREEN,
         };
+        let often = language::often();
         Some(match pane {
             Pane::Side => {
                 let (name, color) = if row == 0 {
-                    ("▾ MY MUSIC".into(), art::GOLD)
-                } else if let Some((_, name)) = VIEWS.get(row - 1) {
-                    (format!("  {name}"), art::GREEN)
+                    (format!("▾ {}", t!("my-music")), art::GOLD)
+                } else if let Some(view) = VIEWS.get(row - 1) {
+                    (format!("  {}", view.name()), art::GREEN)
                 } else if row == VIEWS.len() + 1 {
-                    ("▾ PLAYLISTS".into(), art::GOLD)
+                    (format!("▾ {}", t!("playlists")), art::GOLD)
                 } else {
                     let list = self.playlists.get(row - VIEWS.len() - 2)?;
                     let color = match list.items_available {
@@ -422,11 +448,11 @@ impl Mine {
                 let name = match row.checked_sub(1) {
                     None => {
                         let named = self.genres.iter().filter(|name| *name != UNCATEGORIZED);
-                        format!("All ({})", count(named.count(), "genre"))
+                        t!("all-genres", count = named.count()).into()
                     }
                     Some(row) => match self.genres.get(row)?.as_str() {
-                        UNCATEGORIZED => "No genre".into(),
-                        name => name.into(),
+                        UNCATEGORIZED => often.no_genre.clone(),
+                        name => name.to_owned().into(),
                     },
                 };
                 green(vec![cell(name)])
@@ -434,23 +460,26 @@ impl Mine {
             Pane::Artists => match row.checked_sub(1) {
                 None => {
                     let all: usize = self.artists.iter().map(|(_, count)| count).sum();
-                    let name = format!("All ({})", count(self.artists.len(), "artist"));
+                    let name = t!("all-artists", count = self.artists.len());
                     green(vec![cell(name), cell(all.to_string())])
                 }
                 Some(row) => {
                     let (name, tracks) = self.artists.get(row)?;
-                    green(vec![cell(known(name)), cell(tracks.to_string())])
+                    green(vec![
+                        cell(often.name_or_unknown(name)),
+                        cell(tracks.to_string()),
+                    ])
                 }
             },
             Pane::Albums => match row.checked_sub(1) {
                 None => {
-                    let name = format!("All ({})", count(self.albums.len(), "album"));
+                    let name = t!("all-albums", count = self.albums.len());
                     green(vec![cell(name), cell("")])
                 }
                 Some(row) => {
                     let (name, year) = self.albums.get(row)?;
                     let year = year.clone().unwrap_or_default();
-                    green(vec![cell(known(name)), cell(year)])
+                    green(vec![cell(often.name_or_unknown(name)), cell(year)])
                 }
             },
             Pane::Tracks => {
@@ -462,7 +491,8 @@ impl Mine {
                 let now = Local::now();
                 let date = |at: Option<u64>| {
                     let at = at.and_then(|at| DateTime::from_timestamp(at as i64, 0));
-                    at.map_or(String::new(), |at| day(at.with_timezone(&Local), now))
+                    let day = at.map(|at| often.day(at.with_timezone(&Local), now));
+                    day.unwrap_or_default()
                 };
                 let number = |number: Option<u32>| number.map_or(String::new(), |n| n.to_string());
                 let genre = match song.genre.as_str() {
@@ -470,21 +500,21 @@ impl Mine {
                     name => name,
                 };
                 let columns = self.columns();
-                let cells = columns.iter().map(|(name, ..)| match *name {
-                    "TITLE" => cell(song.name.clone()),
-                    "ARTIST" => cell(song.artist.clone()),
-                    "ALBUM" => cell(song.album.clone()),
-                    "GENRE" => cell(genre.to_owned()),
-                    "YEAR" => cell(song.year.clone().unwrap_or_default()),
-                    "TRACK" => cell(number(song.track)),
-                    "DISC" => cell(number(song.disc)),
-                    "ADDED" => cell(date(song.added)),
-                    "KIND" => cell(song.kind.clone()),
-                    "KBPS" => cell(number(song.kbps)),
-                    "TIME" => cell(minutes(song.secs)),
-                    "PLAYS" => cell(plays.clone()),
-                    "RATING" => Cell::Stars(song.stars),
-                    "LAST PLAYED" => cell(date(song.last_played)),
+                let cells = columns.iter().map(|(heading, ..)| match heading {
+                    Heading::Title => cell(song.name.clone()),
+                    Heading::Artist => cell(often.name(&song.artist)),
+                    Heading::Album => cell(often.name(&song.album)),
+                    Heading::Genre => cell(genre.to_owned()),
+                    Heading::Year => cell(song.year.clone().unwrap_or_default()),
+                    Heading::Track => cell(number(song.track)),
+                    Heading::Disc => cell(number(song.disc)),
+                    Heading::Added => cell(date(song.added)),
+                    Heading::Kind => cell(often.kind(&song.kind)),
+                    Heading::Kbps => cell(number(song.kbps)),
+                    Heading::Time => cell(minutes(song.secs)),
+                    Heading::Plays => cell(plays.clone()),
+                    Heading::Rating => Cell::Stars(song.stars),
+                    Heading::LastPlayed => cell(date(song.last_played)),
                     _ => cell((row + 1).to_string()),
                 });
                 Row {
@@ -501,41 +531,17 @@ impl Mine {
 
     pub fn info(&self) -> String {
         match (self.loaded, self.found.len()) {
-            (false, _) => "Loading...".into(),
-            (true, tracks) => format!("{}, {}", count(tracks, "track"), hours(self.secs)),
+            (false, _) => t!("loading"),
+            (true, count) => tracks(count, self.secs),
         }
-    }
-}
-
-pub fn count(count: usize, what: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {what}{plural}")
-}
-
-fn known(name: &str) -> String {
-    let name = if name.is_empty() { "Unknown" } else { name };
-    name.into()
-}
-
-fn day(at: DateTime<Local>, now: DateTime<Local>) -> String {
-    let date = at.date_naive();
-    let today = now.date_naive();
-    if date == today {
-        "Today".into()
-    } else if today - date == TimeDelta::days(1) {
-        "Yesterday".into()
-    } else if date.year() == today.year() {
-        at.format("%b %-d").to_string()
-    } else {
-        at.format("%b %Y").to_string()
     }
 }
 
 pub fn choices() -> Vec<Choice> {
     vec![
-        choice(Action::Play, "PLAY"),
-        choice(Action::Add, "+ ADD"),
-        choice(Action::Columns, "COLUMNS"),
+        choice(Action::Play, t!("play-button")),
+        choice(Action::Add, t!("add-button")),
+        choice(Action::Columns, t!("columns-button")),
     ]
 }
 
@@ -547,7 +553,7 @@ impl Browser {
                 this.mine.playlists = playlists;
                 this.select_view();
             }
-            Err(error) => this.say(error, cx),
+            Err(error) => this.say(words(error), cx),
         };
         self.mine.reading_views = Some(self.ask(work, then, cx));
     }
@@ -579,7 +585,7 @@ impl Browser {
                         found.position(|&at| this.mine.songs[at].uri == uri)
                     });
                 }
-                Err(error) => this.say(error, cx),
+                Err(error) => this.say(words(error), cx),
             }
         };
         self.mine.reading = Some(self.ask(work, then, cx));
@@ -599,7 +605,7 @@ impl Browser {
         let shared = |list: &PlaylistListView| list.items_available;
         let list = row.checked_sub(VIEWS.len() + 2);
         if list.is_some_and(|row| !self.mine.playlists.get(row).is_some_and(shared)) {
-            return self.say("Spotify does not share this playlist's tracks", cx);
+            return self.say(t!("playlist-not-shared"), cx);
         }
         let mine = &mut self.mine;
         mine.sort = view.sort();
@@ -649,22 +655,22 @@ impl Browser {
     }
 
     /// A second click on the same column turns its order around.
-    pub fn sort_by(&mut self, column: &str, cx: &mut Context<Self>) {
-        let column = match column {
-            "TITLE" => Some(SortColumn::Name),
-            "ARTIST" => Some(SortColumn::Artist),
-            "ALBUM" => Some(SortColumn::Album),
-            "GENRE" => Some(SortColumn::Genre),
-            "YEAR" => Some(SortColumn::ReleaseDate),
-            "TRACK" => Some(SortColumn::Track),
-            "DISC" => Some(SortColumn::Disc),
-            "ADDED" => Some(SortColumn::Added),
-            "KIND" => Some(SortColumn::Kind),
-            "KBPS" => Some(SortColumn::Bitrate),
-            "TIME" => Some(SortColumn::Time),
-            "PLAYS" => Some(SortColumn::Plays),
-            "RATING" => Some(SortColumn::Rating),
-            "LAST PLAYED" => Some(SortColumn::LastPlayed),
+    pub fn sort_by(&mut self, heading: Heading, cx: &mut Context<Self>) {
+        let column = match heading {
+            Heading::Title => Some(SortColumn::Name),
+            Heading::Artist => Some(SortColumn::Artist),
+            Heading::Album => Some(SortColumn::Album),
+            Heading::Genre => Some(SortColumn::Genre),
+            Heading::Year => Some(SortColumn::ReleaseDate),
+            Heading::Track => Some(SortColumn::Track),
+            Heading::Disc => Some(SortColumn::Disc),
+            Heading::Added => Some(SortColumn::Added),
+            Heading::Kind => Some(SortColumn::Kind),
+            Heading::Kbps => Some(SortColumn::Bitrate),
+            Heading::Time => Some(SortColumn::Time),
+            Heading::Plays => Some(SortColumn::Plays),
+            Heading::Rating => Some(SortColumn::Rating),
+            Heading::LastPlayed => Some(SortColumn::LastPlayed),
             _ => None,
         };
         let sort = &mut self.mine.sort;
@@ -716,11 +722,17 @@ impl Browser {
         }
     }
 
-    pub fn mine_tab(&self, cx: &mut Context<Self>) -> Div {
-        const SIDE_COLUMNS: &[Column] = &[("", 92., false, 1.)];
-        const GENRES: &[Column] = &[("GENRE", 84., false, 1.)];
-        const ARTISTS: &[Column] = &[("ARTIST", 103., false, 1.), ("TRACKS", 40., true, 0.)];
-        const ALBUMS: &[Column] = &[("ALBUM", 110., false, 1.), ("YEAR", 34., true, 0.)];
+    pub fn mine_tab(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        const SIDE_COLUMNS: &[Column] = &[(Heading::Nothing, 92., false, 1.)];
+        const GENRES: &[Column] = &[(Heading::Genre, 84., false, 1.)];
+        const ARTISTS: &[Column] = &[
+            (Heading::Artist, 103., false, 1.),
+            (Heading::Tracks, 40., true, 0.),
+        ];
+        const ALBUMS: &[Column] = &[
+            (Heading::Album, 110., false, 1.),
+            (Heading::Year, 34., true, 0.),
+        ];
         let (left, top, width, height) = SEARCH;
         let search = (left, top, width + self.extra.width, height);
         let lists = self.mine.shown.lists().iter().map(|&pane| {
@@ -737,26 +749,6 @@ impl Browser {
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
             .children(lists)
             .child(self.table(Pane::Tracks, self.mine.columns(), cx))
-            .child(self.bottom(cx))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn days_are_named_as_people_would() {
-        let at = |month, day, hour| {
-            let time = Local.with_ymd_and_hms(2026, month, day, hour, 0, 0);
-            time.unwrap()
-        };
-        let now = at(3, 2, 1);
-        assert_eq!(day(at(3, 2, 0), now), "Today");
-        assert_eq!(day(at(3, 1, 23), now), "Yesterday");
-        assert_eq!(day(at(1, 9, 12), now), "Jan 9");
-        let before = now - TimeDelta::days(200);
-        assert_eq!(day(before, now), before.format("%b %Y").to_string());
+            .child(self.bottom(window, cx))
     }
 }

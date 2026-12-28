@@ -1,9 +1,7 @@
+use crate::message::{MessageCode, UserMessage};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::{Arc, Barrier, Mutex};
-
-const RECOVERY_REQUIRED: &str =
-    "Restore recovery is required before changes can be saved. Restart Retune to recover.";
 
 #[derive(Default)]
 pub struct RestoreMutationState {
@@ -19,9 +17,9 @@ pub struct AfterWaitHook {
 }
 
 impl RestoreMutationState {
-    pub fn ensure_allowed(&self) -> Result<(), String> {
+    pub fn ensure_allowed(&self) -> Result<(), UserMessage> {
         if self.recovery_required.load(Ordering::Acquire) {
-            Err(RECOVERY_REQUIRED.into())
+            Err(MessageCode::RecoveryRequired.into())
         } else {
             Ok(())
         }
@@ -62,7 +60,7 @@ impl AfterWaitHook {
 }
 
 impl crate::persistence::WritePolicy for RestoreMutationState {
-    fn ensure_allowed(&self) -> Result<(), String> {
+    fn ensure_allowed(&self) -> Result<(), UserMessage> {
         #[cfg(test)]
         self.after_wait();
         self.ensure_allowed()

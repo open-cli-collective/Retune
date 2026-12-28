@@ -120,7 +120,9 @@ impl Entry {
             Self::Album(key, rating) => library.set_album_rating(key, rating),
             Self::Track(row) => row.apply(library)?,
             Self::History(batch) => batch.replay(library).map_err(invalid)?,
-            Self::Structural(edit) => edit.replay(library).map_err(invalid)?,
+            Self::Structural(edit) => edit
+                .replay(library)
+                .map_err(|error| invalid(error.message))?,
         }
         Ok(())
     }
@@ -1040,7 +1042,7 @@ mod tests {
                 crate::track_edits::notify_edit(&owner, edits.remove(vec![track.id.0]), notify)
                     .await
                     .unwrap_err();
-            assert_ne!(error, "delivery failed");
+            assert_ne!(error.message, "delivery failed");
             assert_eq!(events.get(), count);
             if count == 0 {
                 assert_eq!(owner.snapshot(), library);

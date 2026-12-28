@@ -3,6 +3,7 @@ use super::{
     LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
     QueueRequest, QueueTracks, SnapshotTrack,
 };
+use crate::message::UserMessage;
 use crate::{
     library::BrowseSnapshot,
     playback_resources::{self, finish_resources, resolve_resources, PlaybackResource},
@@ -19,11 +20,11 @@ use std::{
 /// Hosts supply current snapshots and enforce account access to named playlists.
 pub trait PlaybackSources: Sync {
     fn library(&self) -> BrowseSnapshot;
-    fn playlists(&self) -> Result<Arc<PlaylistCache>, String>;
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, UserMessage>;
     fn authorized_playlist(
         &self,
         id: &str,
-    ) -> impl Future<Output = Result<PlaylistSnapshot, String>> + Send;
+    ) -> impl Future<Output = Result<PlaylistSnapshot, UserMessage>> + Send;
 }
 
 pub struct PlaybackRequests<'a, S> {
@@ -40,7 +41,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         request: PlayRequest,
         disconnected_target: Option<&str>,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let Some((request, intent)) = self.player.begin_request(request, disconnected_target)?
         else {
             return Ok(PlayOutcome::Connect);
@@ -52,9 +53,9 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
     /// whatever the user plays or stops meanwhile wins.
     pub async fn start_found(
         &self,
-        find: impl Future<Output = Result<PlayRequest, String>>,
+        find: impl Future<Output = Result<PlayRequest, UserMessage>>,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let intent = self.player.begin_play_intent();
         let request = find.await;
         if !self.player.is_current_play_intent(intent) {
@@ -67,7 +68,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         &self,
         claim: Option<PendingRetry>,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         match claim {
             Some(PendingRetry::Connected(request, intent)) => {
                 self.execute(request, intent, emit).await?;
@@ -103,7 +104,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         Ok(())
     }
 
-    pub async fn take_over(&self, emit: impl FnMut(PlaybackEffect)) -> Result<(), String> {
+    pub async fn take_over(&self, emit: impl FnMut(PlaybackEffect)) -> Result<(), UserMessage> {
         let client = self.session.provider().ok();
         let outcome = self.player.take_over(client).await?;
         self.player
@@ -116,7 +117,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         &self,
         direction: i8,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let client = self.session.provider().ok();
         let outcome = if direction < 0 {
             self.player.prev(client).await?
@@ -135,7 +136,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         &self,
         playing: Option<bool>,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let client = self.session.provider().ok();
         if playing != Some(false) {
             if let Some(outcome) = self.player.restart(client.clone()).await? {
@@ -156,7 +157,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         revision: u64,
         index: usize,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let client = self.session.provider().ok();
         let outcome = self.player.play_queued(client, revision, index).await?;
         self.player
@@ -167,7 +168,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
 
     /// Adds tracks to the end of the queue. One that is not enabled is only
     /// added when it was chosen by itself.
-    pub async fn add(&self, resources: Vec<PlaybackResource>) -> Result<(), String> {
+    pub async fn add(&self, resources: Vec<PlaybackResource>) -> Result<(), UserMessage> {
         let client = self.session.provider().ok();
         let start = (resources.len() == 1).then_some(0);
         let (tracks, _) = self
@@ -182,7 +183,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         resources: Vec<PlaybackResource>,
         start: Option<usize>,
         client: Option<&LiveClient>,
-    ) -> Result<(Vec<SnapshotTrack>, usize), String> {
+    ) -> Result<(Vec<SnapshotTrack>, usize), UserMessage> {
         let library = self.sources.library();
         let playlists = self.sources.playlists()?;
         let catalog = Arc::clone(self.catalog);
@@ -194,7 +195,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         request: PlayRequest,
         intent: u64,
         emit: impl FnMut(PlaybackEffect),
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         if !self.player.is_current_play_intent(intent) {
             return Ok(PlayOutcome::Started);
         }
@@ -218,7 +219,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         &self,
         request: PlayRequest,
         client: Option<&LiveClient>,
-    ) -> Result<(QueueTracks, Option<usize>), String> {
+    ) -> Result<(QueueTracks, Option<usize>), UserMessage> {
         let PlayRequest {
             queue,
             start: start_index,

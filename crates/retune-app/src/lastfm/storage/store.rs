@@ -791,7 +791,9 @@ impl ImportSessionStore {
                     matches: None,
                     ..
                 }) => {
-                    layout.restore(session).map_err(Edits::Bad)?;
+                    layout
+                        .restore(session)
+                        .map_err(|error| Edits::Bad(error.message))?;
                     Overlay::Structure
                 }
                 Some(StoredLayout {
@@ -801,7 +803,9 @@ impl ImportSessionStore {
                     matches: None,
                     ..
                 }) => {
-                    drafts.restore(session).map_err(Edits::Bad)?;
+                    drafts
+                        .restore(session)
+                        .map_err(|error| Edits::Bad(error.message))?;
                     Overlay::Drafts
                 }
                 Some(StoredLayout {

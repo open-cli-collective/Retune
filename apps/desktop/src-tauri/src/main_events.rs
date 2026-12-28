@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 use crate::spotify_commands::{spotify_item_link, SpotifyOpenTarget};
-use retune_app::api::{ImportSummary, PlaybackAuthorizationPrompt, PlayerStateEvent};
+use retune_app::api::{ImportSummary, PlaybackAuthorizationPrompt, PlayerStateEvent, UserMessage};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
@@ -12,11 +12,11 @@ pub(crate) enum MainEvent {
     SpotifyPlayRequested(SpotifyPlayRequest),
     PlayerState(PlayerStateEvent),
     PlaybackAuthorizationRequired(PlaybackAuthorizationPrompt),
-    OperationError(String),
+    OperationError(UserMessage),
     SpotifySyncError,
     OperationRecovered,
     LocalImportComplete(LocalImportCounts),
-    StartupNotice(String),
+    StartupNotice(UserMessage),
 }
 
 /// What the window shows of an import. The summary itself lists every track,
@@ -300,7 +300,10 @@ mod tests {
     fn main_events_are_externally_tagged() {
         assert_eq!(
             serde_json::to_value(MainEvent::OperationError("nope".into())).unwrap(),
-            serde_json::json!({ "type": "operationError", "payload": "nope" })
+            serde_json::json!({
+                "type": "operationError",
+                "payload": { "code": "other", "message": "nope" },
+            })
         );
         assert_eq!(
             serde_json::to_value(MainEvent::OperationRecovered).unwrap(),
@@ -442,9 +445,9 @@ mod tests {
         sink.send(MainEvent::StartupNotice("recovery".into()))
             .unwrap();
         for index in 0..100 {
-            sink.send(MainEvent::StartupNotice(format!("notice {index}")))
+            sink.send(MainEvent::StartupNotice(format!("notice {index}").into()))
                 .unwrap();
-            sink.send(MainEvent::OperationError(format!("error {index}")))
+            sink.send(MainEvent::OperationError(format!("error {index}").into()))
                 .unwrap();
         }
         assert_eq!(sink.0.lock().unwrap().pending.len(), 2);

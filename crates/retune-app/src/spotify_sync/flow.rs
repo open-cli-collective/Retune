@@ -1,6 +1,7 @@
 //! A host supplies the provider, account migration, clock and progress sink.
 use super::*;
 use crate::{
+    message::{MessageCode, UserMessage},
     persistence::{LibraryState, OverlayStore, WritePolicy},
     settings_session::{SettingsSession, SettingsStore},
     spotify_session::SpotifySession,
@@ -19,8 +20,8 @@ pub trait Membership: Sync {
     fn published(&self) -> Arc<PublishedMembership>;
     fn lock(&self) -> impl Future<Output = Self::Guard> + Send;
 }
-pub enum SyncEvent<'a> {
-    Phase(&'a str),
+pub enum SyncEvent {
+    Phase(MessageCode),
     Count(SyncProgressCount),
 }
 pub struct SpotifySyncApplication<'a, L, S, P, M, J> {
@@ -50,9 +51,9 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         provider: &'c SpotifyClient<HttpTransport>,
         source: impl FnOnce(&'c SpotifyClient<HttpTransport>, String) -> Result<R, String>,
         migrate: impl FnOnce(String, String) -> F,
-        notify: impl Fn(SyncEvent<'_>) -> Result<(), String> + Sync + Send,
+        notify: impl Fn(SyncEvent) -> Result<(), String> + Sync + Send,
         clock: impl Fn() -> u64,
-    ) -> Result<SpotifySyncResult, String> {
+    ) -> Result<SpotifySyncResult, UserMessage> {
         let session_revision = self.session.revision_for(provider)?;
         self.run(
             provider,
@@ -70,9 +71,9 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         session_revision: u64,
         source: impl FnOnce(String) -> Result<R, String>,
         migrate: impl FnOnce(String, String) -> F,
-        notify: impl Fn(SyncEvent<'_>) -> Result<(), String> + Sync + Send,
+        notify: impl Fn(SyncEvent) -> Result<(), String> + Sync + Send,
         clock: impl Fn() -> u64,
-    ) -> Result<SpotifySyncResult, String> {
+    ) -> Result<SpotifySyncResult, UserMessage> {
         let baseline_membership = self.membership.published();
         if provider
             .load_tokens()
@@ -80,7 +81,9 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             .map_err(|error| error.to_string())?
             .is_none()
         {
-            return Err("Connect to Spotify before syncing.".into());
+            return Err(
+                MessageCode::SpotifyNotConnected.saying("Connect to Spotify before syncing.")
+            );
         }
         let profile = provider
             .me()
@@ -99,8 +102,8 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         let first_sync = !self.settings.shared().spotify_sync_completed;
         let outcome = snapshot(
             &sync_provider,
-            |phase| {
-                let _ = notify(SyncEvent::Phase(phase));
+            |section| {
+                let _ = notify(SyncEvent::Phase(MessageCode::SyncingSaved { section }));
             },
             &on_batch,
         )
@@ -119,7 +122,8 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             .map_err(|error| error.to_string())?
             .is_none()
         {
-            return Err("The Spotify connection changed during sync. Try again.".into());
+            return Err(MessageCode::SpotifyConnectionChanged
+                .saying("The Spotify connection changed during sync. Try again."));
         }
         remember_playback_profile_id(provider, &profile.id).await?;
         let membership = self.membership.lock().await;
@@ -168,7 +172,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             tracks: tracks_received,
             fraction: 1.0,
         }))?;
-        notify(SyncEvent::Phase("Saving library…"))?;
+        notify(SyncEvent::Phase(MessageCode::SavingLibrary))?;
         let committed = commit_sync_state(
             membership,
             self.library.clone(),
@@ -200,7 +204,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
 pub async fn remember_playback_profile_id<T: Transport>(
     client: &SpotifyClient<T>,
     profile_id: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let mut expected = client
         .load_tokens()
         .await

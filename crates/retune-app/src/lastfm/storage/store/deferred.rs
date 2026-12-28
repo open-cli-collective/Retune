@@ -308,7 +308,9 @@ impl<P: WritePolicy> DeferredSaves<P> {
         change: impl FnOnce(&mut DeferredQueue) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
         let mut slot = self.queue.clone().lock_owned().await;
-        self.policy.ensure_allowed()?;
+        self.policy
+            .ensure_allowed()
+            .map_err(|error| error.message)?;
         let waiting = self.waiting.clone();
         let policy = self.policy.clone();
         let saved = tokio::task::spawn_blocking(move || {
@@ -442,7 +444,7 @@ mod tests {
 
     struct Policy(std::sync::atomic::AtomicBool);
     impl WritePolicy for Policy {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             if self.0.load(Ordering::Acquire) {
                 return Err("restart first".into());
             }

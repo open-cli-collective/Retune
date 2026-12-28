@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 pub const LASTFM_QUEUE_PAGE_LIMIT: usize = 1000;
 pub fn hidden_apply_batches(
     session: &LastFmImportSessionV2,
@@ -12,7 +13,7 @@ pub fn queue_page_view(
     jobs: &[ReviewApplyJob],
     cursor: usize,
     limit: usize,
-) -> Result<ImportQueuePage, String> {
+) -> Result<ImportQueuePage, UserMessage> {
     QueueRowHints::default().page(session, jobs, cursor, limit)
 }
 
@@ -98,11 +99,12 @@ impl QueueRowHints {
         jobs: &[ReviewApplyJob],
         cursor: usize,
         limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
             return Err(format!(
                 "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
-            ));
+            )
+            .into());
         }
         self.project(session, jobs, cursor, limit)
     }
@@ -110,7 +112,7 @@ impl QueueRowHints {
         &mut self,
         session: &LastFmImportSessionV2,
         jobs: &[ReviewApplyJob],
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         self.project(Some(session), jobs, 0, usize::MAX)
     }
     fn project(
@@ -119,7 +121,7 @@ impl QueueRowHints {
         jobs: &[ReviewApplyJob],
         cursor: usize,
         limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    ) -> Result<ImportQueuePage, UserMessage> {
         let Some(session) = session.filter(|session| session.phase != ImportPhase::Suspended)
         else {
             return Ok(ImportQueuePage {
@@ -287,16 +289,21 @@ pub fn queue_item(
         } else {
             (0, 0)
         };
+    let problem = match failure {
+        Some((_, true)) => Some(MessageCode::ImportBatchUnverified.into()),
+        _ => failed.and_then(|job| job.error.clone()),
+    };
     Some(ImportQueueItem {
         source_search,
         page: batch.page,
         name: resolved_batch_name(batch, &projection),
-        artist:projection.representative_artist,
-        album:projection.representative_album,
+        artist: projection.representative_artist,
+        album: projection.representative_album,
         custom_batch: batch.custom,
         collection_shaped,
         album_label_count: projection.album_labels.len(),
-        play_count,imported_play_count,
+        play_count,
+        imported_play_count,
         remaining_play_count,
         latest,
         source_count: batch.source_ids.len(),
@@ -307,12 +314,7 @@ pub fn queue_item(
         status: failed
             .map(|_| QueueStatus::Failed)
             .or_else(|| queue_status(session, rows)),
-        error: match failure {
-            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
-                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
-            _=>failed.and_then(|job|job.error.clone()),
-        },
-        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
+        problem,
         retry_at: failed.and_then(|job| job.retry_at),
     })
 }

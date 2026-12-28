@@ -1,5 +1,6 @@
 //! State transitions for the durable FIFO. The host commits each successful mutation.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 
 pub struct ReviewJobs<'a> {
     pub apply_queue: &'a mut Vec<ReviewApplyJob>,
@@ -17,7 +18,7 @@ pub fn check_unfrozen_batches(
     session: &LastFmImportSessionV2,
     jobs: &[ReviewApplyJob],
     pages: &[u32],
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     if jobs.is_empty() {
         return Ok(());
     }
@@ -32,7 +33,8 @@ pub fn check_unfrozen_batches(
         job.plan.session_id == session.cache_id
             && affected_sources(&job.plan).any(|id| sources.contains(id))
     }) {
-        return Err("A selected Last.fm batch has pending or failed apply work.".into());
+        return Err(MessageCode::ImportBatchBusy
+            .saying("A selected Last.fm batch has pending or failed apply work."));
     }
     Ok(())
 }
@@ -136,14 +138,17 @@ pub fn retry_plan(
     batch_id: u32,
     lastfm_username: &str,
     spotify_account_id: &str,
-) -> Result<RetryPlan, String> {
+) -> Result<RetryPlan, UserMessage> {
     let (job, selected_only) = jobs
         .iter()
         .find_map(|job| {
             let (page, selected_only) = plans::failed_scope(session, job)?;
             (page == batch_id && session.cache_id == session_id).then_some((job, selected_only))
         })
-        .ok_or_else(|| "This Last.fm apply batch is not failed and retryable.".to_string())?;
+        .ok_or_else(|| {
+            MessageCode::ImportBatchBusy
+                .saying("This Last.fm apply batch is not failed and retryable.")
+        })?;
     let plan = &job.plan;
     if plan.lastfm_username != lastfm_username
         || plan.spotify_account_id != spotify_account_id
@@ -153,7 +158,8 @@ pub fn retry_plan(
             .as_deref()
             .is_some_and(|id| id != spotify_account_id)
     {
-        return Err("The failed Last.fm apply batch belongs to another account.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The failed Last.fm apply batch belongs to another account."));
     }
     Ok(RetryPlan::new(session, jobs, job, selected_only))
 }
@@ -161,7 +167,7 @@ pub fn retry_plan(
 impl ReviewJobs<'_> {
     /// A concurrent worker can finish while the host waits for the writer.
     /// Never recreate a vanished retry at the upstream stage.
-    pub fn resume_failed(&mut self, retry: &RetryPlan) -> Result<(), String> {
+    pub fn resume_failed(&mut self, retry: &RetryPlan) -> Result<(), UserMessage> {
         self.resume(
             &retry.original,
             None,
@@ -180,13 +186,14 @@ impl ReviewJobs<'_> {
         bulk_index: Option<usize>,
         selected_only: bool,
         updates: Option<&[HistoryUpdate]>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let Some(index) = self
             .apply_queue
             .iter()
             .position(|job| job.status == ApplyJobStatus::Failed && job.plan == *plan)
         else {
-            return Err("This Last.fm apply batch is not failed and retryable.".into());
+            return Err(MessageCode::ImportBatchBusy
+                .saying("This Last.fm apply batch is not failed and retryable."));
         };
         // Play counts are totals. Batches queued since the failure left this
         // one out of theirs, so its own total has to be written after them.
@@ -222,9 +229,10 @@ impl ReviewJobs<'_> {
         &mut self,
         cursor: &AcceptAllCursor,
         step: Option<(usize, Option<ApplyPlan>)>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, UserMessage> {
         if self.accept_all.as_ref() != Some(cursor) {
-            return Err("Accept All changed before its next batch was queued.".into());
+            return Err(MessageCode::ImportReviewChanged
+                .saying("Accept All changed before its next batch was queued."));
         }
         if next_job(self.apply_queue).is_some() {
             return Ok(true);
@@ -242,7 +250,8 @@ impl ReviewJobs<'_> {
                 || plan.spotify_account_id != cursor.spotify_account_id
                 || plan.lastfm_username != cursor.lastfm_username
             {
-                return Err("The Last.fm review changed while Accept All was queued.".into());
+                return Err(MessageCode::ImportReviewChanged
+                    .saying("The Last.fm review changed while Accept All was queued."));
             }
             self.enqueue(plan, Some(index))?;
         }
@@ -253,7 +262,11 @@ impl ReviewJobs<'_> {
         Ok(queued)
     }
 
-    pub fn enqueue(&mut self, plan: ApplyPlan, bulk_index: Option<usize>) -> Result<(), String> {
+    pub fn enqueue(
+        &mut self,
+        plan: ApplyPlan,
+        bulk_index: Option<usize>,
+    ) -> Result<(), UserMessage> {
         // The persisted worker ID is an opaque checkpoint handle. Rows identify the work.
         let sources = std::cell::OnceCell::new();
         if let Some(existing) = self.apply_queue.iter().find(|job| {
@@ -266,18 +279,15 @@ impl ReviewJobs<'_> {
                     }))
         }) {
             if existing.status != ApplyJobStatus::Failed {
-                return Err("This Last.fm review batch is already queued for application.".into());
+                return Err(MessageCode::ImportBatchBusy.into());
             }
             if existing.plan != plan {
-                return Err(
-                    "Apply choices are frozen; retry the failed batch with the same choices."
-                        .into(),
-                );
+                return Err(MessageCode::ImportChoicesFrozen.into());
             }
             return self.resume(&plan, bulk_index, false, None);
         }
         if self.accept_all.is_some() && bulk_index.is_none() {
-            return Err("Accept All is already applying this Last.fm review.".into());
+            return Err(MessageCode::ImportAcceptAllRunning.into());
         }
         let base = format!("{}:{}", plan.session_id, plan.batch_id);
         let mut job_id = base.clone();
@@ -312,7 +322,7 @@ impl ReviewJobs<'_> {
         job.retry_at = None;
         Some(job.clone())
     }
-    pub fn checkpoint(&mut self, id: &str, stage: ApplyJobStage) -> Result<(), String> {
+    pub fn checkpoint(&mut self, id: &str, stage: ApplyJobStage) -> Result<(), UserMessage> {
         let Some(job) = self.apply_queue.iter_mut().find(|job| job.id == id) else {
             return Err("Last.fm apply job disappeared before its stage checkpoint.".into());
         };
@@ -325,7 +335,7 @@ impl ReviewJobs<'_> {
     pub fn fail(
         &mut self,
         id: &str,
-        message: String,
+        message: UserMessage,
         code: ApplyFailureCode,
         retry_at: Option<u64>,
         now: u64,

@@ -1,7 +1,7 @@
 //! The API for other programs, in any language. Every line is one JSON-RPC 2.0
 //! message. `retune serve` offers all of it, and the window of the importer
 //! uses it when another frontend opens it. `docs/FRONTENDS.md` describes it.
-use crate::api::{AppEvent, InvalidRequest, Request, Services};
+use crate::api::{AppEvent, InvalidRequest, Request, Services, UserMessage};
 use futures_util::{future::BoxFuture, poll, stream::FuturesUnordered, FutureExt, StreamExt};
 use serde::{de::Error, Deserialize, Deserializer};
 use serde_json::{json, value::RawValue, Value};
@@ -147,6 +147,12 @@ fn failure(id: &Value, code: i32, message: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
 }
 
+/// Says with `data` why it failed, for programs that do not show our text.
+fn refusal(id: &Value, UserMessage { reason, message }: &UserMessage) -> String {
+    let error = json!({ "code": FAILED, "message": message, "data": reason });
+    json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()
+}
+
 fn read(line: &str) -> Result<(Option<Value>, Request), Option<String>> {
     let fail = |id: &Value, code, message: &str| Some(failure(id, code, message));
     let parsed: Box<RawValue> = serde_json::from_str(line)
@@ -255,7 +261,7 @@ async fn answer(
             };
             id.as_ref().map(|id| match result {
                 Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
-                Err(error) => failure(id, FAILED, &error),
+                Err(error) => refusal(id, &error),
             })
         }
     };
@@ -442,6 +448,47 @@ mod tests {
             let reply: Value = serde_json::from_str(&reply).unwrap();
             assert_eq!(reply["id"], id);
         }
+    }
+
+    #[test]
+    fn a_failure_says_why_as_a_code_and_as_text() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/ipc-contracts.json")).unwrap();
+        let (_data, services) = open();
+        let (allow, allowed) = std_mpsc::channel();
+        let (send, written) = std_mpsc::channel();
+        let output = Output::new(Slow(allowed, send));
+        let search =
+            |request| json!({ "method": "searchImportBatches", "params": { "request": request } });
+        let mut input = String::new();
+        for mut request in [
+            search(json!({ "kind": "rows", "revision": 1, "pages": [1] })),
+            search(json!({ "kind": "open", "sort": "plays", "query": "", "archived": false })),
+            json!({ "method": "importBackup", "params": { "file": "/missing/backup.json" } }),
+        ] {
+            allow.send(()).unwrap();
+            request["jsonrpc"] = "2.0".into();
+            request["id"] = 1.into();
+            input += &format!("{request}\n");
+        }
+        let input = std::io::Cursor::new(input);
+        crate::tasks::block_on(serve(&services, input, &output)).unwrap();
+        let errors: Vec<Value> = written
+            .iter()
+            .take(3)
+            .map(|reply| serde_json::from_str::<Value>(&reply).unwrap()["error"].clone())
+            .collect();
+        let expired = &fixture["importQueueExpired"];
+        let of = |code: &Value| {
+            let mut matching = errors.iter().filter(|error| &error["data"]["code"] == code);
+            matching
+                .next()
+                .unwrap_or_else(|| panic!("{code} in {errors:?}"))
+        };
+        assert_eq!(of(&expired["code"])["message"], expired["message"]);
+        of(&json!("nothing-to-review"));
+        of(&json!("backup-not-read"));
+        assert!(errors.iter().all(|error| error["code"] == FAILED));
     }
 
     #[test]

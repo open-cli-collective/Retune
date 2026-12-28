@@ -1,4 +1,5 @@
 //! Persisted settings, public preferences, migration and patch semantics.
+use crate::message::{MessageCode, UserMessage};
 use crate::playback::{PlaybackBackend, RepeatMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +16,8 @@ pub struct LastFmScrobblingProfile {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub theme: Theme,
+    #[serde(default)]
+    pub language: Option<String>,
     pub zoom: f64,
     pub zebra: bool,
     #[serde(default)]
@@ -82,6 +85,10 @@ pub struct Settings {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub theme: Theme,
+    /// The language chosen for the interface, usually a tag such as `pt-BR`.
+    /// Without one, use the system's. Every frontend reads it for itself:
+    /// Retune only keeps it.
+    pub language: Option<String>,
     pub zoom: f64,
     pub zebra: bool,
     pub pl_collapsed: bool,
@@ -115,6 +122,7 @@ impl SettingsView {
     pub(crate) fn new(settings: &Settings) -> Self {
         Self {
             theme: settings.theme,
+            language: settings.language.clone(),
             zoom: settings.zoom,
             zebra: settings.zebra,
             pl_collapsed: settings.pl_collapsed,
@@ -150,6 +158,8 @@ impl SettingsView {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct SettingsPatch {
     pub theme: Option<Theme>,
+    #[serde(deserialize_with = "present_nullable")]
+    pub language: Option<Option<String>>,
     pub zoom: Option<f64>,
     pub zebra: Option<bool>,
     pub pl_collapsed: Option<bool>,
@@ -186,24 +196,29 @@ where
 }
 
 impl SettingsPatch {
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        fn string(label: &str, value: &str) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), UserMessage> {
+        fn string(label: &str, value: &str) -> Result<(), UserMessage> {
             (value.len() <= MAX_SETTINGS_PATCH_STRING_BYTES)
                 .then_some(())
-                .ok_or_else(|| format!("{label} is too long."))
+                .ok_or_else(|| MessageCode::TextTooLong.saying(format!("{label} is too long.")))
         }
-        fn strings(label: &str, values: &[String]) -> Result<(), String> {
+        fn strings(label: &str, values: &[String]) -> Result<(), UserMessage> {
             values.iter().try_for_each(|value| string(label, value))
         }
-        fn keys<V>(label: &str, values: &BTreeMap<String, V>) -> Result<(), String> {
+        fn keys<V>(label: &str, values: &BTreeMap<String, V>) -> Result<(), UserMessage> {
             values.keys().try_for_each(|key| string(label, key))
         }
 
         if let Some(value) = &self.spotify_client_id {
             string("Spotify client ID", value)?;
         }
-        if let Some(Some(value)) = &self.sort_column {
-            string("Sort column", value)?;
+        for (label, value) in [
+            ("Language", &self.language),
+            ("Sort column", &self.sort_column),
+        ] {
+            if let Some(Some(value)) = value {
+                string(label, value)?;
+            }
         }
         for (label, values) in [
             ("Column order", self.column_order.as_deref()),
@@ -243,6 +258,7 @@ impl SettingsPatch {
         }
         set!(
             theme,
+            language,
             zoom,
             zebra,
             pl_collapsed,
@@ -320,6 +336,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            language: None,
             zoom: 1.0,
             zebra: true,
             pl_collapsed: false,

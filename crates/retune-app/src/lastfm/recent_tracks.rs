@@ -1,10 +1,11 @@
 //! Shared recent-tracks response parsing for historical and incremental imports.
 use super::{history::ParsedRecentTracksPage, review::model::ParsedScrobble};
+use crate::message::{MessageCode, UserMessage};
 use serde_json::Value;
-pub fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
-    let recent = value
-        .get("recenttracks")
-        .ok_or_else(|| "Last.fm response did not contain recent tracks.".to_string())?;
+pub fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, UserMessage> {
+    let recent = value.get("recenttracks").ok_or_else(|| {
+        MessageCode::LastfmUnavailable.saying("Last.fm response did not contain recent tracks.")
+    })?;
     let attributes = recent.get("@attr");
     let page = attributes
         .and_then(|value| value.get("page"))
@@ -23,7 +24,10 @@ pub fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage,
         Some(Value::Array(entries)) => entries.as_slice(),
         Some(entry @ Value::Object(_)) => std::slice::from_ref(entry),
         Some(Value::Null) | None => &[],
-        Some(_) => return Err("Last.fm recent tracks had an invalid track list.".into()),
+        Some(_) => {
+            return Err(MessageCode::LastfmUnavailable
+                .saying("Last.fm recent tracks had an invalid track list."))
+        }
     };
     let mut parsed = ParsedRecentTracksPage {
         tracks: Vec::with_capacity(entries.len()),

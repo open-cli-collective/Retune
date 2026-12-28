@@ -74,7 +74,7 @@ The menus have what is not on the player:
 
 - **Preferences…** (Command-comma), which macOS calls Settings…: sound quality, where Spotify plays, the same
   volume for all tracks, gaps, what counts as played, the audio cache, how names
-  are sorted, and Spotify. Every click is saved right away.
+  are sorted, Spotify, and the language. Every click is saved right away.
 - **File > Get Info** (Command-I): everything known about the selected track, or
   else the one that plays. It changes with the library while it is open.
 - **File > Sync from Spotify** starts one now. Retroamp also syncs by itself, as
@@ -124,6 +124,39 @@ through the real services, and needs an audio output. With
 On a Mac the Dock shows Retroamp's own icon while it runs. Both players are in one
 app, so Finder, and a Dock icon that is kept while neither runs, show Retune's.
 `python3 assets/icon.py` draws it again.
+
+## Languages
+
+Retroamp speaks English, German, French, Spanish, Italian, Japanese and Korean: the
+one from the preferences, or else the first of the system's languages that it has,
+or else English. A change shows at once.
+
+The texts are in `i18n/<language>/retroamp.ftl`, in the format of
+[Fluent](https://projectfluent.org), and are part of the program. In the code,
+`t!("id")` is a text, and does not compile without one in English. The comment
+above each English text tells translators where it is, and `Max 9` how many letters
+its place has room for.
+
+- Word texts when they are drawn, on the thread of the windows. Work on other threads
+  answers with what happened.
+- Rows of a list take their words from `language::often()`, which looks them up once.
+- `src/words.rs` words what Retune says, by its code. Without a text for a code it
+  shows Retune's own, in English.
+- Give a button the width of its text with `label::width_of`.
+
+Development builds also have `EN-XA`: English with accents, brackets and more
+letters. What has no brackets there is not translated, and what ends with an ellipsis
+has little room.
+
+To look at a language, make pictures of all windows, with made-up music:
+
+```bash
+RETROAMP_LANGUAGE=de RETROAMP_PICTURES=<folder> cargo test pictures_to_look_at -- --ignored
+```
+
+For another language, add its file, and a line in each part of `Language` in
+`src/language.rs`. The tests then look for missing texts and values, texts over their
+limit, and texts that are cut off in any window.
 
 ## What it showed
 

@@ -122,7 +122,7 @@ async fn a_slow_search_does_not_replace_what_was_chosen_meanwhile() {
     let file = |i: u64| TrackRef::Uri(format!("file:///missing/{i}.mp3"));
     for stops in [false, true] {
         let (found, album) = tokio::sync::oneshot::channel();
-        let album = async { album.await.map_err(|error| error.to_string()) };
+        let album = async { album.await.map_err(|error| error.to_string().into()) };
         let (slow, ()) = tokio::join!(services.play_tracks_from(album, None), async {
             services.play_tracks(&[file(1)], None).await.unwrap();
             if stops {

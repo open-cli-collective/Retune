@@ -3,8 +3,10 @@
 use crate::{
     art,
     dock::into_view,
+    label::width,
+    language::letters,
     places,
-    player::{button, lettering, place, text, Area, Player, SCALE},
+    player::{button, place, text, Player, SCALE},
 };
 use gpui::{
     prelude::*, px, size, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, MouseButton,
@@ -30,7 +32,7 @@ impl Player {
     pub fn open_side<T: Render>(
         &mut self,
         side: fn(&mut Self) -> &mut Side<T>,
-        (title, width, height): (&'static str, f32, f32),
+        (title, width, height): (SharedString, f32, f32),
         new: impl FnOnce(&mut Window, &mut Context<T>) -> T + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -78,14 +80,18 @@ impl Player {
 
 /// The empty window: its frame, name and close button. Escape closes it too.
 pub fn frame(
-    title: &'static str,
-    (width, height): (f32, f32),
+    title: impl Into<SharedString>,
+    (wide, height): (f32, f32),
     focus: &FocusHandle,
+    window: &Window,
 ) -> Stateful<Div> {
-    let name = title.chars().count() as f32 * 4.4 + 4.;
-    let left = ((width - name) / 2.).floor();
+    const LETTERS: f32 = 7.;
+    let title = title.into();
+    let name = width(&title, LETTERS, window) + 4.;
+    let left = ((wide - name) / 2.).floor();
     gpui::div()
-        .id(title)
+        .id("window")
+        .font(letters())
         .size_full()
         .relative()
         .track_focus(focus)
@@ -94,42 +100,18 @@ pub fn frame(
                 window.remove_window();
             }
         })
-        .child(place((0., 0., width, height)).child(art::bevel(true, art::PANEL)))
+        .child(place((0., 0., wide, height)).child(art::bevel(true, art::PANEL)))
         .child(
             // Not behind the button, which would move the window too.
-            place((0., 0., width - 20., 15.))
+            place((0., 0., wide - 20., 15.))
                 .child(place((7., 5., left - 10., 6.)).child(art::stripes()))
-                .child(text((left, 1., name, 13.), 7., 0xe8eaf5, title))
-                .child(
-                    place((left + name, 5., width - 23. - left - name, 6.)).child(art::stripes()),
-                )
+                .child(text((left, 1., name, 13.), LETTERS, 0xe8eaf5, title))
+                .child(place((left + name, 5., wide - 23. - left - name, 6.)).child(art::stripes()))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
         )
         .child(
-            button("close", (width - 18., 3., 11., 10.))
+            button("close", (wide - 18., 3., 11., 10.))
                 .child(art::icon(art::CLOSE, art::BRIGHT))
                 .on_click(|_, window, _| window.remove_window()),
-        )
-}
-
-/// How wide a button with this name is.
-pub fn width_of(name: &str) -> f32 {
-    name.chars().count() as f32 * 3.7 + 10.
-}
-
-/// A button with its name in the middle.
-pub fn named(
-    id: (&'static str, usize),
-    area: Area,
-    name: impl Into<SharedString>,
-) -> Stateful<Div> {
-    place(area)
-        .id(id)
-        .child(art::bevel(true, art::PANEL))
-        .active(|pressed| pressed.opacity(0.6))
-        .child(
-            lettering((0., 0., area.2, area.3), 6., art::BRIGHT)
-                .text_center()
-                .child(name.into()),
         )
 }

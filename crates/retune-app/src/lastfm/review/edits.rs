@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 use std::sync::Arc;
 
 /// Small changes that can be fully checked before touching the live session.
@@ -18,7 +19,7 @@ impl DraftEdit<'_> {
         batch_id: u32,
         artist: &str,
         album: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, UserMessage> {
         if session.lastfm_username != username
             || session
                 .spotify_account_id
@@ -26,7 +27,8 @@ impl DraftEdit<'_> {
                 .is_some_and(|bound| bound != spotify_account_id)
             || !review_phase_allowed(session.phase)
         {
-            return Err("The Last.fm import is no longer active for this account or phase.".into());
+            return Err(MessageCode::ImportNotActive
+                .saying("The Last.fm import is no longer active for this account or phase."));
         }
         let changed = match self {
             Self::Controls(controls) => {
@@ -52,29 +54,26 @@ fn set_options(
     artist: &str,
     album: &str,
     options: PageOptions,
-) -> Result<bool, String> {
+) -> Result<bool, UserMessage> {
     options.validate()?;
     let Some((batch, rows)) = requested_detail(session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let collection_shaped = batch_is_collection_shaped(session, &batch, &rows);
     if is_converted_collection_batch(session, batch_id, album) && options.whole_album {
-        return Err("Whole-album import is unavailable after switching to album matches.".into());
+        return Err(MessageCode::ImportUsesAlbumMatches
+            .saying("Whole-album import is unavailable after switching to album matches."));
     }
     if collection_shaped
         && options.whole_album
         && !exact_album_match_for_rows(session, batch_id, &rows)
     {
         if !session.collection_album_matches.contains_key(&batch_id) {
-            return Err(
-                "Choose one supported Spotify album match before importing a collection as a whole album."
-                    .into(),
-            );
+            return Err(MessageCode::ImportAlbumNeeded.into());
         }
-        return Err(
-            "Choose one coherent Spotify album before importing a collection as a whole album."
-                .into(),
-        );
+        return Err(MessageCode::ImportAlbumNeeded.saying(
+            "Choose one coherent Spotify album before importing a collection as a whole album.",
+        ));
     }
     let key = batch_options_key(batch_id);
     if session.page_options.get(&key) == Some(&options) {
@@ -90,17 +89,17 @@ fn rename(
     artist: &str,
     album: &str,
     name: &str,
-) -> Result<bool, String> {
+) -> Result<bool, UserMessage> {
     let name = validated_batch_name(name)?;
     let Some(batch) = requested_batch(session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     let Some(index) = session
         .batches
         .iter()
         .position(|candidate| candidate.page == batch.page)
     else {
-        return Err("Unknown Last.fm import review batch.".into());
+        return Err(MessageCode::ImportBatchNotFound.into());
     };
     if session.batches[index].presentation_name.as_deref() == Some(name) {
         return Ok(false);
@@ -109,19 +108,21 @@ fn rename(
     Ok(true)
 }
 
-pub(crate) fn validated_batch_name(name: &str) -> Result<&str, String> {
+pub(crate) fn validated_batch_name(name: &str) -> Result<&str, UserMessage> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Batch name cannot be empty.".into());
+        return Err(MessageCode::ImportNameInvalid.saying("Batch name cannot be empty."));
     }
     if name
         .chars()
         .any(|character| character == '\n' || character == '\r')
     {
-        return Err("Batch name cannot contain line breaks.".into());
+        return Err(MessageCode::ImportNameInvalid.saying("Batch name cannot contain line breaks."));
     }
     if name.chars().count() > 120 {
-        return Err("Batch name must be 120 characters or fewer.".into());
+        return Err(
+            MessageCode::ImportNameInvalid.saying("Batch name must be 120 characters or fewer.")
+        );
     }
     Ok(name)
 }

@@ -1,5 +1,6 @@
 //! Shadow account checks, discovery, refresh scheduling and publication.
 use crate::{
+    message::{MessageCode, UserMessage},
     persistence::WritePolicy,
     playlist_lifecycle::PlaylistLifecycle,
     playlist_remote as playlists,
@@ -13,18 +14,20 @@ use serde::Serialize;
 use std::future::Future;
 
 pub trait ShadowReader: Sized + Send + Sync {
-    fn connect(saved: &PlaybackCredentials) -> impl Future<Output = Result<Self, String>> + Send;
+    fn connect(
+        saved: &PlaybackCredentials,
+    ) -> impl Future<Output = Result<Self, UserMessage>> + Send;
     fn discover(
         &self,
         account: &str,
-    ) -> impl Future<Output = Result<Vec<Candidate>, String>> + Send;
+    ) -> impl Future<Output = Result<Vec<Candidate>, UserMessage>> + Send;
     fn fetch(
         &self,
         id: &str,
         account: &str,
         cached: Option<&CachedPlaylist>,
         progress: impl Fn(Progress) + Send + Sync,
-    ) -> impl Future<Output = Result<CachedPlaylist, String>> + Send;
+    ) -> impl Future<Output = Result<CachedPlaylist, UserMessage>> + Send;
 }
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -44,9 +47,9 @@ pub struct Progress {
 
 pub fn apply_refresh(
     previous: &mut CachedPlaylist,
-    fetched: Result<CachedPlaylist, String>,
+    fetched: Result<CachedPlaylist, UserMessage>,
     now: u64,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     match fetched {
         Ok(fetched) => {
             *previous = fetched;
@@ -66,10 +69,13 @@ pub fn apply_refresh(
 
 async fn shadow_credentials(
     session: &SpotifySession,
-) -> Result<retune_spotify::tokens::PlaybackCredentials, String> {
-    session.provider()?.load_tokens().await.map_err(|e| e.to_string())?
+) -> Result<retune_spotify::tokens::PlaybackCredentials, UserMessage> {
+    session
+        .provider()?
+        .load_tokens()
+        .await?
         .and_then(|t| t.playback_credentials)
-        .ok_or_else(|| "Connect to Spotify and authorize built-in playback in File → Account to shadow playlists.".into())
+        .ok_or_else(|| MessageCode::ShadowingNotAuthorized.into())
 }
 
 impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
@@ -77,7 +83,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         &self,
         session: &SpotifySession,
         uris: &[String],
-    ) -> Result<Vec<PlaylistListView>, String> {
+    ) -> Result<Vec<PlaylistListView>, UserMessage> {
         playlists::validate_playlist_uris(uris)?;
         let cache = self.read_snapshot()?;
         let account = if cache.playlists.iter().any(|p| p.shadow.is_some()) {
@@ -100,7 +106,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         &self,
         session: &SpotifySession,
         id: &str,
-    ) -> Result<PlaylistSnapshot, String> {
+    ) -> Result<PlaylistSnapshot, UserMessage> {
         playlists::validate_playlist_id(id)?;
         let snapshot = self.versioned_snapshot()?;
         let playlist = snapshot
@@ -108,10 +114,10 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
             .playlists
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| format!("Unknown playlist {id}"))?;
+            .ok_or(MessageCode::PlaylistNotFound)?;
         if let Some(shadow) = &playlist.shadow {
             if shadow_credentials(session).await?.username != shadow.account {
-                return Err("This shadow belongs to another Spotify account.".into());
+                return Err(MessageCode::ShadowOfOtherAccount.into());
             }
         }
         Ok(snapshot)
@@ -120,7 +126,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
 impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + Send + 'static>
     PlaylistLifecycle<'_, S, P, F>
 {
-    pub async fn discover<R: ShadowReader>(&self) -> Result<Vec<Candidate>, String> {
+    pub async fn discover<R: ShadowReader>(&self) -> Result<Vec<Candidate>, UserMessage> {
         let revision = self.session.revision();
         let credentials = shadow_credentials(self.session).await?;
         let reader = R::connect(&credentials).await?;
@@ -129,13 +135,15 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
             reader.discover(&credentials.username),
         )
         .await
-        .map_err(|_| "Playlist discovery timed out. Try again.".to_string())??;
+        .map_err(|_| {
+            MessageCode::SpotifyUnreachable.saying("Playlist discovery timed out. Try again.")
+        })??;
         let _commit = self.session.commit_revision(revision).await?;
         Ok(candidates)
     }
     /// Waits for running edits, then releases the mutation gate so that slow
     /// shadow fetches never hold up playlist edits.
-    async fn settled_cache(&self) -> Result<PlaylistCache, String> {
+    async fn settled_cache(&self) -> Result<PlaylistCache, UserMessage> {
         let (_operation, cache) = self.state.begin_mutation().await?;
         Ok(cache)
     }
@@ -144,7 +152,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         id: String,
         account: Option<String>,
         progress: impl Fn(Progress) + Send + Sync,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         playlists::validate_playlist_id(&id)?;
 
         let revision = self.session.revision();
@@ -152,11 +160,12 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         let cache = self.settled_cache().await?;
         let credentials = shadow_credentials(self.session).await?;
         if account.as_ref().is_some_and(|a| a != &credentials.username) {
-            return Err("Spotify account changed. Discover playlists again.".into());
+            return Err(MessageCode::SpotifyConnectionChanged
+                .saying("Spotify account changed. Discover playlists again."));
         }
         let previous = cache.playlists.iter().find(|p| p.id == id);
         if previous.is_some_and(|p| p.owned) {
-            return Err("Your own playlists already sync with Retune.".into());
+            return Err(MessageCode::PlaylistAlreadySynced.into());
         }
         let reader = R::connect(&credentials).await?;
         let fetched = tokio::time::timeout(
@@ -164,11 +173,14 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
             reader.fetch(&id, &credentials.username, previous, progress),
         )
         .await
-        .map_err(|_| "Shadowing timed out. Existing tracks are unchanged.".to_string())??;
+        .map_err(|_| {
+            MessageCode::SpotifyUnreachable
+                .saying("Shadowing timed out. Existing tracks are unchanged.")
+        })??;
         let (operation, mut cache) = self.state.begin_mutation().await?;
         if let Some(previous) = cache.playlists.iter_mut().find(|p| p.id == id) {
             if previous.owned {
-                return Err("Your own playlists already sync with Retune.".into());
+                return Err(MessageCode::PlaylistAlreadySynced.into());
             }
             *previous = fetched;
         } else {
@@ -176,7 +188,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         }
         self.save(operation, cache, Some(revision)).await
     }
-    pub async fn stop_shadowing(&self, id: String) -> Result<(), String> {
+    pub async fn stop_shadowing(&self, id: String) -> Result<(), UserMessage> {
         let revision = self.session.revision();
         playlists::validate_playlist_id(&id)?;
 
@@ -193,7 +205,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                         .is_some_and(|s| s.account == credentials.username)
             })
             .ok_or_else(|| {
-                "This shadow is unavailable for the current Spotify account.".to_string()
+                MessageCode::ShadowOfOtherAccount
+                    .saying("This shadow is unavailable for the current Spotify account.")
             })?;
         cache.playlists.remove(index);
         self.publish(operation, cache, Some(guard)).await
@@ -204,7 +217,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         force: bool,
         clock: impl Fn() -> u64,
         progress: impl Fn(Progress) + Send + Sync,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if let Some(id) = &id {
             playlists::validate_playlist_id(id)?;
         }
@@ -241,7 +254,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                     ),
                 )
                 .await
-                .map_err(|_| "Playlist refresh timed out.".to_string())
+                .map_err(|_| MessageCode::SpotifyUnreachable.saying("Playlist refresh timed out."))
                 .and_then(|r| r),
                 Err(error) => Err(error.clone()),
             };
@@ -292,7 +305,7 @@ mod tests {
     #[derive(Default)]
     struct Policy;
     impl WritePolicy for Policy {
-        fn ensure_allowed(&self) -> Result<(), String> {
+        fn ensure_allowed(&self) -> Result<(), crate::message::UserMessage> {
             Ok(())
         }
         fn mark_recovery_required(&self) {
@@ -304,10 +317,10 @@ mod tests {
     static FINISH: Semaphore = Semaphore::const_new(0);
     struct SlowReader;
     impl ShadowReader for SlowReader {
-        async fn connect(_: &PlaybackCredentials) -> Result<Self, String> {
+        async fn connect(_: &PlaybackCredentials) -> Result<Self, UserMessage> {
             Ok(Self)
         }
-        async fn discover(&self, _: &str) -> Result<Vec<Candidate>, String> {
+        async fn discover(&self, _: &str) -> Result<Vec<Candidate>, UserMessage> {
             unreachable!()
         }
         async fn fetch(
@@ -316,7 +329,7 @@ mod tests {
             _: &str,
             cached: Option<&CachedPlaylist>,
             _: impl Fn(Progress) + Send + Sync,
-        ) -> Result<CachedPlaylist, String> {
+        ) -> Result<CachedPlaylist, UserMessage> {
             STARTED.add_permits(1);
             FINISH.acquire().await.unwrap().forget();
             let mut fetched = cached.unwrap().clone();

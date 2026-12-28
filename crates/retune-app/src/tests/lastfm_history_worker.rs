@@ -8,6 +8,7 @@ use crate::lastfm::{
     review::model::{ImportPhase, LastFmImportSessionV2, ParsedScrobble},
     storage::{cluster_store::ClusterStore, ImportSessionStore},
 };
+use crate::message::UserMessage;
 use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 struct History {
@@ -19,13 +20,13 @@ struct History {
 }
 impl HistoryHost for History {
     type Snapshot = Box<LastFmImportSessionV2>;
-    async fn snapshot(&self) -> Result<Option<Self::Snapshot>, String> {
+    async fn snapshot(&self) -> Result<Option<Self::Snapshot>, UserMessage> {
         Ok(Some(Box::new(self.session.lock().unwrap().clone())))
     }
     async fn update(
         &self,
-        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
-    ) -> Result<(), String> {
+        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), UserMessage> + Send,
+    ) -> Result<(), UserMessage> {
         edit(&mut self.session.lock().unwrap())
     }
     async fn cache(
@@ -33,14 +34,14 @@ impl HistoryHost for History {
         before: Self::Snapshot,
         total: u32,
         parsed: ParsedRecentTracksPage,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         assert_eq!(before.next_page, parsed.page);
         assert_eq!(before.total_pages, Some(total));
         self.calls
             .lock()
             .unwrap()
             .push(format!("cache {}", parsed.page));
-        self.store.write_page(&before, &parsed)
+        Ok(self.store.write_page(&before, &parsed)?)
     }
 }
 
@@ -48,8 +49,8 @@ impl HistoryOwner for History {
     async fn commit(
         &self,
         user: &str,
-        write: impl std::future::Future<Output = Result<(), String>> + Send,
-    ) -> Result<bool, String> {
+        write: impl std::future::Future<Output = Result<(), UserMessage>> + Send,
+    ) -> Result<bool, UserMessage> {
         assert_eq!(user, "user");
         assert_eq!(self.session.lock().unwrap().phase, ImportPhase::Aggregating);
         write.await?;
@@ -70,7 +71,7 @@ impl PublicationHost for History {
     fn clusters(&self) -> Arc<Mutex<ClusterStore>> {
         self.clusters.clone()
     }
-    async fn refresh_backlog(&self, user: &str, account: Option<&str>) -> Result<(), String> {
+    async fn refresh_backlog(&self, user: &str, account: Option<&str>) -> Result<(), UserMessage> {
         assert!(self.gate.try_lock().is_ok());
         assert_eq!((user, account), ("user", Some("account")));
         let session = self.session.lock().unwrap();
@@ -104,7 +105,7 @@ impl PageSource for History {
             ..Default::default()
         })
     }
-    async fn wait(&self, _: &str) -> Result<(), String> {
+    async fn wait(&self, _: &str) -> Result<(), UserMessage> {
         assert_eq!(
             self.session
                 .lock()
@@ -177,7 +178,7 @@ impl PageSource for Interrupted {
     async fn fetch(&self, _: &str, _: u32, _: u64, _: u64) -> SourcePageFetchResult {
         Err(FetchFailure::Retryable("offline".into()))
     }
-    async fn wait(&self, _: &str) -> Result<(), String> {
+    async fn wait(&self, _: &str) -> Result<(), UserMessage> {
         Err("Last.fm is disconnected.".into())
     }
 }
@@ -199,7 +200,7 @@ async fn an_interrupted_download_pauses_without_suspending() {
     assert_eq!(session.phase, ImportPhase::Downloading);
     let error = session.retryable_error.as_ref().unwrap();
     assert_eq!(
-        (error.message.as_str(), error.retryable),
+        (error.problem.message.as_str(), error.retryable),
         ("Last.fm is disconnected.", false)
     );
 }

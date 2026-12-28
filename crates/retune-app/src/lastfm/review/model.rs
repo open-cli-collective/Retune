@@ -1,3 +1,4 @@
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -78,11 +79,9 @@ impl Default for ImportDefaults {
 }
 
 impl ImportDefaults {
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), UserMessage> {
         if !self.import_content && !self.include_historical_play_counts {
-            return Err(
-                "Select content or historical play counts before starting the import.".into(),
-            );
+            return Err(MessageCode::ImportOptionsEmpty.into());
         }
         if self.whole_album && !self.import_content {
             return Err("Whole-album import requires content import to be enabled.".into());
@@ -303,7 +302,7 @@ impl PageOptions {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), UserMessage> {
         ImportDefaults {
             import_content: self.import_content,
             include_historical_play_counts: self.include_historical_play_counts,
@@ -320,7 +319,8 @@ impl PageOptions {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryableError {
-    pub message: String,
+    #[serde(flatten)]
+    pub problem: UserMessage,
     pub attempt: u32,
     pub retryable: bool,
 }
@@ -394,9 +394,8 @@ pub enum QueueStatus {
     Failed,
 }
 
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
+/// Saved with a failed batch, for older versions of Retune.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApplyFailureCode {
     SpotifyRateLimited,
@@ -416,10 +415,7 @@ pub enum ImportApplyFinished {
     Failed {
         #[serde(rename = "batchId")]
         batch_id: u32,
-        code: ApplyFailureCode,
-        message: String,
-        #[serde(rename = "retryAt")]
-        retry_at: Option<u64>,
+        problem: UserMessage,
     },
 }
 
@@ -450,9 +446,7 @@ pub struct ImportQueueItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<QueueStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<ApplyFailureCode>,
+    pub problem: Option<UserMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<u64>,
 }
@@ -608,8 +602,8 @@ pub struct ReviewApplyJob {
     pub stage: ApplyJobStage,
     #[serde(default)]
     pub attempt: u32,
-    #[serde(default)]
-    pub error: Option<String>,
+    #[serde(flatten, with = "crate::message::saved_error")]
+    pub error: Option<UserMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<ApplyFailureCode>,
     #[serde(default)]
@@ -633,17 +627,17 @@ pub struct AcceptAllCursor {
 #[serde(rename_all = "camelCase")]
 pub struct ApplyFailure {
     pub code: ApplyFailureCode,
-    pub message: String,
+    pub message: Box<UserMessage>,
     pub endpoint_family: Option<String>,
     pub retry_at: Option<u64>,
     pub ambiguous_outcome: bool,
 }
 
 impl ApplyFailure {
-    pub fn apply_failed(message: impl Into<String>) -> Self {
+    pub fn apply_failed(message: impl Into<UserMessage>) -> Self {
         Self {
             code: ApplyFailureCode::ApplyFailed,
-            message: message.into(),
+            message: Box::new(message.into()),
             endpoint_family: None,
             retry_at: None,
             ambiguous_outcome: false,
@@ -662,6 +656,12 @@ impl ApplyFailure {
 
 impl From<String> for ApplyFailure {
     fn from(message: String) -> Self {
+        Self::apply_failed(message)
+    }
+}
+
+impl From<UserMessage> for ApplyFailure {
+    fn from(message: UserMessage) -> Self {
         Self::apply_failed(message)
     }
 }

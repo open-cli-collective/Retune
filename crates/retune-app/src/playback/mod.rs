@@ -5,6 +5,7 @@ mod effects;
 pub use effects::{PlaybackDurableEffect, PlaybackEffects, PlaybackWorker};
 mod file;
 mod local;
+pub(crate) use local::is_refusal;
 mod output;
 mod pending;
 pub use pending::{PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
@@ -17,6 +18,7 @@ mod requests;
 pub use requests::{PlaybackRequests, PlaybackSources};
 mod reducer;
 mod session;
+use crate::message::{MessageCode, UserMessage};
 pub use audio_cache::AudioCacheUsage;
 pub use queue::{PlayingQueue, QueueTracks};
 use retune_core::playback::PlaybackOrder;
@@ -43,10 +45,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 type LiveClient = SpotifyClient<HttpTransport>;
-type ProviderResolver = dyn Fn() -> Result<Arc<LiveClient>, String> + Send + Sync;
+type ProviderResolver = dyn Fn() -> Result<Arc<LiveClient>, UserMessage> + Send + Sync;
 type EffectSink = dyn Fn(PlaybackEffect) + Send + Sync;
 
-const AUDIOBOOK_ERROR: &str = "Audiobook playback isn't supported yet.";
 const RECONNECT_DELAYS: &[u64] = &[0, 1, 2, 4, 8, 15, 30];
 
 #[derive(
@@ -113,7 +114,7 @@ pub enum PlaybackEffect {
         started: u64,
     },
     OperationError {
-        message: String,
+        message: UserMessage,
         /// The play intent that chose what is loaded.
         play: u64,
     },
@@ -130,14 +131,10 @@ pub(super) enum PlaybackError {
         target_track_id: Option<u64>,
         target_track_uri: Option<String>,
     },
-    Message(String),
+    Message(UserMessage),
 }
 
 impl PlaybackError {
-    fn message(message: impl Into<String>) -> Self {
-        Self::Message(message.into())
-    }
-
     fn authorization(reason: PlaybackAuthorizationReason) -> Self {
         Self::AuthorizationRequired {
             reason,
@@ -170,7 +167,7 @@ impl PlaybackError {
                 target_track_uri,
             } => Some(PlaybackAuthorizationPrompt {
                 reason,
-                message: reason.message().into(),
+                message: UserMessage::from(reason).message,
                 target_track_id: target_track_id.unwrap_or(fallback_target_track_id),
                 target_track_uri: target_track_uri
                     .or_else(|| {
@@ -183,52 +180,45 @@ impl PlaybackError {
             Self::Message(_) => None,
         }
     }
-
-    fn into_string(self) -> String {
-        match self {
-            Self::AuthorizationRequired { reason, .. } => reason.message().into(),
-            Self::Message(message) => message,
-        }
-    }
 }
 
 impl std::fmt::Display for PlaybackError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AuthorizationRequired { reason, .. } => formatter.write_str(reason.message()),
-            Self::Message(message) => formatter.write_str(message),
+            Self::AuthorizationRequired { reason, .. } => UserMessage::from(*reason).fmt(formatter),
+            Self::Message(message) => message.fmt(formatter),
         }
     }
 }
 
-impl PlaybackAuthorizationReason {
-    fn message(self) -> &'static str {
-        match self {
-            Self::Missing => {
-                "Spotify playback needs one-time authorization before this track can play."
-            }
-            Self::Rejected => {
-                "Spotify rejected playback authorization. Spotify Premium is required; authorize playback again before retrying this track."
-            }
+impl From<PlaybackAuthorizationReason> for UserMessage {
+    fn from(reason: PlaybackAuthorizationReason) -> Self {
+        match reason {
+            PlaybackAuthorizationReason::Missing => MessageCode::PlaybackNotAuthorized,
+            PlaybackAuthorizationReason::Rejected => MessageCode::PlaybackRejected,
         }
+        .into()
     }
 }
 
-impl From<String> for PlaybackError {
-    fn from(message: String) -> Self {
+impl From<UserMessage> for PlaybackError {
+    fn from(message: UserMessage) -> Self {
         Self::Message(message)
     }
 }
 
-impl From<&str> for PlaybackError {
-    fn from(message: &str) -> Self {
-        Self::Message(message.into())
+impl From<MessageCode> for PlaybackError {
+    fn from(code: MessageCode) -> Self {
+        Self::Message(code.into())
     }
 }
 
-impl From<PlaybackError> for String {
+impl From<PlaybackError> for UserMessage {
     fn from(error: PlaybackError) -> Self {
-        error.into_string()
+        match error {
+            PlaybackError::AuthorizationRequired { reason, .. } => reason.into(),
+            PlaybackError::Message(message) => message,
+        }
     }
 }
 
@@ -496,13 +486,13 @@ pub(super) enum NeutralEvent {
     },
     Error {
         generation: u64,
-        message: String,
+        message: UserMessage,
     },
     /// Nothing was loaded for this play intent. What plays goes on.
     Refused {
         generation: u64,
         play: u64,
-        message: String,
+        message: UserMessage,
     },
     Disconnected {
         generation: u64,
@@ -586,7 +576,7 @@ impl PlayerBackend {
         repeat: RepeatMode,
         cause: LoadCause,
         place: Place,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => {
                 backend.play(Arc::clone(&client), snapshot, repeat).await?;
@@ -599,28 +589,28 @@ impl PlayerBackend {
         }
     }
 
-    fn preload(&self, uri: &str) -> Result<bool, String> {
+    fn preload(&self, uri: &str) -> Result<bool, UserMessage> {
         match self {
             Self::Connect(_) => Ok(false),
             Self::Local(backend) => backend.preload(uri),
         }
     }
 
-    async fn toggle(&mut self, client: &LiveClient) -> Result<(), String> {
+    async fn toggle(&mut self, client: &LiveClient) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => backend.toggle(client).await,
             Self::Local(backend) => backend.toggle(),
         }
     }
 
-    async fn set_playing(&mut self, client: &LiveClient, playing: bool) -> Result<(), String> {
+    async fn set_playing(&mut self, client: &LiveClient, playing: bool) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => backend.set_playing(client, playing).await,
             Self::Local(backend) => backend.set_playing(playing),
         }
     }
 
-    async fn step(&mut self, client: &LiveClient, direction: i8) -> Result<(), String> {
+    async fn step(&mut self, client: &LiveClient, direction: i8) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => backend.step(client, direction).await,
             Self::Local(backend) => {
@@ -630,14 +620,14 @@ impl PlayerBackend {
         }
     }
 
-    async fn seek(&mut self, client: &LiveClient, seconds: u64) -> Result<(), String> {
+    async fn seek(&mut self, client: &LiveClient, seconds: u64) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => backend.seek(client, seconds).await,
             Self::Local(backend) => backend.seek(seconds),
         }
     }
 
-    async fn set_volume(&mut self, client: &LiveClient, volume: u8) -> Result<(), String> {
+    async fn set_volume(&mut self, client: &LiveClient, volume: u8) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => backend.set_volume(client, volume).await,
             Self::Local(backend) => backend.set_volume(volume),
@@ -648,7 +638,7 @@ impl PlayerBackend {
         &mut self,
         client: Option<&LiveClient>,
         repeat: RepeatMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         match (self, client) {
             (Self::Connect(backend), Some(client)) => {
                 backend.set_repeat_state(client, repeat).await
@@ -663,7 +653,11 @@ impl PlayerBackend {
         }
     }
 
-    async fn stop(&mut self, client: Option<&LiveClient>, cause: LoadCause) -> Result<(), String> {
+    async fn stop(
+        &mut self,
+        client: Option<&LiveClient>,
+        cause: LoadCause,
+    ) -> Result<(), UserMessage> {
         match self {
             Self::Connect(backend) => backend.stop(client).await,
             Self::Local(backend) => {
@@ -886,14 +880,14 @@ impl Playback {
     }
 
     /// `bitrate` is the streaming quality that other qualities are told from.
-    pub async fn audio_cache_usage(&self, bitrate: u16) -> Result<AudioCacheUsage, String> {
+    pub async fn audio_cache_usage(&self, bitrate: u16) -> Result<AudioCacheUsage, UserMessage> {
         if !audio_quality::is_supported(bitrate) {
             return Err("Unsupported streaming quality".into());
         }
-        self.audio_cache
-            .usage(bitrate)
-            .await
-            .map_err(|error| format!("Could not measure the audio cache: {error}"))
+        self.audio_cache.usage(bitrate).await.map_err(|error| {
+            MessageCode::AudioCacheNotMeasured
+                .saying(format!("Could not measure the audio cache: {error}"))
+        })
     }
 
     /// Clears the cache, or only files not played at `bitrate`, without
@@ -904,7 +898,7 @@ impl Playback {
         bitrate: u16,
         only_other_qualities: bool,
         saved_bitrate: impl Fn() -> u16,
-    ) -> Result<AudioCacheUsage, String> {
+    ) -> Result<AudioCacheUsage, UserMessage> {
         let (live, turn) = {
             let backend = self.backend.lock().await;
             let live = match &*backend {
@@ -919,7 +913,7 @@ impl Playback {
         };
         let turn = turn.await;
         if only_other_qualities && saved_bitrate() != bitrate {
-            return Err("The streaming quality has changed".into());
+            return Err(MessageCode::StreamingQualityChanged.into());
         }
         let qualities = self.audio_cache.qualities();
         turn.run(move |dir, owner| {
@@ -930,7 +924,10 @@ impl Playback {
         })
         .await
         .map(Option::unwrap_or_default)
-        .map_err(|error| format!("Could not clear the audio cache: {error}"))
+        .map_err(|error| {
+            MessageCode::AudioCacheNotCleared
+                .saying(format!("Could not clear the audio cache: {error}"))
+        })
     }
 
     /// Applies a lowered limit when no session has already done so by opening
@@ -1067,7 +1064,7 @@ impl Playback {
     /// executor and owns the task handle, even during synchronous startup.
     pub fn listen(
         self: &Arc<Self>,
-        resolve_provider: impl Fn() -> Result<Arc<LiveClient>, String> + Send + Sync + 'static,
+        resolve_provider: impl Fn() -> Result<Arc<LiveClient>, UserMessage> + Send + Sync + 'static,
         on_effect: impl Fn(PlaybackEffect) + Send + Sync + 'static,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
         let mut receiver = self
@@ -1094,7 +1091,7 @@ impl Playback {
         client: Option<Arc<LiveClient>>,
         tracks: Vec<SnapshotTrack>,
         index: usize,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let intent = self.begin_play_intent();
         self.play_for_intent(client, tracks, Some(index), intent)
             .await
@@ -1106,7 +1103,7 @@ impl Playback {
         tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         intent: u64,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let tracks = tracks.into();
         let i = index.unwrap_or(0);
         let (target_track_id, target_track_uri) = if i < tracks.len() {
@@ -1129,7 +1126,7 @@ impl Playback {
                         .expect("authorization errors produce prompts"),
                 ))
             }
-            Err(error) => Err(error.into_string()),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -1143,7 +1140,7 @@ impl Playback {
     ) -> Result<PlayOutcome, PlaybackError> {
         let tracks = tracks.into();
         if index.unwrap_or(0) >= tracks.len() {
-            return Err("Choose a track to play".into());
+            return Err(MessageCode::NoTrackChosen.into());
         }
         if !self.is_current_play_intent(intent) {
             return Ok(PlayOutcome::Started);
@@ -1169,7 +1166,7 @@ impl Playback {
             let _ = self.events.send(NeutralEvent::Refused {
                 generation: self.state.lock().await.generation,
                 play: intent,
-                message: AUDIOBOOK_ERROR.into(),
+                message: MessageCode::AudiobooksUnsupported.into(),
             });
             return Ok(PlayOutcome::Started);
         }
@@ -1192,7 +1189,7 @@ impl Playback {
             .map(|_| PlayOutcome::Started)
     }
 
-    pub async fn toggle(&self, client: Option<&LiveClient>) -> Result<(), String> {
+    pub async fn toggle(&self, client: Option<&LiveClient>) -> Result<(), UserMessage> {
         if self.edit_incoming(|left| left.set_playing(None)) {
             return Ok(());
         }
@@ -1214,7 +1211,7 @@ impl Playback {
         &self,
         client: Option<&LiveClient>,
         playing: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if self.edit_incoming(|left| left.set_playing(Some(playing))) {
             return Ok(());
         }
@@ -1227,7 +1224,7 @@ impl Playback {
         backend: &mut PlayerBackend,
         client: Option<&LiveClient>,
         playing: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let mut state = self.state.lock().await;
         if state.file.is_active() {
             return state.file.set_playing(playing);
@@ -1241,11 +1238,11 @@ impl Playback {
         backend.set_playing(client, playing).await
     }
 
-    pub async fn next(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
+    pub async fn next(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, UserMessage> {
         self.step_by_hand(client, 1).await
     }
 
-    pub async fn prev(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
+    pub async fn prev(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, UserMessage> {
         self.step_by_hand(client, -1).await
     }
 
@@ -1253,7 +1250,7 @@ impl Playback {
         &self,
         client: Option<Arc<LiveClient>>,
         direction: i8,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         let wrap = direction > 0 && self.state.lock().await.reducer.repeat().wraps();
         if self.edit_incoming(|left| left.step(direction, wrap)) {
             return Ok(PlayOutcome::Started);
@@ -1288,7 +1285,7 @@ impl Playback {
             .await
     }
 
-    pub async fn seek(&self, client: Option<&LiveClient>, seconds: u64) -> Result<(), String> {
+    pub async fn seek(&self, client: Option<&LiveClient>, seconds: u64) -> Result<(), UserMessage> {
         let mut backend = self.backend.lock().await;
         let state = self.state.lock().await;
         if state.file.is_active() {
@@ -1303,7 +1300,11 @@ impl Playback {
         backend.seek(client, seconds).await
     }
 
-    pub async fn set_volume(&self, client: Option<&LiveClient>, volume: u8) -> Result<(), String> {
+    pub async fn set_volume(
+        &self,
+        client: Option<&LiveClient>,
+        volume: u8,
+    ) -> Result<(), UserMessage> {
         if volume > 100 {
             return Err("volume must be between 0 and 100".into());
         }
@@ -1332,7 +1333,7 @@ impl Playback {
         &self,
         client: Option<&LiveClient>,
         repeat: RepeatMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let mut backend = self.backend.lock().await;
         let generation = self.state.lock().await.generation;
         backend.set_repeat(client, repeat).await?;
@@ -1379,7 +1380,7 @@ impl Playback {
 
     /// Stops at the current track. The queue stays, and `restart` plays on.
     /// Returns the intent that ends the plays before it.
-    pub async fn stop(&self, client: Option<&LiveClient>) -> Result<u64, String> {
+    pub async fn stop(&self, client: Option<&LiveClient>) -> Result<u64, UserMessage> {
         if self.stop_incoming() {
             return Ok(self.current_play_intent());
         }
@@ -1393,7 +1394,7 @@ impl Playback {
         &self,
         backend: &mut PlayerBackend,
         client: Option<&LiveClient>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.silence(backend, client).await?;
         let mut state = self.state.lock().await;
         state.reducer.stop();
@@ -1408,7 +1409,7 @@ impl Playback {
     pub async fn clear(
         &self,
         client: Option<&LiveClient>,
-    ) -> Result<(PlayerStateEvent, u64), String> {
+    ) -> Result<(PlayerStateEvent, u64), UserMessage> {
         let intent = self.begin_play_intent();
         let mut backend = self.backend.lock().await;
         self.silence(&mut backend, client).await?;
@@ -1419,7 +1420,7 @@ impl Playback {
         &self,
         backend: &mut PlayerBackend,
         client: Option<&LiveClient>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         self.state.lock().await.file.stop_silently();
         backend.stop(client, LoadCause::Manual).await
     }
@@ -1428,7 +1429,7 @@ impl Playback {
     pub async fn restart(
         &self,
         client: Option<Arc<LiveClient>>,
-    ) -> Result<Option<PlayOutcome>, String> {
+    ) -> Result<Option<PlayOutcome>, UserMessage> {
         if !self.state.lock().await.reducer.state().stopped {
             return Ok(None);
         }
@@ -1456,19 +1457,19 @@ impl Playback {
         client: Option<Arc<LiveClient>>,
         revision: u64,
         index: usize,
-    ) -> Result<PlayOutcome, String> {
+    ) -> Result<PlayOutcome, UserMessage> {
         // Nobody can have seen the queue that is still to be loaded.
         if self.edit_incoming(|_| ()) {
-            return Err("The queue has changed. Try again.".into());
+            return Err(MessageCode::QueueChanged.into());
         }
         let intent = self.begin_play_intent();
         let mut backend = self.backend.lock().await;
         let queue = self.queue().await;
         if queue.revision() != revision {
-            return Err("The queue has changed. Try again.".into());
+            return Err(MessageCode::QueueChanged.into());
         }
         if index >= queue.len() {
-            return Err("Choose a track to play".into());
+            return Err(MessageCode::NoTrackChosen.into());
         }
         self.go_to_locked(&mut backend, client, index, LoadCause::Manual, intent)
             .await
@@ -1505,14 +1506,18 @@ impl Playback {
             .await
     }
 
-    pub async fn switch_to_local(&self, client: &LiveClient, volume: u8) -> Result<(), String> {
+    pub async fn switch_to_local(
+        &self,
+        client: &LiveClient,
+        volume: u8,
+    ) -> Result<(), UserMessage> {
         let intent = self.set_requested_backend(PlaybackBackend::Local);
         // Also applies if a later command creates the player instead.
         self.state.lock().await.volume = volume;
         self.switch_to_local_with(Some(client), intent, |audio, turn| async move {
             local::require_credentials(client)
                 .await
-                .map_err(PlaybackError::into_string)?;
+                .map_err(UserMessage::from)?;
             let cache = turn.open(audio.cache_gb).await;
             let generation = self.state.lock().await.generation.wrapping_add(1);
             LocalBackend::activate(
@@ -1525,7 +1530,7 @@ impl Playback {
                 audio,
             )
             .await
-            .map_err(PlaybackError::into_string)
+            .map_err(UserMessage::from)
         })
         .await
     }
@@ -1535,10 +1540,10 @@ impl Playback {
         client: Option<&LiveClient>,
         intent: u64,
         mut prepare: F,
-    ) -> Result<(), String>
+    ) -> Result<(), UserMessage>
     where
         F: FnMut(AudioSettings, audio_cache::Turn) -> Fut,
-        Fut: std::future::Future<Output = Result<LocalBackend, String>>,
+        Fut: std::future::Future<Output = Result<LocalBackend, UserMessage>>,
     {
         // Prepared without the backend lock to keep other playback responsive.
         let (mut local, mut backend) = loop {
@@ -1665,7 +1670,7 @@ impl Playback {
 
     /// Recreate an invalidated local player now rather than lazily on the
     /// next command, so playback resumes on its own after a config change.
-    pub async fn revalidate(&self, client: &LiveClient) -> Result<(), String> {
+    pub async fn revalidate(&self, client: &LiveClient) -> Result<(), UserMessage> {
         let mut backend = self.backend.lock().await;
         if !backend.is_local() {
             return Ok(());
@@ -1677,7 +1682,7 @@ impl Playback {
         drop(state);
         self.ensure_player(&mut backend, client)
             .await
-            .map_err(PlaybackError::into_string)
+            .map_err(UserMessage::from)
     }
 
     async fn ensure_local_backend(
@@ -1895,7 +1900,7 @@ impl Playback {
             return Ok(());
         };
         if reject_chapter(&snapshot.track_at(next).uri) {
-            return Err(AUDIOBOOK_ERROR.into());
+            return Err(MessageCode::AudiobooksUnsupported.into());
         }
         let next_track_id = snapshot.track_at(next).id;
         let next_uri = snapshot.track_at(next).uri.clone();
@@ -1945,7 +1950,10 @@ impl Playback {
             return Ok(());
         }
         let state = self.state.lock().await;
-        let snapshot = state.reducer.snapshot().ok_or("Nothing is playing")?;
+        let snapshot = state
+            .reducer
+            .snapshot()
+            .ok_or(MessageCode::NothingPlaying)?;
         let uri = snapshot.current().uri.clone();
         let target_track_id = snapshot.current().id;
         let generation = state.generation;
@@ -2205,7 +2213,7 @@ impl Playback {
                             }
                             error => {
                                 on_effect(PlaybackEffect::OperationError {
-                                    message: error.into_string(),
+                                    message: error.into(),
                                     play,
                                 });
                             }
@@ -2235,7 +2243,7 @@ impl Playback {
                             }
                             error => {
                                 on_effect(PlaybackEffect::OperationError {
-                                    message: error.into_string(),
+                                    message: error.into(),
                                     play,
                                 });
                             }
@@ -2310,7 +2318,7 @@ impl Playback {
                                     );
                                     if attempt == 0 {
                                         on_effect(PlaybackEffect::OperationError {
-                                            message: "Restarting built-in playback…".into(),
+                                            message: MessageCode::BuiltInPlaybackRestarting.into(),
                                             play,
                                         });
                                     }
@@ -2318,7 +2326,7 @@ impl Playback {
                             }
                         }
                         on_effect(PlaybackEffect::OperationError {
-                            message: "Built-in playback stopped unexpectedly.".into(),
+                            message: MessageCode::BuiltInPlaybackStopped.into(),
                             play,
                         });
                     });
@@ -2353,7 +2361,7 @@ fn immediate_effect(action: ReducerAction, started: u64, play: u64) -> Immediate
     }
 }
 
-fn play_outcome_from_error(error: PlaybackError, intent: u64) -> Result<PlayOutcome, String> {
+fn play_outcome_from_error(error: PlaybackError, intent: u64) -> Result<PlayOutcome, UserMessage> {
     match error {
         error @ PlaybackError::AuthorizationRequired { .. } => {
             Ok(PlayOutcome::PlaybackAuthorizationRequired(
@@ -2362,7 +2370,7 @@ fn play_outcome_from_error(error: PlaybackError, intent: u64) -> Result<PlayOutc
                     .expect("authorization errors produce prompts"),
             ))
         }
-        error => Err(error.into_string()),
+        error => Err(error.into()),
     }
 }
 
@@ -2414,12 +2422,12 @@ fn is_file_uri(uri: &str) -> bool {
     uri.starts_with("file:")
 }
 
-fn require_spotify(client: Option<&LiveClient>) -> Result<&LiveClient, String> {
+fn require_spotify(client: Option<&LiveClient>) -> Result<&LiveClient, UserMessage> {
     client.ok_or_else(missing_spotify)
 }
 
-fn missing_spotify() -> String {
-    "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
+fn missing_spotify() -> UserMessage {
+    MessageCode::SpotifyClientIdMissing.into()
 }
 
 pub fn empty_event(external: bool, shuffle: bool) -> PlayerStateEvent {
@@ -2505,7 +2513,7 @@ mod tests {
         ));
         assert!(matches!(
             immediate_effect(ReducerAction::Error("offline".into()), 1, 2),
-            ImmediateAction::Effect(PlaybackEffect::OperationError { message, play: 2 }) if message == "offline"
+            ImmediateAction::Effect(PlaybackEffect::OperationError { message, play: 2 }) if message.message == "offline"
         ));
         assert!(matches!(
             immediate_effect(ReducerAction::TrackCompleted("spotify:track:one".into()), 1, 2),
@@ -3268,7 +3276,7 @@ mod tests {
         let PlaybackEffect::OperationError { message, play } = effects.try_recv().unwrap() else {
             panic!("expected an error");
         };
-        assert_eq!(message, AUDIOBOOK_ERROR);
+        assert_eq!(message.reason, MessageCode::AudiobooksUnsupported);
         assert_eq!(play, playback.current_play_intent());
         assert_ne!(play, playback.state.lock().await.reducer.play());
     }
@@ -3664,7 +3672,7 @@ mod tests {
 
         drop(state);
         assert_eq!(
-            playback.step(None, 1).await.unwrap_err().into_string(),
+            UserMessage::from(playback.step(None, 1).await.unwrap_err()),
             missing_spotify()
         );
         let state = playback.state.lock().await;
@@ -3942,7 +3950,7 @@ mod tests {
                 Err("preflight failed".into())
             })
             .await;
-        assert_eq!(result.unwrap_err(), "preflight failed");
+        assert_eq!(result.unwrap_err().message, "preflight failed");
         assert!(!playback.is_local_active().await);
     }
 

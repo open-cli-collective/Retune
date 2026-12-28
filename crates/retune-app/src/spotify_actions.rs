@@ -1,5 +1,6 @@
 //! Explicit Spotify library edits shared by interactive and import hosts.
 use crate::{
+    message::{MessageCode, UserMessage},
     persistence::{LibraryOwner, OverlayStore, WritePolicy},
     spotify_browse::{self as provider, saved_album_record, AlbumContentError},
     spotify_session::SpotifySession,
@@ -21,7 +22,7 @@ use std::{
 
 /// Hand the serialization gate to blocking writes so cancellation cannot release it early.
 pub trait ActionGuard: MembershipGuard {
-    type Error: From<String> + Send;
+    type Error: From<String> + From<UserMessage> + Send;
     type Gate: Send + 'static;
     fn edit(
         &mut self,
@@ -46,12 +47,14 @@ pub async fn membership_edit<M: sync::Membership>(
         M::Guard,
         tokio::sync::OwnedRwLockReadGuard<()>,
     ),
-    String,
+    UserMessage,
 > {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
     let (guard, grant) = session
-        .prepare_edit(revision, async { Ok::<_, String>(membership.lock().await) })
+        .prepare_edit(revision, async {
+            Ok::<_, UserMessage>(membership.lock().await)
+        })
         .await?;
     Ok((provider, guard, grant))
 }
@@ -63,7 +66,7 @@ pub async fn mutation_client(
         Arc<SpotifyClient<HttpTransport>>,
         tokio::sync::OwnedRwLockReadGuard<()>,
     ),
-    String,
+    UserMessage,
 > {
     let provider = session.provider()?;
     let grant = session
@@ -77,7 +80,7 @@ pub fn album_id(uri: &str) -> Option<&str> {
 fn track_id(uri: &str) -> Option<&str> {
     spotify_id(uri, "track").ok()
 }
-pub fn validate_spotify_track_uris(uris: &[String]) -> Result<(), String> {
+pub fn validate_spotify_track_uris(uris: &[String]) -> Result<(), UserMessage> {
     if uris.iter().any(|uri| track_id(uri).is_none()) {
         return Err("Expected Spotify track URIs".into());
     }
@@ -117,7 +120,7 @@ pub fn apply_track_removal(
     library: &mut Library,
     membership: &PublishedMembership,
     uri: &str,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, UserMessage> {
     let Some(track) = library.get_by_uri(uri) else {
         return Ok(None);
     };
@@ -193,7 +196,7 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
         Err(AlbumContentError::Spotify(error)) => {
             return Err(cooldown_store.failure(error, None).await)
         }
-        Err(AlbumContentError::Other(message)) => return Err(G::Error::from(message)),
+        Err(AlbumContentError::Other(message)) => return Err(message.into()),
     };
     for track in &mut tracks {
         if track.alb.is_empty() {
@@ -308,7 +311,7 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     .await
 }
 
-async fn prepare_tracks<T: Transport, E: From<String>>(
+async fn prepare_tracks<T: Transport, E: From<String> + From<UserMessage>>(
     provider: &SpotifyClient<T>,
     library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
     cooldown_store: &(impl ActionErrors<E> + Sync),
@@ -424,12 +427,11 @@ async fn commit_tracks<T: Transport, G: ActionGuard>(
                             return Ok(track.id.0);
                         }
                         let track = tracks.remove(uri).ok_or_else(|| {
-                            "The local library changed while Spotify tracks were being saved; retry the action."
-                                .to_string()
+                            MessageCode::LibraryChanged.saying("The local library changed while Spotify tracks were being saved; retry the action.")
                         })?;
                         Ok(library.upsert(track).0)
                     })
-                    .collect::<Result<Vec<_>, String>>()
+                    .collect::<Result<Vec<_>, UserMessage>>()
             },
             gate,
         )
@@ -463,7 +465,7 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
         Err(AlbumContentError::Spotify(error)) => {
             return Err(cooldown_store.failure(error, None).await)
         }
-        Err(AlbumContentError::Other(message)) => return Err(G::Error::from(message)),
+        Err(AlbumContentError::Other(message)) => return Err(message.into()),
     };
     let uris = tracks
         .iter()
@@ -504,7 +506,7 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
 ) -> Result<Option<u64>, G::Error> {
     let id = track_id(&uri).ok_or_else(|| "Expected a Spotify track URI".to_string())?;
     if !membership.published().state().is_exact() {
-        return Err("Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.".to_string().into());
+        return Err(UserMessage::from(MessageCode::SpotifyNotSynced).into());
     }
     let needs_alias = library_owner.read(|library| {
         !library.known_tracks().any(|track| track.uri == uri)

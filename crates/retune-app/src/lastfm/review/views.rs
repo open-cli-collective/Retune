@@ -1,6 +1,7 @@
 //! One immutable projection per importer refresh. Navigation spans the whole
 //! queue, but only the requested window needs labels or failure details.
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -38,6 +39,7 @@ pub enum QueueRequest {
         base: Option<u64>,
         sort: QueueSort,
         query: String,
+        states: Option<StateWords>,
         archived: bool,
         selected: Option<u32>,
     },
@@ -45,6 +47,7 @@ pub enum QueueRequest {
         revision: u64,
         sort: QueueSort,
         query: String,
+        states: Option<StateWords>,
         archived: bool,
         selected: u32,
     },
@@ -58,11 +61,55 @@ pub enum QueueRequest {
         archived: bool,
         revision: u64,
         query: String,
+        states: Option<StateWords>,
     },
     Rows {
         revision: u64,
         pages: Vec<u32>,
     },
+}
+
+/// What the user sees for the states of a batch, so that a search finds the
+/// batches by it. Without them, the search knows the names of the statuses.
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub struct StateWords {
+    pub done: String,
+    pub skipped: String,
+    pub ignored_album: String,
+    pub ignored_artist: String,
+    pub failed: String,
+    pub archived: String,
+}
+
+impl Default for StateWords {
+    fn default() -> Self {
+        Self {
+            done: "done".into(),
+            skipped: "skipped".into(),
+            ignored_album: "ignored-album".into(),
+            ignored_artist: "ignored-artist".into(),
+            failed: "failed".into(),
+            archived: String::new(),
+        }
+    }
+}
+
+impl StateWords {
+    pub(crate) fn longest(&self) -> usize {
+        let statuses = self.statuses().map(|(_, word)| word.len());
+        statuses.into_iter().fold(self.archived.len(), usize::max)
+    }
+
+    fn statuses(&self) -> [(QueueStatus, &str); 5] {
+        [
+            (QueueStatus::Done, &self.done),
+            (QueueStatus::Skipped, &self.skipped),
+            (QueueStatus::IgnoredAlbum, &self.ignored_album),
+            (QueueStatus::IgnoredArtist, &self.ignored_artist),
+            (QueueStatus::Failed, &self.failed),
+        ]
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -140,40 +187,53 @@ fn prepare(item: &mut ImportQueueItem) {
     if item.name != item.album {
         queue::append_label(&mut item.source_search, &item.name);
     }
-    if let Some(status) = item.status {
-        queue::append_label(
-            &mut item.source_search,
-            match status {
-                QueueStatus::Done => "done",
-                QueueStatus::Skipped => "skipped",
-                QueueStatus::Failed => "failed",
-                QueueStatus::IgnoredAlbum => "ignored-album",
-                QueueStatus::IgnoredArtist => "ignored-artist",
-            },
-        );
-    }
-    if let Some(error) = &item.error {
-        queue::append_label(&mut item.source_search, error);
-    }
-    if let Some(code) = item.error_code {
-        queue::append_label(
-            &mut item.source_search,
-            match code {
-                ApplyFailureCode::SpotifyQuotaExhausted => "spotify-quota-exhausted",
-                ApplyFailureCode::SpotifyRateLimited => "spotify-rate-limited",
-                ApplyFailureCode::ApplyFailed => "apply-failed",
-            },
-        );
+    if let Some(problem) = &item.problem {
+        queue::append_label(&mut item.source_search, &problem.message);
     }
 }
-fn terms(query: &str) -> Vec<String> {
-    query
-        .split_whitespace()
-        .map(folded)
-        .filter(|term| !term.is_empty())
-        .collect::<Vec<_>>()
+/// A batch has to match every term.
+#[derive(Default, PartialEq)]
+struct Search(Vec<Term>);
+
+#[derive(PartialEq)]
+struct Term {
+    text: String,
+    /// The states whose word contains the text.
+    statuses: Vec<QueueStatus>,
+    archived: bool,
 }
-fn matches(item: &ImportQueueItem, term: &str) -> bool {
+
+impl Search {
+    fn new(query: &str, states: Option<StateWords>) -> Self {
+        let words = states.unwrap_or_default();
+        let archived = folded(&words.archived);
+        let statuses = words
+            .statuses()
+            .map(|(status, word)| (status, folded(word)));
+        let term = |text: String| Term {
+            statuses: statuses
+                .iter()
+                .filter(|(_, word)| word.contains(&text))
+                .map(|(status, _)| *status)
+                .collect(),
+            archived: archived.contains(&text),
+            text,
+        };
+        let terms = query.split_whitespace().map(folded);
+        Self(terms.filter(|text| !text.is_empty()).map(term).collect())
+    }
+
+    fn matches(&self, item: &ImportQueueItem) -> bool {
+        self.0.iter().all(|term| {
+            item.status
+                .is_some_and(|status| term.statuses.contains(&status))
+                || (term.archived && item.archived)
+                || contains(item, &term.text)
+        })
+    }
+}
+
+fn contains(item: &ImportQueueItem, term: &str) -> bool {
     item.source_search.contains(term)
         || [
             item.custom_batch,
@@ -267,7 +327,7 @@ impl ReviewSession {
         self.hidden.clear();
         self.failed.clear();
         self.install(session, items);
-        self.window(sort, query, archived, selected)
+        self.window(sort, Search::new(query, None), archived, selected)
     }
 
     fn install(&mut self, session: &LastFmImportSessionV2, mut items: Vec<ImportQueueItem>) {
@@ -298,17 +358,19 @@ impl ReviewSession {
         changes: &mut QueueChanges,
         retry_at: Option<u64>,
         request: QueueRequest,
-    ) -> Result<QueueWindow, String> {
+    ) -> Result<QueueWindow, UserMessage> {
         let QueueRequest::Open {
             base,
             sort,
             query,
+            states,
             archived,
             selected,
         } = request
         else {
             return self.read(session, request);
         };
+        let search = Search::new(&query, states);
         let failed = jobs
             .iter()
             .filter_map(|job| {
@@ -423,14 +485,14 @@ impl ReviewSession {
             changes.pages = Some(BTreeSet::new());
         }
         if let Some(pages) = delta {
-            let mut window = self.patch(sort, &query, pages);
-            window.cursor = Some(self.focus(sort, &query, archived, selected));
+            let mut window = self.patch(sort, &search, pages);
+            window.cursor = Some(self.focus(sort, search, archived, selected));
             return Ok(window);
         }
-        Ok(self.window(sort, &query, archived, selected))
+        Ok(self.window(sort, search, archived, selected))
     }
 
-    fn patch(&mut self, sort: QueueSort, query: &str, pages: BTreeSet<u32>) -> QueueWindow {
+    fn patch(&mut self, sort: QueueSort, search: &Search, pages: BTreeSet<u32>) -> QueueWindow {
         let base = self.revision;
         let mut patch = QueuePatch {
             base,
@@ -440,9 +502,8 @@ impl ReviewSession {
         if !pages.is_empty() {
             self.revision += 1;
         }
-        let mut window = self.filter("");
+        let mut window = self.unfiltered();
         if !pages.is_empty() {
-            let terms = terms(query);
             patch.removed = pages
                 .iter()
                 .filter(|id| self.hidden.contains(id))
@@ -458,11 +519,9 @@ impl ReviewSession {
                     .enumerate()
                 {
                     if pages.contains(&row.page) {
-                        patch.entries.push((
-                            rank,
-                            QueueEntry::from(row),
-                            terms.iter().all(|term| matches(row, term)),
-                        ));
+                        patch
+                            .entries
+                            .push((rank, QueueEntry::from(row), search.matches(row)));
                         window.items.push(display(row));
                         if patch.entries.len() == wanted {
                             break;
@@ -486,13 +545,13 @@ impl ReviewSession {
     fn window(
         &mut self,
         sort: QueueSort,
-        query: &str,
+        search: Search,
         archived: bool,
         selected: Option<u32>,
     ) -> QueueWindow {
         self.revision += 1;
         let order = self.order(sort);
-        let mut result = self.filter(query);
+        let mut result = self.filter(&search);
         let mut index = Vec::with_capacity(order.len());
         let matching = result
             .matches
@@ -515,7 +574,7 @@ impl ReviewSession {
         }
 
         result.index = Some(index);
-        result.cursor = Some(self.focus(sort, query, archived, selected));
+        result.cursor = Some(self.focus(sort, search, archived, selected));
         result
     }
     fn order(&self, sort: QueueSort) -> &[usize] {
@@ -527,13 +586,15 @@ impl ReviewSession {
             order
         })
     }
-    fn filter(&self, query: &str) -> QueueWindow {
-        let terms = terms(query);
-        let matches = (!terms.is_empty()).then(|| {
+    fn unfiltered(&self) -> QueueWindow {
+        self.filter(&Search::default())
+    }
+    fn filter(&self, search: &Search) -> QueueWindow {
+        let matches = (!search.0.is_empty()).then(|| {
             self.items
                 .iter()
                 .filter(|item| !self.hidden.contains(&item.page))
-                .filter(|item| terms.iter().all(|term| matches(item, term)))
+                .filter(|item| search.matches(item))
                 .map(|item| item.page)
                 .collect()
         });
@@ -551,10 +612,10 @@ impl ReviewSession {
         &mut self,
         session: &LastFmImportSessionV2,
         request: QueueRequest,
-    ) -> Result<QueueWindow, String> {
-        let stale = "Last.fm queue snapshot expired.";
+    ) -> Result<QueueWindow, UserMessage> {
+        let stale = || UserMessage::from(MessageCode::ImportQueueExpired);
         let revision = match &request {
-            QueueRequest::Open { .. } => return Err(stale.into()),
+            QueueRequest::Open { .. } => return Err(stale()),
             QueueRequest::Focus { revision, .. }
             | QueueRequest::Sort { revision, .. }
             | QueueRequest::Filter { revision, .. }
@@ -564,22 +625,24 @@ impl ReviewSession {
             || session.phase == ImportPhase::Suspended
             || !self.owns(session)
         {
-            return Err(stale.into());
+            return Err(stale());
         }
         match request {
             QueueRequest::Focus {
                 sort,
                 query,
+                states,
                 archived,
                 selected,
                 ..
             } => {
-                let mut window = self.filter("");
-                window.cursor = Some(self.focus(sort, &query, archived, Some(selected)));
+                let search = Search::new(&query, states);
+                let mut window = self.unfiltered();
+                window.cursor = Some(self.focus(sort, search, archived, Some(selected)));
                 Ok(window)
             }
             QueueRequest::Sort { sort, .. } => {
-                let mut window = self.filter("");
+                let mut window = self.unfiltered();
                 window.order = Some(
                     self.order(sort)
                         .iter()
@@ -592,11 +655,13 @@ impl ReviewSession {
             QueueRequest::Filter {
                 selected,
                 query,
+                states,
                 archived,
                 sort,
                 ..
             } => {
-                let mut window = self.filter(&query);
+                let search = Search::new(&query, states);
+                let mut window = self.filter(&search);
                 if let Some(ids) = &window.matches {
                     let matching = ids.iter().copied().collect::<HashSet<_>>();
                     window.cursor = selected.map(|id| {
@@ -619,18 +684,18 @@ impl ReviewSession {
                         .map(display)
                         .collect();
                 } else if selected.is_some() {
-                    window.cursor = Some(self.focus(sort, &query, archived, selected));
+                    window.cursor = Some(self.focus(sort, search, archived, selected));
                 }
                 Ok(window)
             }
             QueueRequest::Rows { pages, .. } if pages.len() <= LASTFM_QUEUE_PAGE_LIMIT => {
-                let mut window = self.filter("");
+                let mut window = self.unfiltered();
                 for page in pages {
                     if self.hidden.contains(&page) {
-                        return Err(stale.into());
+                        return Err(stale());
                     }
                     window.items.push(display(
-                        &self.items[*self.positions.get(&page).ok_or(stale)?],
+                        &self.items[*self.positions.get(&page).ok_or_else(stale)?],
                     ));
                 }
                 Ok(window)
@@ -641,10 +706,10 @@ impl ReviewSession {
 }
 impl ImportQueueItem {
     pub(crate) fn apply_cooldown(&mut self, retry_at: Option<u64>) {
-        if matches!(
-            self.error_code,
-            Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)
-        ) {
+        if let Some(MessageCode::SpotifyLimited { resume_at, .. }) =
+            self.problem.as_mut().map(|problem| &mut problem.reason)
+        {
+            *resume_at = retry_at;
             self.retry_at = retry_at;
         }
     }

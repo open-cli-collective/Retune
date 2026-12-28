@@ -1,6 +1,7 @@
 //! Offline native host. No desktop state, credentials or output device required.
 mod playback;
 use crate::lastfm::storage::ImportSessionStore;
+use crate::message::UserMessage;
 use std::{env, fs, path::Path, time::Instant};
 
 fn sandbox() -> std::io::Result<(tempfile::TempDir, fs::File)> {
@@ -30,7 +31,7 @@ fn checkpoint_is_private_before_copying() {
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
 }
 
-fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
+fn checkpoint(path: &Path, query: Option<String>) -> Result<(), UserMessage> {
     // Even loading can repair or set aside a bad checkpoint. Only ever touch a sandbox.
     let (dir, mut output) = sandbox().map_err(|e| e.to_string())?;
     let copy = dir.path().join("lastfm-import.json");
@@ -60,16 +61,19 @@ fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
         let window = review.open(&session, page.items, sort, "", false, None);
         println!("review open {:?}", start.elapsed());
         let start = Instant::now();
-        let result = review.read(
-            &session,
-            QueueRequest::Filter {
-                selected: None,
-                sort,
-                archived: false,
-                revision: window.revision,
-                query,
-            },
-        )?;
+        let result = review
+            .read(
+                &session,
+                QueueRequest::Filter {
+                    selected: None,
+                    sort,
+                    archived: false,
+                    revision: window.revision,
+                    query,
+                    states: None,
+                },
+            )
+            .map_err(|error| error.message)?;
         println!(
             "filter {:?}, hits {:?}",
             start.elapsed(),
@@ -104,7 +108,7 @@ const APP_DATA: [&str; 9] = [
 
 /// Opens a real library the way the desktop does and browses it. Startup can
 /// finish interrupted writes, so it only ever sees a private copy.
-fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
+fn app_data(source: &Path, query: Option<String>) -> Result<(), UserMessage> {
     use crate::{
         library_view::{BrowseTracks, Projection},
         startup,
@@ -120,7 +124,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
         match fs::copy(source.join(name), dir.path().join(name)) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Could not copy {name}: {error}")),
+            Err(error) => return Err(format!("Could not copy {name}: {error}").into()),
         }
     }
     let start = Instant::now();
@@ -177,7 +181,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn player() -> Result<(), String> {
+fn player() -> Result<(), UserMessage> {
     use crate::{
         library::LibrarySession,
         library_view::{BrowseTracks, Projection},

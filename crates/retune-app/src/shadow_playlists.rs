@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use crate::message::{MessageCode, UserMessage};
 use crate::playlist_shadow::ShadowReader;
 pub use crate::playlist_shadow::{Candidate, Progress};
 pub use crate::playlists::Shadow;
@@ -37,7 +38,7 @@ fn missing_tracks(tracks: &[String], metadata: &HashMap<String, CachedTrack>) ->
 fn decode_batch(
     response: BatchedExtensionResponse,
     requested: &[String],
-) -> Result<HashMap<String, CachedTrack>, String> {
+) -> Result<HashMap<String, CachedTrack>, UserMessage> {
     let mut tracks = HashMap::new();
     for group in response.extended_metadata {
         if group.extension_kind.enum_value().ok() != Some(ExtensionKind::TRACK_V4) {
@@ -48,10 +49,9 @@ fn decode_batch(
             .as_ref()
             .is_some_and(|header| !matches!(header.provider_error_status, 0 | 200))
         {
-            return Err(
-                "Spotify could not provide track metadata; the previous shadow has been kept."
-                    .into(),
-            );
+            return Err(MessageCode::SpotifyUnavailable.saying(
+                "Spotify could not provide track metadata; the previous shadow has been kept.",
+            ));
         }
         for entry in group.extension_data {
             if entry
@@ -59,17 +59,18 @@ fn decode_batch(
                 .as_ref()
                 .is_some_and(|header| !matches!(header.status_code, 0 | 200))
             {
-                return Err(
-                    "Spotify could not provide track metadata; the previous shadow has been kept."
-                        .into(),
-                );
+                return Err(MessageCode::SpotifyUnavailable.saying(
+                    "Spotify could not provide track metadata; the previous shadow has been kept.",
+                ));
             }
             if !requested.contains(&entry.entity_uri) || tracks.contains_key(&entry.entity_uri) {
-                return Err("Spotify returned unexpected track metadata; the previous shadow has been kept.".into());
+                return Err(MessageCode::SpotifyUnavailable.saying("Spotify returned unexpected track metadata; the previous shadow has been kept."));
             }
-            let data = entry.extension_data.as_ref().ok_or(
-                "Spotify returned missing track metadata; the previous shadow has been kept.",
-            )?;
+            let data = entry.extension_data.as_ref().ok_or_else(|| {
+                MessageCode::SpotifyUnavailable.saying(
+                    "Spotify returned missing track metadata; the previous shadow has been kept.",
+                )
+            })?;
             let message = librespot_protocol::metadata::Track::parse_from_bytes(&data.value)
                 .map_err(|e| e.to_string())?;
             let track = Track::try_from(&message).map_err(|e| e.to_string())?;
@@ -77,7 +78,7 @@ fn decode_batch(
                 || track.name.is_empty()
                 || track.duration <= 0
             {
-                return Err("Spotify returned incomplete track metadata; the previous shadow has been kept.".into());
+                return Err(MessageCode::SpotifyUnavailable.saying("Spotify returned incomplete track metadata; the previous shadow has been kept."));
             }
             tracks.insert(
                 entry.entity_uri.clone(),
@@ -100,9 +101,9 @@ fn decode_batch(
         }
     }
     if tracks.len() != requested.len() {
-        return Err(
-            "Spotify returned partial track metadata; the previous shadow has been kept.".into(),
-        );
+        return Err(MessageCode::SpotifyUnavailable.saying(
+            "Spotify returned partial track metadata; the previous shadow has been kept.",
+        ));
     }
     Ok(tracks)
 }
@@ -117,11 +118,11 @@ impl Drop for Reader {
 }
 
 impl ShadowReader for Reader {
-    async fn connect(saved: &PlaybackCredentials) -> Result<Self, String> {
+    async fn connect(saved: &PlaybackCredentials) -> Result<Self, UserMessage> {
         if saved.auth_data.is_empty() {
-            return Err(
-                "Authorize built-in Spotify playback in File → Account to shadow playlists.".into(),
-            );
+            return Err(MessageCode::ShadowingNotAuthorized.saying(
+                "Authorize built-in Spotify playback in File → Account to shadow playlists.",
+            ));
         }
         let reader = Self(Session::new(SessionConfig::default(), None));
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -144,18 +145,19 @@ impl ShadowReader for Reader {
                 .await
                 .map_err(|e| e.to_string())?;
             if reader.0.username() != saved.username {
-                return Err(
-                    "Spotify account changed. Reconnect before shadowing playlists.".into(),
-                );
+                return Err(MessageCode::SpotifyConnectionChanged
+                    .saying("Spotify account changed. Reconnect before shadowing playlists."));
             }
-            Ok::<_, String>(())
+            Ok::<_, UserMessage>(())
         })
         .await
-        .map_err(|_| "Spotify playlist connection timed out.".to_string())??;
+        .map_err(|_| {
+            MessageCode::SpotifyUnreachable.saying("Spotify playlist connection timed out.")
+        })??;
         Ok(reader)
     }
 
-    async fn discover(&self, account: &str) -> Result<Vec<Candidate>, String> {
+    async fn discover(&self, account: &str) -> Result<Vec<Candidate>, UserMessage> {
         let mut result = Vec::new();
         let mut offset = 0;
         let mut revision = None;
@@ -171,19 +173,19 @@ impl ShadowReader for Reader {
                 .as_ref()
                 .is_some_and(|r| r != &root.revision().to_vec())
             {
-                return Err("Saved playlists changed during discovery. Try again.".into());
+                return Err(MessageCode::PlaylistChanged
+                    .saying("Saved playlists changed during discovery. Try again."));
             }
             revision = Some(root.revision().to_vec());
-            let contents = root
-                .contents
-                .as_ref()
-                .ok_or("Spotify returned no saved playlists.")?;
+            let contents = root.contents.as_ref().ok_or_else(|| {
+                MessageCode::SpotifyUnavailable.saying("Spotify returned no saved playlists.")
+            })?;
             if contents.pos() as usize != offset
                 || contents.items.len() != contents.meta_items.len()
             {
-                return Err(
-                    "Spotify returned incomplete playlist discovery metadata. Try again.".into(),
-                );
+                return Err(MessageCode::SpotifyUnavailable.saying(
+                    "Spotify returned incomplete playlist discovery metadata. Try again.",
+                ));
             }
             for (item, meta) in contents.items.iter().zip(&contents.meta_items) {
                 let Ok(SpotifyUri::Playlist { id, .. }) = SpotifyUri::from_uri(item.uri()) else {
@@ -208,7 +210,8 @@ impl ShadowReader for Reader {
                 break;
             }
             if contents.items.is_empty() || offset > 10_000 {
-                return Err("Spotify returned an incomplete saved-playlist list.".into());
+                return Err(MessageCode::SpotifyUnavailable
+                    .saying("Spotify returned an incomplete saved-playlist list."));
             }
         }
         Ok(result)
@@ -220,7 +223,7 @@ impl ShadowReader for Reader {
         account: &str,
         cached: Option<&CachedPlaylist>,
         progress: impl Fn(Progress) + Send + Sync,
-    ) -> Result<CachedPlaylist, String> {
+    ) -> Result<CachedPlaylist, UserMessage> {
         let uri =
             SpotifyUri::from_uri(&format!("spotify:playlist:{id}")).map_err(|e| e.to_string())?;
         // shortcut: reject truncated snapshots; add revision-checked pagination if a needed playlist exceeds the native response limit.
@@ -235,10 +238,13 @@ impl ShadowReader for Reader {
         )?;
         let owner = match &playlist.id {
             SpotifyUri::Playlist { user, .. } => user.clone(),
-            _ => return Err("Spotify returned a different playlist identity.".into()),
+            _ => {
+                return Err(MessageCode::SpotifyUnavailable
+                    .saying("Spotify returned a different playlist identity."))
+            }
         };
         if owner.as_deref() == Some(account) {
-            return Err("Your own playlists already sync with Retune.".into());
+            return Err(MessageCode::PlaylistAlreadySynced.into());
         }
         let mut metadata: HashMap<String, CachedTrack> = cached
             .into_iter()
@@ -247,10 +253,10 @@ impl ShadowReader for Reader {
             .collect();
         let tracks = playlist.tracks().map(|uri| {
             if !matches!(uri, SpotifyUri::Track { .. }) {
-                return Err("This playlist contains unsupported items; its previous shadow has been kept.".into());
+                return Err(MessageCode::PlaylistItemsUnsupported.saying("This playlist contains unsupported items; its previous shadow has been kept."));
             }
-            uri.to_uri().map_err(|e| e.to_string())
-        }).collect::<Result<Vec<_>, String>>()?;
+            uri.to_uri().map_err(|e| e.to_string().into())
+        }).collect::<Result<Vec<_>, UserMessage>>()?;
         let missing = missing_tracks(&tracks, &metadata);
         let report = |metadata: &HashMap<String, CachedTrack>| {
             progress(Progress {
@@ -278,7 +284,7 @@ impl ShadowReader for Reader {
                 ..Default::default()
             };
             let response = self.0.spclient().get_extended_metadata(request).await.map_err(|e| {
-                format!("Couldn’t fetch track details from Spotify: {e}. The previous shadow has been kept. Try again later.")
+                MessageCode::SpotifyUnreachable.saying(format!("Couldn’t fetch track details from Spotify: {e}. The previous shadow has been kept. Try again later."))
             })?;
             metadata.extend(decode_batch(response, batch)?);
             report(&metadata);
@@ -315,12 +321,11 @@ fn validate_complete(
     position: i32,
     truncated: bool,
     returned: usize,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     if length < 0 || position != 0 || truncated || returned != length as usize || returned > 10_000
     {
-        return Err(
-            "Spotify returned a partial playlist; its previous shadow has been kept.".into(),
-        );
+        return Err(MessageCode::SpotifyUnavailable
+            .saying("Spotify returned a partial playlist; its previous shadow has been kept."));
     }
     Ok(())
 }

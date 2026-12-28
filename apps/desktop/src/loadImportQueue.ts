@@ -1,4 +1,5 @@
 import { lastfmGateway } from './lastfmGateway.ts'
+import { queueExpired } from './messages.ts'
 import { reviewCursor } from './lastfmImportState.ts'
 import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow, ReviewCursor } from './lastfmImportState.ts'
 
@@ -24,7 +25,7 @@ function focusFor(window: QueueWindow, request: OpenQueue) {
 function navigation(window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   if (!window.index) throw new Error('Missing Last.fm queue index.')
   const snapshot: QueueSnapshot = {
-    focus: focusFor(window, request), revision: window.revision, sort: request.sort, query: request.query,
+    focus: focusFor(window, request), revision: window.revision, sort: request.sort, query: request.query, states: request.states,
     matches: queueMatches(window.matches),
     rows: new Map(window.items.map(item => [item.page, item])),
   }
@@ -41,7 +42,7 @@ function navigationEntry(entry: QueueEntry, rank: number, snapshot: QueueSnapsho
 
 function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   const patch = window.patch
-  if (!patch || patch.base !== base.revision) throw new Error('Last.fm queue snapshot expired.')
+  if (!patch || patch.base !== base.revision) throw queueExpired()
   if (!patch.removed.length && !patch.entries.length && window.revision === base.revision) {
     const live = previous[0]?.snapshot
     if (live && window.cursor && live.query === request.query && live.sort === request.sort) live.focus = focusFor(window, request)
@@ -80,7 +81,7 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
 
 export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>): Promise<QueueWindow> {
   const response = await lastfmGateway.queueView(request)
-  if (!('revision' in response) || request.revision !== response.revision) throw new Error('Last.fm queue snapshot expired.')
+  if (!('revision' in response) || request.revision !== response.revision) throw queueExpired()
   return response
 }
 
@@ -90,10 +91,10 @@ const pendingFocus = new WeakMap<QueueSnapshot, { selected: number; archived: bo
 export function loadReviewCursor(snapshot: QueueSnapshot, selected: number, archived: boolean): Promise<ReviewCursor> {
   const cached = reviewCursor(snapshot, selected, archived)
   if (cached) return Promise.resolve(cached)
-  const { revision, sort, query } = snapshot
+  const { revision, sort, query, states } = snapshot
   const pending = pendingFocus.get(snapshot)
   if (pending && pending.selected === selected && pending.archived === archived && pending.query === query) return pending.result
-  const result = readQueueWindow({ kind: 'focus', revision, sort, query, selected, archived }).then(({ cursor }) => {
+  const result = readQueueWindow({ kind: 'focus', revision, sort, query, states, selected, archived }).then(({ cursor }) => {
     if (!cursor) throw new Error('Missing Last.fm review cursor.')
     return cursor
   }).finally(() => {
@@ -127,7 +128,7 @@ export async function resolveQueueRow(item: ImportQueueItem): Promise<ImportQueu
 export async function loadImportQueue(isCurrent: () => boolean, request?: OpenQueue, previous: ImportQueueItem[] = []): Promise<ImportQueueItem[]> {
   // Capture the filter membership before an in-flight search can replace it.
   const snapshot = previous[0]?.snapshot
-  const base = snapshot && request && snapshot.sort === request.sort && snapshot.query === request.query ? { ...snapshot } : undefined
+  const base = snapshot && request && snapshot.sort === request.sort && snapshot.query === request.query && snapshot.states === request.states ? { ...snapshot } : undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const items: ImportQueueItem[] = []
     let cursor = 0

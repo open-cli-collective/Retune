@@ -1,16 +1,22 @@
+import { plural, t } from '@lingui/core/macro'
+import { Plural, Trans, useLingui } from '@lingui/react/macro'
 import { LastFmSync } from './LastFmSync.tsx'
 import { listen } from '@tauri-apps/api/event'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { AutocompleteInput } from './dialogViews.tsx'
-import { SpotifyAlbumPresentation, type SpotifyAlbumPresentationData } from './spotifyViews.tsx'
+import { AutocompleteInput } from './AutocompleteInput.tsx'
+import { SpotifyAlbumPresentation, type SpotifyAlbumPresentationData } from './spotifyAlbum.tsx'
 import { ErrorNotice, ModalDialog } from './viewShared.tsx'
 import type { Appearance, LastFmImportDefaults, LastFmImportState, SearchAlbum } from './types.ts'
 import { libraryGateway } from './libraryGateway.ts'
 import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewReceipt } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stateWords, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { filledIn, formatDate, formatMoment, formatNumber, formatSigned, perLanguage } from './formats.ts'
+import { albumTypeName } from './labels.ts'
+import { showLanguage } from './language.ts'
+import { CommandError, hasCode, messageText, QUEUE_EXPIRED, spotifyLimitOf, type UserMessage } from './messages.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
 import { loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
@@ -18,7 +24,8 @@ import { loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, que
 type ImportStateView = LastFmImportState
 type PickerKind = ImportPickerKind
 type PickerState = { kind: PickerKind; sourceId: string; sourceIds: string[]; query: string }
-type ShortcutStatus = (message: string) => void
+/** Takes a function, because the status stays on screen and has to follow the language. */
+type ShortcutStatus = (text: () => string) => void
 type BatchNameSurface = 'detail' | 'queue'
 type BatchNameEdit = { batchId: number; surface: BatchNameSurface; draft: string; selectAll: boolean }
 type BatchNameTarget = { batchId: number; artist: string; album: string; name?: string; customBatch?: boolean }
@@ -28,40 +35,156 @@ const IMPORT_BATCH_NAME_MAX_LENGTH = 120
 const IMPORT_NAV_KEYS = 'ArrowUp ArrowDown Tab Shift+Tab Enter E Space S A Escape ?'
 
 const emptyDefaults: LastFmImportDefaults = { importContent: true, includeHistoricalPlayCounts: true, wholeAlbum: false }
-const emptyState: ImportStateView = { phase: null, username: null, spotifyAccountId: null, historyTo: null, downloadedThrough: null, nextPage: 1, totalPages: null, downloadedPages: 0, totalScrobbles: 0, includedScrobbles: 0, processedScrobbles: 0, matchedScrobbles: 0, defaults: emptyDefaults, remaining: 0, retryableError: null, searchTerms: true, syncing: false, lastSyncedAt: null, pendingReview: 0, pendingSpotifySaves: 0, syncProblem: 'Retune is still loading Last.fm import state.', applyingAll: false, spotifyLimit: null }
-const invalidApplyResultMessage = 'Retune received an invalid Last.fm import result.'
-type DisplayError = { message: string; code: ImportApplyErrorCode; retryAt: number | null }
+const emptyState: ImportStateView = { phase: null, username: null, spotifyAccountId: null, historyTo: null, downloadedThrough: null, nextPage: 1, totalPages: null, downloadedPages: 0, totalScrobbles: 0, includedScrobbles: 0, processedScrobbles: 0, matchedScrobbles: 0, defaults: emptyDefaults, remaining: 0, retryableError: null, searchTerms: true, syncing: false, lastSyncedAt: null, pendingReview: 0, pendingSpotifySaves: 0, syncProblem: { code: 'lastfm-loading', message: 'Retune is still loading Last.fm import state.' }, applyingAll: false, spotifyLimit: null }
+/** Text as a function, so that it follows the language. */
+type DisplayError = { text: () => string; problem?: UserMessage }
 
-// Commands reject with the reason as text. The queue is untouched either way.
+/** Keeps what `make` returns for each count, because rows draw again often and most counts are small. */
+function counted<Kept>(make: (count: number) => Kept) {
+  const kept = new Map<number, Kept>()
+  return (count: number) => {
+    if (!kept.has(count)) kept.set(count, make(count))
+    return kept.get(count)!
+  }
+}
+
+/** `80 plays to import`, with everything but the number in small print. */
+function smallAround(count: number, text: string) {
+  const number = formatNumber(count)
+  const at = text.indexOf(number)
+  if (at < 0) return text
+  return <>{at > 0 && <small>{text.slice(0, at)}</small>}{number}<small>{text.slice(at + number.length)}</small></>
+}
+
+/** What the rows of the queue say, besides their data. */
+const queueTexts = perLanguage(() => {
+  const plays = counted((count) => plural(count, { one: '# play', other: '# plays' }))
+  const playsToImport = counted((count) => plural(count, { one: '# play to import', other: '# plays to import' }))
+  return {
+    customBatch: t`Custom batch`,
+    singles: t({ message: 'Singles', comment: 'Name of a batch of tracks without an album' }),
+    select: filledIn((title, artist) => t`Select ${title} by ${artist}`),
+    batch: filledIn((position, total, title, artist) => t`Batch ${position} of ${total}: ${title} by ${artist}`),
+    openBatch: filledIn((position, total, title, artist) => t`Open batch ${position} of ${total}: ${title} by ${artist}`),
+    open: t({ message: 'Open', comment: 'Button: show this batch' }),
+    applyFailed: filledIn((error) => t`Apply failed: ${error}`),
+    tracks: counted((count) => plural(count, { one: '# track', other: '# tracks' })),
+    playsToImport,
+    archivedPlays: counted((count) => plural(count, { one: '# archived play', other: '# archived plays' })),
+    playsAlreadyImported: counted((count) => plural(count, { one: '# play already imported', other: '# plays already imported' })),
+    playsColumn: counted((count) => smallAround(count, plays(count))),
+    playsToImportColumn: counted((count) => smallAround(count, playsToImport(count))),
+    playsImportedColumn: counted((count) => smallAround(count, plural(count, { one: '# play imported', other: '# plays imported' }))),
+  }
+})
+
+/** What the rows of a batch say, besides their data. */
+const reviewTexts = perLanguage(() => ({
+  source: filledIn((track) => t`Last.fm source ${track}`),
+  select: filledIn((track) => t`Select ${track}`),
+  plays: counted((count) => plural(count, { one: '# play', other: '# plays' })),
+  last: filledIn((date) => t({ message: `last ${date}`, comment: 'The day a track was last played' })),
+  imported: t`✓ Imported`,
+  match: filledIn((track) => t`Spotify match for ${track}`),
+  play: t({ message: 'Play', comment: 'Button: start playback' }),
+  pause: t({ message: 'Pause', comment: 'Button: pause playback' }),
+  playTrack: filledIn((track) => t`Play ${track} on Spotify`),
+  pauseTrack: filledIn((track) => t`Pause ${track} on Spotify`),
+  artist: filledIn((artist) => t`Artist: ${artist}`),
+  album: filledIn((album) => t`Album: ${album}`),
+  length: filledIn((duration) => t`Length: ${duration}`),
+  confidence: {
+    exact: t`EXACT TRACK MATCH`,
+    likely: t({ message: 'Likely', comment: 'How sure a match is' }),
+    low: t({ message: 'Low', comment: 'How sure a match is' }),
+    none: t({ message: 'Unmatched', comment: 'How sure a match is' }),
+  },
+  strongMatch: t`STRONG MATCH`,
+  alreadyImported: t`ALREADY IMPORTED`,
+  multipleMatches: t`Multiple matches`,
+  chooseForRow: t`Choose the Spotify track for this Last.fm row.`,
+  chooseMatch: filledIn((track) => t`Choose track match for ${track}`),
+  chooseTrack: t`Choose a track…`,
+  recommended: t({ message: 'recommended', comment: 'After the name of a track in a list of matches' }),
+  trackResult: t({ message: 'Track result', comment: 'In place of the album of a suggested track' }),
+  suggested: t({ message: 'SUGGESTED', comment: 'A match that is only a suggestion' }),
+  useTrack: t`Use This Track`,
+  unmapped: t({ message: 'Unmapped', comment: 'A track without a match' }),
+  leftForLater: t`Left for later when you accept`,
+  noMatch: t`No supported match`,
+  changeTrack: t`Change Track…`,
+  numbered: filledIn((number) => t({ message: `Track ${number}`, comment: 'In place of the name of a track' })),
+  libraryMetadata: { Track: t`Track library metadata`, Album: t`Album library metadata` },
+  albumInLibrary: t`Album in library`,
+  trackAndAlbumInLibrary: t`Track + album in library`,
+  trackInLibrary: t`Track in library`,
+  genre: filledIn((genres) => t`Genre: ${genres}`),
+  playCount: filledIn((count) => t({ message: `Plays: ${count}`, comment: 'How often a track was played' })),
+  trackPlayCount: filledIn((count) => t({ message: `Track plays: ${count}`, comment: 'How often the tracks of an album were played' })),
+  rating: filledIn((stars) => t`Rating: ${stars}`),
+  ratingLabel: filledIn((rating) => t`${rating} out of 5 stars`),
+  countMerge: t`COUNT MERGE`,
+  sourceNames: counted((count) => plural(count, { one: '# Last.fm name → 1 Spotify track', other: '# Last.fm names → 1 Spotify track' })),
+  lockedAfterImport: t`Locked after import`,
+  showFlow: t({ message: 'Show flow', comment: 'Button: show which Last.fm names go into a Spotify track' }),
+  hideFlow: t({ message: 'Hide flow', comment: 'Button: hide which Last.fm names go into a Spotify track' }),
+  unmergeAll: t`Unmerge all`,
+  unmergeAllHint: t`Reveal original rows for individual editing; keep their matches`,
+  unmerge: filledIn((track) => t`Unmerge ${track}`),
+  unmergeHint: t`Reveal this source row for individual editing; keep its match`,
+  namesAndCounts: t`Last.fm names and play counts`,
+  strategy: filledIn((target) => t`Play count strategy for ${target}`),
+  strategyHint: t`This choice applies to all unlocked count merges`,
+  playCounts: t`Play counts`,
+  countModes: {
+    sum: t({ message: 'Sum', comment: 'Play counts are added up' }),
+    overwrite: t({ message: 'Use highest', comment: 'The highest play count is used' }),
+    zero: t({ message: 'Zero', comment: 'Play counts are ignored' }),
+  } satisfies Record<CountMode, string>,
+}))
+
+const matchesText = (matched: number) => plural(matched, { one: '# match', other: '# matches' })
+const uniqueText = (uniqueCoverage: number) => t({ message: plural(uniqueCoverage, { one: '# unique', other: '# unique' }), comment: 'How many Last.fm tracks only this album matches' })
+const signedMatchesText = (count: number) => {
+  const signed = formatSigned(count)
+  return plural(count, { one: `${signed} match`, other: `${signed} matches` })
+}
+
+// A refused command says why. The queue is untouched either way.
 function refusal(what: string, reason: unknown) {
-  return typeof reason === 'string' && reason ? `${what} ${reason}` : `${what} Your import queue is unchanged. Try again.`
+  return `${what} ${reason instanceof CommandError ? reason.message : t`Your import queue is unchanged. Try again.`}`
 }
 
-function lastfmOperationError() {
-  return 'Couldn’t complete that Last.fm operation. Your import queue is unchanged. Try again.'
+// Made here and not in the component, whose subscriptions must not depend on the language.
+const importErrors = {
+  operation: () => t`Couldn’t complete that Last.fm operation. Your import queue is unchanged. Try again.`,
+  invalidResult: () => t`Retune received an invalid Last.fm import result.`,
+  nameEmpty: () => t`Batch name cannot be empty.`,
+  nameTooLong: () => plural(IMPORT_BATCH_NAME_MAX_LENGTH, { one: 'Batch name must be # character or fewer.', other: 'Batch name must be # characters or fewer.' }),
+  notRenamed: () => t`Couldn’t rename this batch. The current name is unchanged. Try again.`,
 }
 
-function SpotifyLimitNotice({ code, retryAt }: { code: ImportApplyErrorCode; retryAt?: number | null }) {
-  const limited = code === 'spotify-rate-limited' || code === 'spotify-quota-exhausted'
+function SpotifyLimitNotice({ retryAt }: { retryAt: number | null }) {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
-    if (!limited || !retryAt) return
+    if (!retryAt) return
     const timer = window.setInterval(() => {
       const next = Date.now() / 1000
       setNow(next)
       if (next >= retryAt) window.clearInterval(timer)
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [limited, retryAt])
-  if (!limited) return null
-  if (!retryAt) return <span className="import-limit-reset">Spotify did not provide a reset time for this limit.</span>
-  const date = new Date(retryAt * 1000)
-  return <span className="import-limit-reset">{now >= retryAt ? 'Spotify’s reported wait has ended; retry now.' : <>Available again <time dateTime={date.toISOString()}>{date.toLocaleString()}</time> · {spotifyLimitCountdown(retryAt, now)} remaining</>}</span>
+  }, [retryAt])
+  if (!retryAt) return <span className="import-limit-reset"><Trans>Spotify did not provide a reset time for this limit.</Trans></span>
+  const dateTime = new Date(retryAt * 1000).toISOString()
+  const moment = formatMoment(retryAt)
+  const countdown = spotifyLimitCountdown(retryAt, now)
+  return <span className="import-limit-reset">{now >= retryAt ? <Trans>Spotify’s reported wait has ended; retry now.</Trans> : <><Trans>Available again <time dateTime={dateTime}>{moment}</time></Trans> · <Trans>{countdown} remaining</Trans></>}</span>
 }
 
 
 function importPageTitle(page: Pick<PageView, 'name' | 'customBatch' | 'album'>): string {
-  return page.name?.trim() || (page.customBatch ? 'Custom batch' : page.album || 'Singles')
+  return page.name?.trim() || (page.customBatch ? queueTexts().customBatch : page.album || queueTexts().singles)
 }
 
 function pageWithQueuePosition(page: PageView | null, orderedQueue: ImportQueueItem[]): PageView | null {
@@ -108,11 +231,14 @@ function collectionSummary(page: PageView) {
 }
 
 function confidenceLabel(confidence: MatchResult['confidence']) {
-  return confidence === 'exact' ? 'EXACT TRACK MATCH' : confidence === 'likely' ? 'Likely' : confidence === 'low' ? 'Low' : 'Unmatched'
+  return reviewTexts().confidence[confidence ?? 'none']
 }
 
 function relationLabel(relation: AlbumCandidate['relation']) {
-  return relation === 'best-match' ? 'Best match' : relation === 'same-songs' ? 'Same songs' : relation === 'superset' ? 'Superset' : 'Unclassified'
+  return relation === 'best-match' ? t`Best match`
+    : relation === 'same-songs' ? t({ message: 'Same songs', comment: 'A release with the same songs as the one on Last.fm' })
+      : relation === 'superset' ? t({ message: 'Superset', comment: 'A release with all songs of the one on Last.fm, and more' })
+        : t({ message: 'Unclassified', comment: 'How a release compares to the one on Last.fm is not known' })
 }
 
 function collectionAlbumPresentation(candidate: AlbumCandidate, trackStatuses: CollectionTrackStatusProjection[] = []): SpotifyAlbumPresentationData {
@@ -165,7 +291,7 @@ function focusFirstImportControl(target: HTMLElement): boolean {
 }
 
 function focusWholeAlbumControl(): boolean {
-  const control = document.querySelector<HTMLElement>('input[aria-label="Import whole album"]:not(:disabled)')
+  const control = document.querySelector<HTMLElement>('[data-import-whole-album]:not(:disabled)')
   if (!control) return false
   control.focus()
   return true
@@ -191,42 +317,46 @@ function ImportIntentChecks({ defaults, disabled = false, onChange }: { defaults
     if (validImportIntent(next.importContent, next.includeHistoricalPlayCounts)) onChange(next)
   }
   return <fieldset className="import-intent-checks" disabled={disabled}>
-    <legend>Choose what Retune should import</legend>
-    <label><input type="checkbox" checked={defaults.importContent} disabled={disabled || (!defaults.includeHistoricalPlayCounts && defaults.importContent)} onChange={(event) => set('importContent', event.target.checked)} /><span><strong>Import tracks and albums found in history</strong><small>Add scrobbled Spotify content to Retune.</small></span></label>
-    <label><input type="checkbox" checked={defaults.includeHistoricalPlayCounts} disabled={disabled || (!defaults.importContent && defaults.includeHistoricalPlayCounts)} onChange={(event) => set('includeHistoricalPlayCounts', event.target.checked)} /><span><strong>Include historical play counts</strong><small>Apply Last.fm history to matched Retune tracks.</small></span></label>
+    <legend><Trans>Choose what Retune should import</Trans></legend>
+    <label><input type="checkbox" checked={defaults.importContent} disabled={disabled || (!defaults.includeHistoricalPlayCounts && defaults.importContent)} onChange={(event) => set('importContent', event.target.checked)} /><span><strong><Trans>Import tracks and albums found in history</Trans></strong><small><Trans>Add scrobbled Spotify content to Retune.</Trans></small></span></label>
+    <label><input type="checkbox" checked={defaults.includeHistoricalPlayCounts} disabled={disabled || (!defaults.importContent && defaults.includeHistoricalPlayCounts)} onChange={(event) => set('includeHistoricalPlayCounts', event.target.checked)} /><span><strong><Trans>Include historical play counts</Trans></strong><small><Trans>Apply Last.fm history to matched Retune tracks.</Trans></small></span></label>
   </fieldset>
 }
 
-function ImportLoadingPane({ title = 'Loading Last.fm tracks and preparing batches…', detail = 'This may take a few moments.' }: { title?: string; detail?: string }) {
-  return <section className="import-loading-pane" role="status"><span className="import-spinner" aria-hidden="true" /><h2>{title}</h2><p>{detail}</p></section>
+function ImportLoadingPane({ title, detail }: { title?: string; detail?: ReactNode }) {
+  const { t } = useLingui()
+  return <section className="import-loading-pane" role="status"><span className="import-spinner" aria-hidden="true" /><h2>{title ?? t`Loading Last.fm tracks and preparing batches…`}</h2><p>{detail ?? t`This may take a few moments.`}</p></section>
 }
 
 function DownloadPane({ state, defaults, busy, onDefaults, onStart }: { state: ImportStateView; defaults: LastFmImportDefaults; busy: boolean; onDefaults: (defaults: LastFmImportDefaults) => void; onStart: () => void }) {
+  const { t } = useLingui()
   const isSetup = state.phase === null
   const isSuspended = state.phase === 'suspended'
   const isAggregating = state.phase === 'aggregating'
   const action = downloadAction(state.phase, state.retryableError)
   const copy = importDownloadCopy(state)
   if (busy || (!state.retryableError && (state.phase === 'downloading' || isAggregating))) {
-    return <ImportLoadingPane title={isAggregating ? 'Preparing Last.fm review batches…' : busy ? 'Starting Last.fm import…' : 'Importing Last.fm tracks…'} detail={isAggregating || busy ? 'This may take a few moments.' : `${copy.progress}. Your review batches will appear when they’re ready.`} />
+    return <ImportLoadingPane title={isAggregating ? t`Preparing Last.fm review batches…` : busy ? t`Starting Last.fm import…` : t`Importing Last.fm tracks…`} detail={isAggregating || busy ? undefined : <>{copy.progress}<br /><Trans>Your review batches will appear when they’re ready.</Trans></>} />
   }
-  if (isSetup && !state.username) return <section className="import-empty"><strong>Last.fm isn’t connected</strong><span>Connect Last.fm below to import your listening history.</span></section>
+  const attempt = state.retryableError && formatNumber(state.retryableError.attempt)
+  if (isSetup && !state.username) return <section className="import-empty"><strong><Trans>Last.fm isn’t connected</Trans></strong><span><Trans>Connect Last.fm below to import your listening history.</Trans></span></section>
   return <section className="import-progress-pane" aria-labelledby="import-progress-title">
     <div className="import-progress-copy">
-      <p className="eyebrow">LAST.FM HISTORY</p>
-      <h2 id="import-progress-title">{isSetup ? 'Import your complete Last.fm history' : isSuspended ? 'Import paused: different account connected' : isAggregating ? 'Preparing your review queue' : 'Downloading your Last.fm history'}</h2>
+      <p className="eyebrow"><Trans>LAST.FM HISTORY</Trans></p>
+      <h2 id="import-progress-title">{isSetup ? t`Import your complete Last.fm history` : isSuspended ? t`Import paused: different account connected` : isAggregating ? t`Preparing your review queue` : t`Downloading your Last.fm history`}</h2>
       <p>{copy.detail}</p>
       <p className="import-history-breadcrumb">{copy.breadcrumb}</p>
-      {!isSetup && !isSuspended && <><progress max={100} value={importDownloadPercent(state.downloadedPages, state.totalPages)} aria-label="Last.fm download progress" /><span className="import-progress-label">{copy.progress}</span></>}
+      {!isSetup && !isSuspended && <><progress max={100} value={importDownloadPercent(state.downloadedPages, state.totalPages)} aria-label={t`Last.fm download progress`} /><span className="import-progress-label">{copy.progress}</span></>}
       {isSetup && <ImportIntentChecks defaults={defaults} disabled={busy} onChange={onDefaults} />}
-      <p className="import-leave-running">You can leave this running — Retune keeps playing, and Spotify is contacted only when you open a review batch.</p>
-      {state.retryableError && <p className="import-error" role="alert">{state.retryableError.message} {state.retryableError.retryable ? `Attempt ${state.retryableError.attempt}. Retrying automatically while Retune is running.` : ''}</p>}
+      <p className="import-leave-running"><Trans>You can leave this running — Retune keeps playing, and Spotify is contacted only when you open a review batch.</Trans></p>
+      {state.retryableError && <p className="import-error" role="alert">{messageText(state.retryableError)} {state.retryableError.retryable ? t`Attempt ${attempt}. Retrying automatically while Retune is running.` : ''}</p>}
       {!action.disabled && <button type="button" className="primary" disabled={busy} onClick={onStart}>{action.label}</button>}
     </div>
   </section>
 }
 
 function MatchPickerDialog({ kind, targetCount, query: initialQuery, candidates, selectedAlbums, selectedUri, selectedConfidence, busy, onCancel, onSearch, onChoose }: { kind: PickerKind; targetCount: number; query: string; candidates: AlbumCandidate[]; selectedAlbums: AlbumCandidate[]; selectedUri: string | null; selectedConfidence: MatchResult['confidence']; busy: boolean; onCancel: () => void; onSearch: (query: string, preview: (albums: SearchAlbum[]) => void) => Promise<void>; onChoose: (uri: string) => void }) {
+  const { t } = useLingui()
   const [query, setQuery] = useState(initialQuery)
   const [choice, setChoice] = useState(selectedUri ?? '')
   const [preview, setPreview] = useState<SearchAlbum[] | null>(null)
@@ -243,21 +373,22 @@ function MatchPickerDialog({ kind, targetCount, query: initialQuery, candidates,
   useEffect(() => { setChoice(selectedUri ?? '') }, [selectedUri])
   const canChoose = !busy && !preview && !!choice && (kind === 'track' || candidates.slice(0, 10).some(candidate => candidate.uri === choice))
   return <ModalDialog className="import-picker-dialog" labelledBy="import-picker-title" onCancel={onCancel} onSubmit={() => { if (canChoose) void onChoose(choice) }}>
-    <header><p className="eyebrow">{kind === 'album' ? 'CHANGE ALBUM' : targetCount > 1 ? 'MAP SELECTED ROWS' : 'CHANGE TRACK'}</p><h2 id="import-picker-title">{kind === 'album' ? 'Choose a Spotify release' : targetCount > 1 ? `Choose one Spotify track for ${targetCount} Last.fm rows` : 'Choose a Spotify track'}</h2></header>
-    {kind === 'track' && selectedAlbums.length > 0 && <label className="import-picker-album-tracks">Tracks from selected album matches<select autoFocus value={selectedAlbums.some((album) => album.trackUris.includes(choice)) ? choice : ''} disabled={busy} onChange={(event) => setChoice(event.target.value)}><option value="">Choose a track…</option>{selectedAlbums.map((album) => <optgroup key={album.uri} label={`${album.name} — ${album.artist}`}>{album.trackUris.map((uri, index) => <option key={`${album.uri}:${uri}`} value={uri}>{index + 1}. {album.trackNames[index] || `Track ${index + 1}`}</option>)}</optgroup>)}</select></label>}
-    <div className="import-picker-search"><label htmlFor="import-picker-query">{kind === 'track' ? 'Search all Spotify' : 'Search Spotify or paste a share link'}</label><div><input id="import-picker-query" autoFocus={kind === 'album' || selectedAlbums.length === 0} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !busy && query.trim()) { event.preventDefault(); void search() } }} /><button type="button" disabled={busy || !query.trim()} onClick={() => void search()}>Search</button></div></div>
+    <header><p className="eyebrow">{kind === 'album' ? t`CHANGE ALBUM` : targetCount > 1 ? t`MAP SELECTED ROWS` : t`CHANGE TRACK`}</p><h2 id="import-picker-title">{kind === 'album' ? t`Choose a Spotify release` : targetCount > 1 ? plural(targetCount, { one: 'Choose one Spotify track for # Last.fm row', other: 'Choose one Spotify track for # Last.fm rows' }) : t`Choose a Spotify track`}</h2></header>
+    {kind === 'track' && selectedAlbums.length > 0 && <label className="import-picker-album-tracks"><Trans>Tracks from selected album matches</Trans><select autoFocus value={selectedAlbums.some((album) => album.trackUris.includes(choice)) ? choice : ''} disabled={busy} onChange={(event) => setChoice(event.target.value)}><option value="">{t`Choose a track…`}</option>{selectedAlbums.map((album) => <optgroup key={album.uri} label={`${album.name} — ${album.artist}`}>{album.trackUris.map((uri, index) => <option key={`${album.uri}:${uri}`} value={uri}>{index + 1}. {album.trackNames[index] || reviewTexts().numbered(formatNumber(index + 1))}</option>)}</optgroup>)}</select></label>}
+    <div className="import-picker-search"><label htmlFor="import-picker-query">{kind === 'track' ? t`Search all Spotify` : t`Search Spotify or paste a share link`}</label><div><input id="import-picker-query" autoFocus={kind === 'album' || selectedAlbums.length === 0} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !busy && query.trim()) { event.preventDefault(); void search() } }} /><button type="button" disabled={busy || !query.trim()} onClick={() => void search()}><Trans comment="Button">Search</Trans></button></div></div>
     <div className="import-picker-results" aria-live="polite">{preview ? preview.map(album =>
       <div className="import-picker-option import-picker-preview" key={album.uri}>
-        <span><strong>{album.name}</strong><small>{album.artist}{album.year && ' · ' + album.year} · {album.trackCount} {album.trackCount === 1 ? 'track' : 'tracks'}</small></span>
-        <em>Checking tracks…</em>
+        <span><strong>{album.name}</strong><small>{album.artist}{album.year && ' · ' + album.year} · {plural(album.trackCount, { one: '# track', other: '# tracks' })}</small></span>
+        <em><Trans>Checking tracks…</Trans></em>
       </div>
-    ) : candidates.length ? candidates.slice(0, 10).map((candidate) => <label className={`import-picker-option${kind === 'track' ? ' import-picker-track' : ''}`} key={candidate.uri}><input type="radio" name="import-picker-choice" checked={choice === candidate.uri} onChange={() => setChoice(candidate.uri)} /><span><strong>{candidate.name}</strong><small>{candidate.artist}{kind === 'album' ? ` · ${candidate.trackUris.length} tracks` : candidate.trackAlbums[0] ? ` · ${candidate.trackAlbums[0]}` : ''}</small></span><em>{kind === 'album' ? relationLabel(candidate.relation) : confidenceLabel(candidate.uri === selectedUri && selectedConfidence ? selectedConfidence : candidate.relation === 'best-match' ? 'exact' : candidate.relation ? 'likely' : 'low')}</em>{kind === 'track' && <time aria-label={candidate.trackDurations?.[0] ? `Duration ${formatTime(candidate.trackDurations[0])}` : 'Duration unavailable'}>{candidate.trackDurations?.[0] ? formatTime(candidate.trackDurations[0]) : '—'}</time>}</label>) : <p className="muted">Search to load up to 10 real Spotify candidates.</p>}</div>
-    {kind === 'album' && <p className="import-picker-note">Counts follow the tracks you keep. Choosing a release remaps this page together.</p>}
-    <footer><button type="button" onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={!canChoose}>Use This {kind === 'album' ? 'Album' : 'Track'}</button></footer>
+    ) : candidates.length ? candidates.slice(0, 10).map((candidate) => { const duration = candidate.trackDurations?.[0] ? formatTime(candidate.trackDurations[0]) : null; return <label className={`import-picker-option${kind === 'track' ? ' import-picker-track' : ''}`} key={candidate.uri}><input type="radio" name="import-picker-choice" checked={choice === candidate.uri} onChange={() => setChoice(candidate.uri)} /><span><strong>{candidate.name}</strong><small>{candidate.artist}{kind === 'album' ? ` · ${plural(candidate.trackUris.length, { one: '# track', other: '# tracks' })}` : candidate.trackAlbums[0] ? ` · ${candidate.trackAlbums[0]}` : ''}</small></span><em>{kind === 'album' ? relationLabel(candidate.relation) : confidenceLabel(candidate.uri === selectedUri && selectedConfidence ? selectedConfidence : candidate.relation === 'best-match' ? 'exact' : candidate.relation ? 'likely' : 'low')}</em>{kind === 'track' && <time aria-label={duration ? t`Duration ${duration}` : t`Duration unavailable`}>{duration ?? '—'}</time>}</label> }) : <p className="muted"><Trans>Search to load up to 10 real Spotify candidates.</Trans></p>}</div>
+    {kind === 'album' && <p className="import-picker-note"><Trans>Counts follow the tracks you keep. Choosing a release remaps this page together.</Trans></p>}
+    <footer><button type="button" onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" className="primary" disabled={!canChoose}>{kind === 'album' ? t`Use This Album` : t`Use This Track`}</button></footer>
   </ModalDialog>
 }
 
 function CollectionAlbumDialog({ page, collection, initialPreviewUri, busy, onCancel, onPage, onError }: { page: PageView; collection: CollectionMatchView; initialPreviewUri?: string; busy: boolean; onCancel: () => void; onPage: (page: PageView) => void; onError: (error: unknown) => void }) {
+  const { t } = useLingui()
   const [dialogState, setDialogState] = useState(() => collectionDialogInitialState<AlbumCandidate>(initialPreviewUri))
   const [loading, setLoading] = useState(false)
   const dialog = useRef<HTMLFormElement>(null)
@@ -335,42 +466,43 @@ function CollectionAlbumDialog({ page, collection, initialPreviewUri, busy, onCa
     element.style.transform = `translate(${x}px, ${y}px)`
   }
   return <ModalDialog className="import-collection-dialog" labelledBy="collection-dialog-title" dialogRef={dialog} onCancel={onCancel} onSubmit={search}>
-    <header className="import-dialog-drag-handle" title="Drag to move" onPointerDown={dragDialog} onPointerMove={dragDialog} onPointerUp={dragDialog} onPointerCancel={dragDialog}><p className="eyebrow">COLLECTION ALBUM MATCHES</p><h2 id="collection-dialog-title">Add albums from Spotify</h2><p className="muted">Search one album at a time, preview it, and build the match set without changing library membership.</p></header>
+    <header className="import-dialog-drag-handle" title={t`Drag to move`} onPointerDown={dragDialog} onPointerMove={dragDialog} onPointerUp={dragDialog} onPointerCancel={dragDialog}><p className="eyebrow"><Trans>COLLECTION ALBUM MATCHES</Trans></p><h2 id="collection-dialog-title"><Trans>Add albums from Spotify</Trans></h2><p className="muted"><Trans>Search one album at a time, preview it, and build the match set without changing library membership.</Trans></p></header>
     {preview && previewScreen === 'preview' ? <>
-      <button type="button" className="spotify-page-back" onClick={() => closePreview()}>‹ Back to results</button>
+      <button type="button" className="spotify-page-back" onClick={() => closePreview()}><Trans>‹ Back to results</Trans></button>
       <SpotifyAlbumPresentation album={collectionAlbumPresentation(preview, previewCoverage?.trackStatuses)} compact />
-      <p className="import-collection-coverage">{collectionCoverageStatus(collection.coverage)} · {previewCoverage ? collectionPreviewCoverageCopy(previewCoverage) : 'Preview coverage will update after adding'} · {preview.totalTracks ?? preview.trackUris.length} Spotify tracks</p>
-      <p className="import-collection-attribution"><a href={`https://open.spotify.com/album/${preview.uri.split(':').pop()}`} onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'spotifyAlbum', id: preview.uri.split(':').pop() ?? '' }).catch(onError) }}>Open in Spotify ↗</a> · Track match state is shown above.</p>
-      <footer><button type="button" onClick={() => closePreview()}>Back to results</button><button type="button" className="primary" disabled={busy || loading} onClick={() => void toggleMatch()}>{collectionAlbumActionLabel(selectedUris.includes(preview.uri))}</button></footer>
+      <p className="import-collection-coverage">{collectionCoverageStatus(collection.coverage)} · {previewCoverage ? collectionPreviewCoverageCopy(previewCoverage) : t`Preview coverage will update after adding`} · {plural(preview.totalTracks ?? preview.trackUris.length, { one: '# Spotify track', other: '# Spotify tracks' })}</p>
+      <p className="import-collection-attribution"><a href={`https://open.spotify.com/album/${preview.uri.split(':').pop()}`} onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'spotifyAlbum', id: preview.uri.split(':').pop() ?? '' }).catch(onError) }}><Trans>Open in Spotify ↗</Trans></a> · <Trans>Track match state is shown above.</Trans></p>
+      <footer><button type="button" onClick={() => closePreview()}><Trans>Back to results</Trans></button><button type="button" className="primary" disabled={busy || loading} onClick={() => void toggleMatch()}>{collectionAlbumActionLabel(selectedUris.includes(preview.uri))}</button></footer>
     </> : <>
-      <div className="import-picker-search"><label htmlFor="collection-album-query">Search Spotify albums or paste a share link</label><div><input id="collection-album-query" autoFocus value={dialogState.query} onChange={(event) => setDialogState((state) => collectionDialogTransition(state, { type: 'set-query', query: event.target.value }))} /><button type="submit" disabled={busy || loading || !dialogState.query.trim()}>Search</button></div></div>
-      <div className="import-collection-coverage" role="status">{collectionCoverageStatus(collection.coverage)}{selectedUris.length ? ` · ${selectedUris.length} selected` : ''}</div>
-      <div ref={resultList} className="import-picker-results" aria-live="polite">{dialogState.results.length ? dialogState.results.map((candidate) => { const coverage = collection.coverage.previews.find((entry) => entry.uri === candidate.uri); const selected = selectedUris.includes(candidate.uri); return <article className="import-picker-option" key={candidate.uri} tabIndex={0} aria-label={`${candidate.name} by ${candidate.artist}`} onDoubleClick={() => void openPreview(candidate)} onKeyDown={(event) => { if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return; event.preventDefault(); void openPreview(candidate) }}><span><strong>{candidate.name}</strong><small>{candidate.artist}{candidate.releaseDate ? ` · ${candidate.releaseDate.slice(0, 4)}` : ''} · {candidate.totalTracks ?? candidate.trackUris.length} tracks{coverage ? ` · ${coverage.marginalMatches >= 0 ? '+' : ''}${coverage.marginalMatches} matches` : ''}</small></span><div className="import-picker-actions"><button type="button" disabled={busy || loading} onClick={(event) => { event.stopPropagation(); void openPreview(candidate) }} onDoubleClick={(event) => event.stopPropagation()}>Preview</button><button type="button" disabled={busy || loading} onClick={(event) => { event.stopPropagation(); void toggleResultMatch(candidate) }} onDoubleClick={(event) => event.stopPropagation()}>{collectionAlbumActionLabel(selected)}</button></div></article> }) : <p className="muted">Search to load up to 10 Spotify album summaries.</p>}</div>
-      <VerticalResizeHandle target={resultList} label="Resize Spotify search results" minHeight={42} />
-      {collection.cachedAlbums.length > 0 && <section className="import-selected-albums"><h3>Selected albums</h3>{selectedUris.map((uri) => { const candidate = collection.cachedAlbums.find((entry) => entry.uri === uri); if (!candidate) return null; const matched = collection.coverage.selectedAlbums.find((entry) => entry.uri === uri); return <article key={uri} className="import-selected-album"><strong>{candidate.name}</strong><small>{candidate.artist} · {matched?.matched ?? 0} matches · {matched?.uniqueCoverage ?? 0} unique</small><button type="button" onClick={() => void openPreview(candidate)}>Preview</button><button type="button" disabled={busy || loading} onClick={() => removeMatch(uri)}>Remove</button></article> })}</section>}
-      <footer><button type="button" onClick={onCancel}>Close</button></footer>
+      <div className="import-picker-search"><label htmlFor="collection-album-query"><Trans>Search Spotify albums or paste a share link</Trans></label><div><input id="collection-album-query" autoFocus value={dialogState.query} onChange={(event) => setDialogState((state) => collectionDialogTransition(state, { type: 'set-query', query: event.target.value }))} /><button type="submit" disabled={busy || loading || !dialogState.query.trim()}><Trans comment="Button">Search</Trans></button></div></div>
+      <div className="import-collection-coverage" role="status">{collectionCoverageStatus(collection.coverage)}{selectedUris.length ? ` · ${t({ message: plural(selectedUris.length, { one: '# selected', other: '# selected' }), comment: 'Albums', context: 'albums' })}` : ''}</div>
+      <div ref={resultList} className="import-picker-results" aria-live="polite">{dialogState.results.length ? dialogState.results.map((candidate) => { const { name, artist } = candidate; const coverage = collection.coverage.previews.find((entry) => entry.uri === candidate.uri); const selected = selectedUris.includes(candidate.uri); return <article className="import-picker-option" key={candidate.uri} tabIndex={0} aria-label={t`${name} by ${artist}`} onDoubleClick={() => void openPreview(candidate)} onKeyDown={(event) => { if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return; event.preventDefault(); void openPreview(candidate) }}><span><strong>{candidate.name}</strong><small>{candidate.artist}{candidate.releaseDate ? ` · ${candidate.releaseDate.slice(0, 4)}` : ''} · {plural(candidate.totalTracks ?? candidate.trackUris.length, { one: '# track', other: '# tracks' })}{coverage ? ` · ${signedMatchesText(coverage.marginalMatches)}` : ''}</small></span><div className="import-picker-actions"><button type="button" disabled={busy || loading} onClick={(event) => { event.stopPropagation(); void openPreview(candidate) }} onDoubleClick={(event) => event.stopPropagation()}><Trans comment="Button: show the tracks of an album">Preview</Trans></button><button type="button" disabled={busy || loading} onClick={(event) => { event.stopPropagation(); void toggleResultMatch(candidate) }} onDoubleClick={(event) => event.stopPropagation()}>{collectionAlbumActionLabel(selected)}</button></div></article> }) : <p className="muted"><Trans>Search to load up to 10 Spotify album summaries.</Trans></p>}</div>
+      <VerticalResizeHandle target={resultList} label={t`Resize Spotify search results`} minHeight={42} />
+      {collection.cachedAlbums.length > 0 && <section className="import-selected-albums"><h3><Trans>Selected albums</Trans></h3>{selectedUris.map((uri) => { const candidate = collection.cachedAlbums.find((entry) => entry.uri === uri); if (!candidate) return null; const matched = collection.coverage.selectedAlbums.find((entry) => entry.uri === uri); return <article key={uri} className="import-selected-album"><strong>{candidate.name}</strong><small>{candidate.artist} · {matchesText(matched?.matched ?? 0)} · {uniqueText(matched?.uniqueCoverage ?? 0)}</small><button type="button" onClick={() => void openPreview(candidate)}><Trans comment="Button: show the tracks of an album">Preview</Trans></button><button type="button" disabled={busy || loading} onClick={() => removeMatch(uri)}><Trans comment="Button: take an album out of the matches">Remove</Trans></button></article> })}</section>}
+      <footer><button type="button" onClick={onCancel}><Trans comment="Button: close this dialog">Close</Trans></button></footer>
     </>}
   </ModalDialog>
 }
 
 function AcceptAllDialog({ albumEntities, trackEntities, busy, onCancel, onConfirm }: { albumEntities: number; trackEntities: number; busy: boolean; onCancel: () => void; onConfirm: () => void }) {
   return <ModalDialog className="import-confirm-dialog" labelledBy="import-confirm-title" onCancel={onCancel} onSubmit={onConfirm}>
-    <h2 id="import-confirm-title">Accept All Imports…</h2>
-    <p>This will save <strong>{trackEntities.toLocaleString()} track {trackEntities === 1 ? 'entity' : 'entities'}</strong> and <strong>{albumEntities.toLocaleString()} album {albumEntities === 1 ? 'entity' : 'entities'}</strong> using the current choices.</p>
-    <p className="muted">Undecided rows use their best match. Sum is the default for each fuzzy target unless you chose another strategy. Retune applies this page by page and keeps partial progress if you leave or stop.</p>
-    <footer><button type="button" disabled={busy} onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={busy}>Accept All Imports</button></footer>
+    <h2 id="import-confirm-title"><Trans>Accept All Imports…</Trans></h2>
+    <p><Trans>This will save <strong><Plural value={trackEntities} one="# track entity" other="# track entities" /></strong> and <strong><Plural value={albumEntities} one="# album entity" other="# album entities" /></strong> using the current choices.</Trans></p>
+    <p className="muted"><Trans>Undecided rows use their best match. Sum is the default for each fuzzy target unless you chose another strategy. Retune applies this page by page and keeps partial progress if you leave or stop.</Trans></p>
+    <footer><button type="button" disabled={busy} onClick={onCancel}><Trans>Cancel</Trans></button><button type="submit" className="primary" disabled={busy}><Trans>Accept All Imports</Trans></button></footer>
   </ModalDialog>
 }
 
 function KeyboardShortcutsDialog({ onCancel }: { onCancel: () => void }) {
   return <ModalDialog className="import-shortcuts-dialog" labelledBy="import-shortcuts-title" onCancel={onCancel}>
-    <header><p className="eyebrow">KEYBOARD SHORTCUTS</p><h2 id="import-shortcuts-title">Last.fm importer controls</h2></header>
-    <dl className="import-shortcuts-list"><dt>↑ / ↓</dt><dd>Move through the queue or mapping rows</dd><dt>Tab / Shift+Tab</dt><dd>Queue ↔ Last.fm source ↔ Spotify match</dd><dt>Enter</dt><dd>Open a queue batch or enter native controls</dd><dt>E</dt><dd>Open album matches or change a track match</dd><dt>Space</dt><dd>Toggle whole-album import or select a source row</dd><dt>S</dt><dd>Skip or resume the focused album</dd><dt>A</dt><dd>Accept mapped tracks</dd><dt>⌘ / Ctrl + Enter</dt><dd>Accept and archive the remainder</dd><dt>Esc</dt><dd>Exit control mode or close a dialog</dd><dt>?</dt><dd>Open this legend</dd></dl>
-    <footer><button type="button" onClick={onCancel}>Close</button></footer>
+    <header><p className="eyebrow"><Trans>KEYBOARD SHORTCUTS</Trans></p><h2 id="import-shortcuts-title"><Trans>Last.fm importer controls</Trans></h2></header>
+    <dl className="import-shortcuts-list"><dt>↑ / ↓</dt><dd><Trans>Move through the queue or mapping rows</Trans></dd><dt>Tab / Shift+Tab</dt><dd><Trans>Queue ↔ Last.fm source ↔ Spotify match</Trans></dd><dt>Enter</dt><dd><Trans>Open a queue batch or enter native controls</Trans></dd><dt>E</dt><dd><Trans>Open album matches or change a track match</Trans></dd><dt>Space</dt><dd><Trans>Toggle whole-album import or select a source row</Trans></dd><dt>S</dt><dd><Trans>Skip or resume the focused album</Trans></dd><dt>A</dt><dd><Trans>Accept mapped tracks</Trans></dd><dt>⌘ / Ctrl + Enter</dt><dd><Trans>Accept and archive the remainder</Trans></dd><dt>Esc</dt><dd><Trans>Exit control mode or close a dialog</Trans></dd><dt>?</dt><dd><Trans>Open this legend</Trans></dd></dl>
+    <footer><button type="button" onClick={onCancel}><Trans comment="Button: close this dialog">Close</Trans></button></footer>
   </ModalDialog>
 }
 
 function FuzzyPanel({ rows, targetUri, resultCount, mode, expanded, locked, children, onMode, onToggle, onSeparate }: { rows: ImportSourceRow[]; targetUri: string; resultCount: number; mode: CountMode; expanded: boolean; locked: boolean; children: ReactNode; onMode: (mode: CountMode) => void; onToggle: () => void; onSeparate: (ids: string[]) => void }) {
+  const texts = reviewTexts()
   const { sourceNameCount, resultCopy } = importCountMergePresentation(rows, mode, resultCount)
   const headingId = 'import-fuzzy-heading-' + rows[0].stableId.replace(/[^a-zA-Z0-9_-]/g, '-')
   const mergeId = headingId + '-details'
@@ -384,41 +516,44 @@ function FuzzyPanel({ rows, targetUri, resultCount, mode, expanded, locked, chil
   }
   return <section className="import-fuzzy-panel" aria-labelledby={headingId}>
     <div className="import-fuzzy-heading">
-      <h3 id={headingId}>COUNT MERGE</h3>
-      <span>{sourceNameCount} Last.fm names → 1 Spotify track</span>
-      <strong>{resultCount.toLocaleString()} plays</strong>
-      {locked && <small className="muted">Locked after import</small>}
-      <div className="import-fuzzy-actions"><button type="button" className="text-button" aria-expanded={expanded} aria-controls={mergeId} onClick={onToggle}>{expanded ? 'Hide flow' : 'Show flow'}</button>
-      {rows.length > 1 && <button type="button" className="text-button" title="Reveal original rows for individual editing; keep their matches" onClick={() => { const firstId = rows[0].stableId; onSeparate(rows.map((row) => row.stableId)); focusSeparatedRow(firstId) }}>Unmerge all</button>}</div>
+      <h3 id={headingId}>{texts.countMerge}</h3>
+      <span>{texts.sourceNames(sourceNameCount)}</span>
+      <strong>{texts.plays(resultCount)}</strong>
+      {locked && <small className="muted">{texts.lockedAfterImport}</small>}
+      <div className="import-fuzzy-actions"><button type="button" className="text-button" aria-expanded={expanded} aria-controls={mergeId} onClick={onToggle}>{expanded ? texts.hideFlow : texts.showFlow}</button>
+      {rows.length > 1 && <button type="button" className="text-button" title={texts.unmergeAllHint} onClick={() => { const firstId = rows[0].stableId; onSeparate(rows.map((row) => row.stableId)); focusSeparatedRow(firstId) }}>{texts.unmergeAll}</button>}</div>
     </div>
     {children}
     <div id={mergeId} className="import-fuzzy-merge" hidden={!expanded}>
-      <ul className="import-fuzzy-sources" aria-label="Last.fm names and play counts">{rows.flatMap((row, rowIndex) => row.variants.map((variant, index) => {
+      <ul className="import-fuzzy-sources" aria-label={texts.namesAndCounts}>{rows.flatMap((row, rowIndex) => row.variants.map((variant, index) => {
         const name = variant.artist + ' · ' + variant.album + ' · ' + variant.track
-        return <li key={row.stableId + '-' + index}><span title={name} aria-label={name}>{variant.track}</span><strong>{variant.playCount.toLocaleString()}</strong>{rows.length > 1 && index === 0 ? <button type="button" data-import-unmerge-id={row.stableId} aria-label={'Unmerge ' + row.track} title="Reveal this source row for individual editing; keep its match" onClick={() => separateOne(row.stableId, rowIndex)}>↶</button> : <span />}</li>
+        return <li key={row.stableId + '-' + index}><span title={name} aria-label={name}>{variant.track}</span><strong>{formatNumber(variant.playCount)}</strong>{rows.length > 1 && index === 0 ? <button type="button" data-import-unmerge-id={row.stableId} aria-label={texts.unmerge(row.track)} title={texts.unmergeHint} onClick={() => separateOne(row.stableId, rowIndex)}>↶</button> : <span />}</li>
       }))}</ul>
       <div className="import-fuzzy-connector" aria-hidden="true" />
-      <output className="import-fuzzy-result" aria-live="polite"><strong>{resultCount.toLocaleString()} plays</strong><small>{resultCopy}</small></output>
+      <output className="import-fuzzy-result" aria-live="polite"><strong>{texts.plays(resultCount)}</strong><small>{resultCopy}</small></output>
     </div>
-    <fieldset disabled={locked} className="import-fuzzy-strategies" aria-label={'Play count strategy for ' + targetUri} title="This choice applies to all unlocked count merges"><legend>Play counts</legend>{(['sum', 'overwrite', 'zero'] as CountMode[]).map((value) => <label key={value}><input type="radio" name={'fuzzy-' + rows[0].stableId} checked={mode === value} onChange={() => onMode(value)} />{value === 'sum' ? 'Sum' : value === 'overwrite' ? 'Use highest' : 'Zero'}</label>)}</fieldset>
+    <fieldset disabled={locked} className="import-fuzzy-strategies" aria-label={texts.strategy(targetUri)} title={texts.strategyHint}><legend>{texts.playCounts}</legend>{(['sum', 'overwrite', 'zero'] as CountMode[]).map((value) => <label key={value}><input type="radio" name={'fuzzy-' + rows[0].stableId} checked={mode === value} onChange={() => onMode(value)} />{texts.countModes[value]}</label>)}</fieldset>
   </section>
 }
 
 function LibraryMatchDetails({ info, kind }: { info?: LibraryMatchInfo; kind: 'Track' | 'Album' }) {
   if (!info || (!info.inLibrary && !info.albumInLibrary && !info.genres.length && info.playCount === null && info.rating === null)) return null
-  const membership = kind === 'Album' ? info.inLibrary ? 'Album in library' : null : info.albumInLibrary ? 'Track + album in library' : info.inLibrary ? 'Track in library' : null
-  return <small className="import-library-metadata" role="group" aria-label={`${kind} library metadata`}>
+  const texts = reviewTexts()
+  const membership = kind === 'Album' ? info.inLibrary ? texts.albumInLibrary : null : info.albumInLibrary ? texts.trackAndAlbumInLibrary : info.inLibrary ? texts.trackInLibrary : null
+  return <small className="import-library-metadata" role="group" aria-label={texts.libraryMetadata[kind]}>
     {membership && <span className="import-library-badge">{membership}</span>}
-    {info.genres.length > 0 && <span>Genre: {info.genres.join(' / ')}</span>}
-    {info.playCount !== null && <span>{kind === 'Album' ? 'Track plays' : 'Plays'}: {info.playCount.toLocaleString()}</span>}
-    {info.rating !== null && <span aria-label={`${info.rating} out of 5 stars`}>Rating: {'★'.repeat(info.rating)}</span>}
+    {info.genres.length > 0 && <span>{texts.genre(info.genres.join(' / '))}</span>}
+    {info.playCount !== null && <span>{(kind === 'Album' ? texts.trackPlayCount : texts.playCount)(formatNumber(info.playCount))}</span>}
+    {info.rating !== null && <span className="import-library-rating" aria-label={texts.ratingLabel(formatNumber(info.rating))}>{texts.rating('★'.repeat(info.rating))}</span>}
   </small>
 }
 
 function ImporterRow({ playback, item, rowNumber, selected, highlighted, needsMatch, collection, ambiguousChoices, libraryMatches, onSelect, onToggle, onChangeTrack, onUseTrack, onError, showQuery, locked }: { playback: ImporterPlayback | null; item: PageItem; rowNumber: number; selected: boolean; highlighted: boolean; needsMatch: boolean; collection: boolean; ambiguousChoices: CollectionAmbiguousChoice[]; libraryMatches?: Record<string, LibraryMatchInfo>; onSelect: (event: ReactMouseEvent<HTMLDivElement>) => void; onToggle: () => void; onChangeTrack: () => void; onUseTrack: (uri: string) => void; onError: (error: unknown) => void; showQuery: boolean; locked: boolean }) {
+  const texts = reviewTexts()
   const match = item.matchResult
   const track = matchedTrack(item)
   const isPlaying = Boolean(track && playback?.uri === track.uri && playback.isPlaying)
+  const playLabel = track ? (isPlaying ? texts.pauseTrack : texts.playTrack)(track.name) : undefined
   const displayedSearchTerm = collection && !track ? trackPickerQuery(item.source) : match?.searchTerm
   const suggestion = suggestedCandidate(item)
   const trackConfidence = item.confidence ?? 'low'
@@ -426,28 +561,30 @@ function ImporterRow({ playback, item, rowNumber, selected, highlighted, needsMa
   const reviewable = ['pending', 'skipped'].includes(item.decision.status)
   const disabled = locked || !reviewable
   return <article className={`import-track-row${highlighted ? ' selected' : ''}`} data-review-status={item.decision.status} data-import-source-id={item.source.stableId}>
-    <div className="import-source-cell import-nav-target" data-import-nav="source" data-import-row={rowNumber} tabIndex={0} aria-label={`Last.fm source ${item.source.track}`} aria-keyshortcuts={IMPORT_NAV_KEYS} onClick={(event) => { if (!(event.target as Element).closest('button,input,select,textarea,a,label,[contenteditable="true"]')) onSelect(event) }}><span className="import-mapped-status"><input type="checkbox" checked={selected} disabled={disabled} onChange={onToggle} aria-label={`Select ${item.source.track}`} /></span><div className="import-track-copy"><strong>{item.source.track}</strong><small>{item.source.playCount.toLocaleString()} plays · last {new Date(item.source.latest * 1000).toLocaleDateString()}</small>{imported && <small className="import-completed-copy">✓ Imported</small>}</div></div>
-    <div className={`import-match-cell import-nav-target${track ? ' has-play-button' : ''}${needsMatch ? ' needs-action' : ''}`} data-import-nav="match" data-import-row={rowNumber} tabIndex={0} aria-label={`Spotify match for ${item.source.track}`} aria-keyshortcuts={IMPORT_NAV_KEYS}>{track && <button type="button" className="import-play-button" aria-label={`${isPlaying ? 'Pause' : 'Play'} ${track.name} on Spotify`} title={`${isPlaying ? 'Pause' : 'Play'} ${track.name} on Spotify`} onClick={() => { void lastfmGateway.playTrack(track).catch(onError) }}><span aria-hidden="true">{isPlaying ? '⏸' : '▶'}</span>{isPlaying ? 'Pause' : 'Play'}</button>}{track ? <><strong>{track.name}</strong><small>Artist: {track.artist}{track.album && <> · Album: {track.album}</>}{track.durationSecs > 0 && <> · Length: {formatTime(track.durationSecs)}</>}</small><span className={`confidence ${trackConfidence}`}>{confidenceLabel(trackConfidence)}</span>{collection && trackConfidence === 'exact' && !imported && <span className="import-strong-match">STRONG MATCH</span>}{imported && <span className="import-completed-badge">ALREADY IMPORTED</span>}<LibraryMatchDetails info={libraryMatches?.[track.uri]} kind="Track" /></> : ambiguousChoices.length ? <><strong className="import-action-required">Multiple matches</strong><small>Choose the Spotify track for this Last.fm row.</small><select className="import-ambiguity-select" aria-label={`Choose track match for ${item.source.track}`} value="" disabled={disabled} onChange={(event) => { if (event.target.value) onUseTrack(event.target.value) }}><option value="" disabled>Choose a track…</option>{ambiguousChoices.map((choice) => <option key={choice.uri} value={choice.uri}>{choice.track} · {choice.durationSecs ? formatTime(choice.durationSecs) : '—'}{choice.artist ? ` — ${choice.artist}` : ''} — {choice.album}{choice.recommended ? ' — recommended' : ''}</option>)}</select></> : suggestion ? <><strong>{suggestion.name}</strong><small>{suggestion.artist} · {suggestion.trackAlbums[0] || 'Track result'}</small><span className="import-suggestion-label">SUGGESTED</span><button type="button" className="import-match-action" disabled={disabled} onClick={() => onUseTrack(suggestion.uri)}>Use This Track</button></> : needsMatch ? <><strong className="import-action-required">Unmapped</strong><small>Left for later when you accept</small></> : <small className="muted">No supported match</small>}{showQuery && displayedSearchTerm && <code>q={displayedSearchTerm}</code>}<button type="button" className="text-button" disabled={disabled} onClick={onChangeTrack}>Change Track…</button></div>
+    <div className="import-source-cell import-nav-target" data-import-nav="source" data-import-row={rowNumber} tabIndex={0} aria-label={texts.source(item.source.track)} aria-keyshortcuts={IMPORT_NAV_KEYS} onClick={(event) => { if (!(event.target as Element).closest('button,input,select,textarea,a,label,[contenteditable="true"]')) onSelect(event) }}><span className="import-mapped-status"><input type="checkbox" checked={selected} disabled={disabled} onChange={onToggle} aria-label={texts.select(item.source.track)} /></span><div className="import-track-copy"><strong>{item.source.track}</strong><small>{texts.plays(item.source.playCount)} · {texts.last(formatDate(item.source.latest))}</small>{imported && <small className="import-completed-copy">{texts.imported}</small>}</div></div>
+    <div className={`import-match-cell import-nav-target${track ? ' has-play-button' : ''}${needsMatch ? ' needs-action' : ''}`} data-import-nav="match" data-import-row={rowNumber} tabIndex={0} aria-label={texts.match(item.source.track)} aria-keyshortcuts={IMPORT_NAV_KEYS}>{track && <button type="button" className="import-play-button" aria-label={playLabel} title={playLabel} onClick={() => { void lastfmGateway.playTrack(track).catch(onError) }}><span aria-hidden="true">{isPlaying ? '⏸' : '▶'}</span>{isPlaying ? texts.pause : texts.play}</button>}{track ? <><strong>{track.name}</strong><small>{texts.artist(track.artist)}{track.album && ` · ${texts.album(track.album)}`}{track.durationSecs > 0 && ` · ${texts.length(formatTime(track.durationSecs))}`}</small><span className={`confidence ${trackConfidence}`}>{confidenceLabel(trackConfidence)}</span>{collection && trackConfidence === 'exact' && !imported && <span className="import-strong-match">{texts.strongMatch}</span>}{imported && <span className="import-completed-badge">{texts.alreadyImported}</span>}<LibraryMatchDetails info={libraryMatches?.[track.uri]} kind="Track" /></> : ambiguousChoices.length ? <><strong className="import-action-required">{texts.multipleMatches}</strong><small>{texts.chooseForRow}</small><select className="import-ambiguity-select" aria-label={texts.chooseMatch(item.source.track)} value="" disabled={disabled} onChange={(event) => { if (event.target.value) onUseTrack(event.target.value) }}><option value="" disabled>{texts.chooseTrack}</option>{ambiguousChoices.map((choice) => <option key={choice.uri} value={choice.uri}>{choice.track} · {choice.durationSecs ? formatTime(choice.durationSecs) : '—'}{choice.artist ? ` — ${choice.artist}` : ''} — {choice.album}{choice.recommended ? ` — ${texts.recommended}` : ''}</option>)}</select></> : suggestion ? <><strong>{suggestion.name}</strong><small>{suggestion.artist} · {suggestion.trackAlbums[0] || texts.trackResult}</small><span className="import-suggestion-label">{texts.suggested}</span><button type="button" className="import-match-action" disabled={disabled} onClick={() => onUseTrack(suggestion.uri)}>{texts.useTrack}</button></> : needsMatch ? <><strong className="import-action-required">{texts.unmapped}</strong><small>{texts.leftForLater}</small></> : <small className="muted">{texts.noMatch}</small>}{showQuery && displayedSearchTerm && <code>q={displayedSearchTerm}</code>}<button type="button" className="text-button" disabled={disabled} onClick={onChangeTrack}>{texts.changeTrack}</button></div>
   </article>
 }
 
 function ImportGenreInput({ value, suggestions, disabled, onDraft, onCommit }: { value: string; suggestions: string[]; disabled: boolean; onDraft: (value: string) => void; onCommit: (value: string) => void }) {
+  const { t } = useLingui()
   const [draft, setDraft] = useState(value)
   useEffect(() => {
     setDraft(value)
   }, [value])
-  return <AutocompleteInput ariaLabel="Import genre" disabled={disabled} suggestions={suggestions} value={draft} onValue={(next) => {
+  return <AutocompleteInput ariaLabel={t`Import genre`} disabled={disabled} suggestions={suggestions} value={draft} onValue={(next) => {
     setDraft(next)
     onDraft(next)
   }} onBlur={() => onCommit(draft)} onKeyDown={(event) => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       event.currentTarget.blur()
     }
-  }} placeholder="No change" />
+  }} placeholder={t`No change`} />
 }
 
 function BatchNameEditor({ value, target, surface, editing, error, disabled, onBegin, onChange, onCommit, onCancel }: { value: string; target: BatchNameTarget; surface: BatchNameSurface; editing: BatchNameEdit | null; error?: string | null; disabled?: boolean; onBegin: () => void; onChange: (value: string) => void; onCommit: (value: string) => void; onCancel: () => void }) {
+  const { t } = useLingui()
   const textarea = useRef<HTMLTextAreaElement>(null)
   const blurHandled = useRef(false)
   const cancelled = useRef(false)
@@ -462,12 +599,13 @@ function BatchNameEditor({ value, target, surface, editing, error, disabled, onB
   }, [active, editing?.selectAll])
   if (active) {
     const errorId = `import-batch-name-error-${target.batchId}`
-    return <span className="import-batch-name-editor"><textarea ref={textarea} rows={1} maxLength={IMPORT_BATCH_NAME_MAX_LENGTH} aria-label="Batch name" aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} value={editing.draft} disabled={disabled} onChange={(event) => { blurHandled.current = false; cancelled.current = false; onChange(event.currentTarget.value) }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); blurHandled.current = true; onCommit(editing.draft) } else if (event.key === 'Escape') { event.preventDefault(); cancelled.current = true; onCancel() } }} onBlur={() => { if (blurHandled.current || cancelled.current) return; blurHandled.current = true; onCommit(editing.draft) }} /><small id={errorId} className="import-batch-name-error" role={error ? 'alert' : undefined}>{error}</small></span>
+    return <span className="import-batch-name-editor"><textarea ref={textarea} rows={1} maxLength={IMPORT_BATCH_NAME_MAX_LENGTH} aria-label={t`Batch name`} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} value={editing.draft} disabled={disabled} onChange={(event) => { blurHandled.current = false; cancelled.current = false; onChange(event.currentTarget.value) }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); blurHandled.current = true; onCommit(editing.draft) } else if (event.key === 'Escape') { event.preventDefault(); cancelled.current = true; onCancel() } }} onBlur={() => { if (blurHandled.current || cancelled.current) return; blurHandled.current = true; onCommit(editing.draft) }} /><small id={errorId} className="import-batch-name-error" role={error ? 'alert' : undefined}>{error}</small></span>
   }
-  return <span className="import-batch-name-display"><span>{value}</span><button type="button" className="import-batch-name-pencil" aria-label={`Rename ${value}`} title="Rename batch" disabled={disabled} onClick={(event) => { event.stopPropagation(); onBegin() }}>✎</button></span>
+  return <span className="import-batch-name-display"><span>{value}</span><button type="button" className="import-batch-name-pencil" aria-label={t`Rename ${value}`} title={t`Rename batch`} disabled={disabled} onClick={(event) => { event.stopPropagation(); onBegin() }}>✎</button></span>
 }
 
 function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, onNext, onApplied, onPrevious, onArchiveBatch, onIgnoreBatch, onError, onCollectionPage, onTabToQueue, onShortcuts, onStatus, onMutation, batchNameEdit, batchNameError, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { playback: ImporterPlayback | null; page: PageView; onApply: (page: PageView, ids: string[], options: ReviewState, archiveRemainder: boolean) => Promise<ReviewReceipt>; failed: boolean; showQueries: boolean; onRefresh: (strict?: boolean) => Promise<ImportQueueItem[]>; onNext: (queue?: ImportQueueItem[], focusQueue?: boolean) => void; onApplied: (receipt: ReviewReceipt) => Promise<void>; onPrevious: () => void; onArchiveBatch: () => void; onIgnoreBatch: () => void; onError: (error: unknown) => void; onCollectionPage: (page: PageView) => void; onTabToQueue: () => boolean; onShortcuts: () => void; onStatus: ShortcutStatus; onMutation: (running: boolean) => void; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
+  const { t } = useLingui()
   const selectedAlbumItem = selectedAlbumRow(page)
   const selectedAlbumUri = selectedAlbumItem?.matchResult?.selectedUri
   const [reviewDraft, setReview] = useState<ReviewState>(page.controls)
@@ -550,7 +688,9 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const action = page.draft.toggle
     if (!action) return
     await run(() => lastfmGateway.review({ batchId: page.batchId, action, artist: page.artist, album: page.album }), (nextQueue) => {
-      onStatus(action === 'restore' ? `${page.customBatch ? 'Batch' : 'Album'} resumed.` : `${page.customBatch ? 'Batch' : 'Album'} skipped. Press S again to resume it.`)
+      onStatus(() => page.customBatch
+        ? action === 'restore' ? t`Batch resumed.` : t`Batch skipped. Press S again to resume it.`
+        : action === 'restore' ? t`Album resumed.` : t`Album skipped. Press S again to resume it.`)
       if (importAlbumActionAdvances(action)) onNext(nextQueue)
     })
   }
@@ -561,13 +701,13 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     }
     const action: ReviewAction = page.archived ? 'unarchive-batch' : 'archive-batch'
     await run(() => lastfmGateway.review({ batchId: page.batchId, action, artist: page.artist, album: page.album }), (nextQueue) => {
-      onStatus(page.archived ? 'Batch returned to the import queue.' : 'Batch archived.')
+      onStatus(() => page.archived ? t`Batch returned to the import queue.` : t`Batch archived.`)
       onNext(nextQueue, true)
     })
   }
   const apply = async (shouldArchiveRemainder = false) => {
     if (!selectedMappedIds.length) {
-      onStatus('Map at least one source track before accepting.')
+      onStatus(() => t`Map at least one source track before accepting.`)
       return
     }
     setBusy(true)
@@ -581,7 +721,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setApplyState('enqueueing')
       receipt = await optionWrites.accept(currentReview.scope, () => onApply(page, selectedMappedIds, currentReview, shouldArchiveRemainder))
       setApplyState('loading')
-    } catch (error) { setApplyState('error'); setPageError(refusal('Couldn’t accept this batch.', error)) } finally { onMutation(false); setBusy(false) }
+    } catch (error) { setApplyState('error'); setPageError(refusal(t`Couldn’t accept this batch.`, error)) } finally { onMutation(false); setBusy(false) }
     if (receipt) await onApplied(receipt)
   }
   const retry = async () => {
@@ -594,7 +734,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setApplyState('ready')
     } catch (error) {
       setApplyState('error')
-      setPageError(refusal('Couldn’t retry this batch.', error))
+      setPageError(refusal(t`Couldn’t retry this batch.`, error))
     } finally {
       onMutation(false)
       setBusy(false)
@@ -660,7 +800,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       event.preventDefault()
       event.stopPropagation()
       nav.focus()
-      onStatus('Control mode ended.')
+      onStatus(() => t`Control mode ended.`)
       return
     }
     if (!canHandleImportShortcut({ key: event.key, navigationTarget: kind, control: Boolean(control && control !== nav), modal, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey })) return
@@ -689,7 +829,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     event.preventDefault()
     event.stopPropagation()
     if (event.key === 'Enter') {
-      if (!focusFirstImportControl(nav) && !(row === 0 && kind === 'source' && focusWholeAlbumControl())) onStatus('No native control in this mapping target.')
+      if (!focusFirstImportControl(nav) && !(row === 0 && kind === 'source' && focusWholeAlbumControl())) onStatus(() => t`No native control in this mapping target.`)
       return
     }
     if (event.key === '?') {
@@ -698,7 +838,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     }
     if (failed) {
       if (event.key.toLowerCase() === 'a') void retry()
-      else onStatus('Retry this failed batch before editing it.')
+      else onStatus(() => t`Retry this failed batch before editing it.`)
       return
     }
     if (event.key.toLowerCase() === 'e') {
@@ -708,24 +848,24 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
         else openAlbumPicker()
       }
       else if (item && ['pending', 'skipped'].includes(item.decision.status)) openTrackPicker(item.source.stableId)
-      else onStatus('This source track is already done or ignored.')
+      else onStatus(() => t`This source track is already done or ignored.`)
       return
     }
     if (event.key === ' ') {
       if (row === 0) {
-        if (collection) onStatus('Use Import full album on each match to choose full albums.')
-        else if (!selectedAlbumUri) onStatus('Choose a Spotify album before importing the whole album.')
-        else if (!review.importContent) onStatus('Enable content import before selecting the whole album.')
+        if (collection) onStatus(() => t`Use Import full album on each match to choose full albums.`)
+        else if (!selectedAlbumUri) onStatus(() => t`Choose a Spotify album before importing the whole album.`)
+        else if (!review.importContent) onStatus(() => t`Enable content import before selecting the whole album.`)
         else void persist({ ...review, wholeAlbum: !review.wholeAlbum }, true)
         return
       }
       const item = visibleRows[row - 1]
-      if (!['pending', 'skipped'].includes(item.decision.status)) onStatus('This source track cannot be selected.')
+      if (!['pending', 'skipped'].includes(item.decision.status)) onStatus(() => t`This source track cannot be selected.`)
       else toggleRow(item.source.stableId)
       return
     }
     if (event.key.toLowerCase() === 's') {
-      if (!page.draft.toggle) onStatus('This album is done or ignored; nothing changed.')
+      if (!page.draft.toggle) onStatus(() => t`This album is done or ignored; nothing changed.`)
       else void toggleAlbumSkip()
       return
     }
@@ -733,7 +873,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   }
   const selectedAlbumCandidate = selectedAlbumItem?.matchResult?.candidates.find((candidate) => candidate.uri === selectedAlbumUri)
   const albumMatch = page.albumMatch
-  const selectedAlbumName = selectedAlbumCandidate?.name ?? 'Choose a release'
+  const selectedAlbumName = selectedAlbumCandidate?.name ?? t`Choose a release`
   const mappedIds = useMemo(() => page.draft.mapped.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
   const selectedMappedIds = selectionTouched ? mappedIds.filter((id) => rowSelection.ids.has(id)) : mappedIds
   const requiredMatchIds = useMemo(() => page.draft.missing.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
@@ -742,7 +882,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const collectionMatches = page.collection
   const selectedCollectionUris = collectionMatches ? selectedCollectionAlbumUris(collectionMatches.cachedAlbums, collectionMatches.selectedAlbumUris) : []
   const addedCollectionAlbums = collectionMatches?.cachedAlbums.filter((candidate) => selectedCollectionUris.includes(candidate.uri)) ?? []
-  const selectedCollectionAlbumSummary = `${selectedCollectionUris.length} ${selectedCollectionUris.length === 1 ? 'album' : 'albums'} added`
+  const selectedCollectionAlbumSummary = plural(selectedCollectionUris.length, { one: '# album added', other: '# albums added' })
   const wholeAlbumDisabled = busy || failed || !review.importContent || !selectedAlbumUri
   const orderedRows = sortImportRows(page.rows, requiredMatchIds, rowSort)
   const mergeMembers = new Map(Object.entries(page.fuzzyGroups).map(([target, ids]) => [target, new Set(ids)]))
@@ -787,7 +927,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   }
   const separateRows = (ids: string[]) => {
     flushSync(() => setSeparateSourceIds((current) => new Set([...current, ...ids])))
-    onStatus('Original source rows shown. Spotify matches and play counts are unchanged.')
+    onStatus(() => t`Original source rows shown. Spotify matches and play counts are unchanged.`)
   }
   const toggleAllRows = () => { setSelectionTouched(true); setRowSelection(allRowsSelected ? { ids: new Set(), anchor: null } : { ids: new Set(selectableIds), anchor: selectableIds[0] ?? null }) }
   const mapSelectedRows = () => {
@@ -805,17 +945,20 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const next = await runPageMutation(() => lastfmGateway.selectMatches(page.batchId, suggestedMatches))
     if (next) {
       if (selectionTouched) setRowSelection((current) => ({ ids: new Set([...current.ids, ...suggestedMatches.map(({ id }) => id)]), anchor: current.anchor }))
-      onStatus(`${suggestedMatches.length} suggested ${suggestedMatches.length === 1 ? 'match' : 'matches'} selected.`)
+      onStatus(() => plural(suggestedMatches.length, { one: '# suggested match selected.', other: '# suggested matches selected.' }))
     }
   }
+  const { artist } = page
+  const [batchNumber, batchCount, selectedRowCount] = [page.pageNumber, page.pageCount, selectedRowIds.length].map(formatNumber)
+  const sourceTracks = plural(page.rows.length, { one: '# source track', other: '# source tracks' })
   // Release-shaped batches can opt into the same collection workflow used by
   // batches without Last.fm album metadata.
   return <section className="import-review" aria-labelledby="import-review-title" aria-busy={applyState === 'enqueueing' || applyState === 'loading'} onKeyDown={handleNavigationKeyDown}>
-    <header className="import-review-header"><div><p className="eyebrow">{page.artist}</p><h2 id="import-review-title"><BatchNameEditor value={importPageTitle(page)} target={page} surface="detail" editing={batchNameEdit} error={batchNameError} disabled={busy || failed || page.archived} onBegin={() => onBeginBatchRename(page, 'detail')} onChange={onChangeBatchName} onCommit={(name) => onCommitBatchName(page, name)} onCancel={onCancelBatchRename} /></h2><p className="import-page-meta">{page.rows.length} source tracks · {page.rows.reduce((total, item) => total + item.source.playCount, 0).toLocaleString()} plays</p>{collection && <><p className="import-collection-note">{page.customBatch ? 'You combined these Last.fm batches. Added Spotify albums constrain and rerank all of their track choices together.' : page.album ? 'This Last.fm release started with one Spotify match. Added Spotify albums can narrow and rerank its track choices.' : 'Last.fm supplied no album metadata. Tracks are matched individually. Added Spotify albums can narrow the choices.'}</p>{summary && <div className="import-collection-summary">{summary.imported > 0 && <span className="is-imported">{summary.imported} tracks imported</span>}<span className="is-automatic">{summary.automatic} automatically selected</span><span className="is-suggested">{summary.suggested} suggested</span><span className="needs-review">{summary.needsReview} need review</span></div>}</>}</div><div className="import-page-actions"><button type="button" disabled={busy || failed || page.pageNumber <= 1} aria-label="Previous batch" onClick={onPrevious}>‹</button><span>Batch {page.pageNumber} of {page.pageCount}</span><button type="button" disabled={busy || failed || page.pageNumber >= page.pageCount} aria-label="Next batch" onClick={() => onNext()}>›</button>{page.archived ? <button type="button" disabled={busy || failed} onClick={() => void toggleBatchArchive()}>Unarchive Batch</button> : <>{!collection && <><button type="button" disabled={busy || failed} onClick={openAlbumPicker}>Change Album…</button><button type="button" disabled={busy || failed} onClick={() => void activateCollection()}>Add Album…</button></>}<button type="button" disabled={busy || failed} onClick={() => void toggleAlbumSkip()}>{canResumeAlbum ? `Resume ${page.customBatch ? 'Batch' : 'Album'}` : `Skip ${page.customBatch ? 'Batch' : 'Album'}`}</button>{!page.customBatch && <><button type="button" disabled={busy || failed} onClick={onIgnoreBatch}>Ignore batch</button><button type="button" disabled={busy || failed} onClick={() => void run(() => lastfmGateway.review({ batchId: page.batchId, action: 'ignore-artist', artist: page.artist, album: page.album }), onNext)}>Ignore Artist</button></>}</>}</div></header>
-    {page.archived ? <section className="import-archived"><strong>Archived batch</strong><span>This batch is out of the import queue and excluded from Accept All. Unarchive it to keep matching or import it.</span></section> : <><div className="import-album-strip"><div className="import-nav-target" data-import-nav="source" data-import-row="0" tabIndex={0} aria-label="Last.fm album source" aria-keyshortcuts={IMPORT_NAV_KEYS}><p>{collection && !page.album && !page.customBatch ? 'WHAT LAST.FM SUPPLIED' : 'WHAT I’M IMPORTING'}</p><strong>{importPageTitle(page)}</strong><small>{page.customBatch ? `${page.artist} · ${page.albumLabelCount ?? 0} source albums · ${page.rows.length} source tracks` : collection && !page.album ? `${page.artist} · no album metadata · ${page.rows.length} source tracks matched individually` : `${page.artist} · ${page.rows.length} source tracks${collection ? ' · matched across Spotify albums' : ''}`}</small></div>{collection ? <div className="import-nav-target" data-import-nav="match" data-import-row="0" tabIndex={0} aria-label="Spotify album matches" aria-keyshortcuts={IMPORT_NAV_KEYS}><p>SPOTIFY ALBUM MATCHES</p><strong>{selectedCollectionUris.length ? selectedCollectionAlbumSummary : 'No album matches yet'}</strong><small>{collectionMatches ? collectionCoverageStatus(collectionMatches.coverage) : 'Search Spotify to build a match set'}</small><button type="button" disabled={busy || failed} onClick={() => openCollectionAlbums()}>{page.album ? 'Manage Albums…' : 'Add albums…'}</button></div> : <div className="import-nav-target" data-import-nav="match" data-import-row="0" tabIndex={0} aria-label="Spotify album match" aria-keyshortcuts={IMPORT_NAV_KEYS}><p>SPOTIFY MATCH</p><strong>{selectedAlbumName}</strong><small>{selectedAlbumCandidate ? relationLabel(selectedAlbumCandidate.relation) : 'No release selected'}</small>{albumMatch?.strong && <span className="import-strong-match" role="status">STRONG MATCH{albumMatch.extraTrackCount ? ` · ${albumMatch.extraTrackCount} extra Spotify track${albumMatch.extraTrackCount === 1 ? '' : 's'}` : ''}</span>}{selectedAlbumUri && <LibraryMatchDetails info={page.libraryMatches?.[selectedAlbumUri]} kind="Album" />}<button type="button" disabled={busy || failed} onClick={openAlbumPicker}>Change Album…</button></div>}</div>
-    {collection && collectionMatches && selectedCollectionUris.length > 0 && <><details ref={selectedAlbums} className="import-selected-album-cards" open={selectedAlbumsExpanded} onToggle={(event) => setSelectedAlbumsExpanded(event.currentTarget.open)}><summary><strong>{selectedCollectionAlbumSummary}</strong><small>{collectionCoverageStatus(collectionMatches.coverage)}</small></summary>{selectedCollectionUris.map((uri) => { const candidate = collectionMatches.cachedAlbums.find((entry) => entry.uri === uri); const coverage = collectionMatches.coverage.selectedAlbums.find((entry) => entry.uri === uri); if (!candidate) return null; const metadata = [candidate.artist, candidate.releaseDate?.slice(0, 4), candidate.albumType].filter(Boolean).join(' · '); const importAlbum = collectionMatches.fullAlbumUris.includes(uri); return <article className="import-selected-album-card" key={uri}><div className="import-selected-album-art">{candidate.imageUrl ? <img src={candidate.imageUrl} alt="" /> : <span aria-hidden="true">♪</span>}</div><div className="import-selected-album-copy"><strong>{candidate.name}</strong><small>{metadata} · {coverage?.matched ?? 0} matches · {coverage?.uniqueCoverage ?? 0} unique</small><LibraryMatchDetails info={page.libraryMatches?.[uri]} kind="Album" /></div><span className="import-album-source">MATCH SET</span><label className="import-album-import-option"><input type="checkbox" aria-label={`Import full album: ${candidate.name}`} checked={importAlbum} disabled={busy || failed || !review.importContent} onChange={(event) => { const enabled = event.currentTarget.checked; void runPageMutation(() => lastfmGateway.collectionSetAlbumImport(page.batchId, page.artist, uri, enabled)) }} /><span><span>Import full album</span><small>{importAlbum ? 'Full album' : 'Matched tracks only'}</small></span></label><button type="button" disabled={busy || failed} onClick={() => openCollectionAlbums(uri)}>Preview</button><button type="button" disabled={busy || failed} onClick={() => void removeCollectionAlbum(uri)}>Remove</button></article> })}</details>{selectedAlbumsExpanded && <VerticalResizeHandle target={selectedAlbums} label="Resize album matches" minHeight={58} />}</>}
-    <div className="import-options" role="group" aria-label="Import options"><label><input type="checkbox" aria-label="Import tracks and albums found in history" checked={review.importContent} disabled={busy || failed || (!review.includeHistoricalPlayCounts && review.importContent)} onChange={(event) => intentChange('importContent', event.target.checked)} /> Import tracks and albums found in history</label><label><input type="checkbox" aria-label="Include historical play counts" checked={review.includeHistoricalPlayCounts} disabled={busy || failed || (!review.importContent && review.includeHistoricalPlayCounts)} onChange={(event) => intentChange('includeHistoricalPlayCounts', event.target.checked)} /> Include historical play counts</label>{!collection && <label><input type="checkbox" aria-label="Import whole album" checked={review.wholeAlbum} disabled={wholeAlbumDisabled} onChange={(event) => void persist({ ...review, wholeAlbum: event.target.checked }, true)} /> Import whole album</label>}<label>Genre <ImportGenreInput key={page.controls.scope} value={review.genre} suggestions={genreSuggestions} disabled={busy || failed} onDraft={updateGenreDraft} onCommit={persistGenre} /></label><label>Rating <select aria-label="Import rating" disabled={busy || failed} value={review.rating ?? ''} onChange={(event) => void persist({ ...review, rating: event.target.value ? Number(event.target.value) : null })}><option value="">No change</option>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{'★'.repeat(rating)}</option>)}</select></label></div>
-    <div className="import-track-actions"><button type="button" disabled={busy || failed || !selectableIds.length} onClick={toggleAllRows}>{allRowsSelected ? 'Clear selection' : 'Select all rows'}</button><select aria-label="Track order" disabled={busy || failed} value={rowSort} onChange={(event) => setRowSort(event.currentTarget.value as ImportRowSort)}><option value="plays">Most plays to import</option><option value="lastPlayed">Last played</option><option value="track">Track A–Z</option><option value="source">Original order</option></select><button type="button" disabled={busy || failed || selectedRowIds.length < 2} onClick={mapSelectedRows}>Map selected ({selectedRowIds.length})…</button>{separateSourceIds.size > 0 && <button type="button" onClick={() => { flushSync(() => setSeparateSourceIds(new Set())); focusImporterTarget('source', 1) }}>Merge matching rows</button>}<span>Checked mapped rows are accepted; the remainder stays queued or is archived.</span></div>
+    <header className="import-review-header"><div><p className="eyebrow">{page.artist}</p><h2 id="import-review-title"><BatchNameEditor value={importPageTitle(page)} target={page} surface="detail" editing={batchNameEdit} error={batchNameError} disabled={busy || failed || page.archived} onBegin={() => onBeginBatchRename(page, 'detail')} onChange={onChangeBatchName} onCommit={(name) => onCommitBatchName(page, name)} onCancel={onCancelBatchRename} /></h2><p className="import-page-meta">{sourceTracks} · {plural(page.rows.reduce((total, item) => total + item.source.playCount, 0), { one: '# play', other: '# plays' })}</p>{collection && <><p className="import-collection-note">{page.customBatch ? t`You combined these Last.fm batches. Added Spotify albums constrain and rerank all of their track choices together.` : page.album ? t`This Last.fm release started with one Spotify match. Added Spotify albums can narrow and rerank its track choices.` : t`Last.fm supplied no album metadata. Tracks are matched individually. Added Spotify albums can narrow the choices.`}</p>{summary && <div className="import-collection-summary">{summary.imported > 0 && <span className="is-imported">{plural(summary.imported, { one: '# track imported', other: '# tracks imported' })}</span>}<span className="is-automatic">{t({ message: plural(summary.automatic, { one: '# automatically selected', other: '# automatically selected' }), comment: 'Tracks whose match was sure enough' })}</span><span className="is-suggested">{t({ message: plural(summary.suggested, { one: '# suggested', other: '# suggested' }), comment: 'Tracks with a match that is only a suggestion' })}</span><span className="needs-review">{t({ message: plural(summary.needsReview, { one: '# needs review', other: '# need review' }), comment: 'Tracks' })}</span></div>}</>}</div><div className="import-page-actions"><button type="button" disabled={busy || failed || page.pageNumber <= 1} aria-label={t`Previous batch`} onClick={onPrevious}>‹</button><span><Trans>Batch {batchNumber} of {batchCount}</Trans></span><button type="button" disabled={busy || failed || page.pageNumber >= page.pageCount} aria-label={t`Next batch`} onClick={() => onNext()}>›</button>{page.archived ? <button type="button" disabled={busy || failed} onClick={() => void toggleBatchArchive()}><Trans>Unarchive Batch</Trans></button> : <>{!collection && <><button type="button" disabled={busy || failed} onClick={openAlbumPicker}><Trans>Change Album…</Trans></button><button type="button" disabled={busy || failed} onClick={() => void activateCollection()}><Trans>Add Album…</Trans></button></>}<button type="button" disabled={busy || failed} onClick={() => void toggleAlbumSkip()}>{page.customBatch ? canResumeAlbum ? t`Resume Batch` : t`Skip Batch` : canResumeAlbum ? t`Resume Album` : t`Skip Album`}</button>{!page.customBatch && <><button type="button" disabled={busy || failed} onClick={onIgnoreBatch}><Trans>Ignore batch</Trans></button><button type="button" disabled={busy || failed} onClick={() => void run(() => lastfmGateway.review({ batchId: page.batchId, action: 'ignore-artist', artist: page.artist, album: page.album }), onNext)}><Trans>Ignore Artist</Trans></button></>}</>}</div></header>
+    {page.archived ? <section className="import-archived"><strong><Trans>Archived batch</Trans></strong><span><Trans>This batch is out of the import queue and excluded from Accept All. Unarchive it to keep matching or import it.</Trans></span></section> : <><div className="import-album-strip"><div className="import-nav-target" data-import-nav="source" data-import-row="0" tabIndex={0} aria-label={t`Last.fm album source`} aria-keyshortcuts={IMPORT_NAV_KEYS}><p>{collection && !page.album && !page.customBatch ? t`WHAT LAST.FM SUPPLIED` : t`WHAT I’M IMPORTING`}</p><strong>{importPageTitle(page)}</strong><small>{page.customBatch ? `${artist} · ${plural(page.albumLabelCount ?? 0, { one: '# source album', other: '# source albums' })} · ${sourceTracks}` : collection && !page.album ? `${artist} · ${t`no album metadata`} · ${plural(page.rows.length, { one: '# source track matched individually', other: '# source tracks matched individually' })}` : `${artist} · ${sourceTracks}${collection ? ` · ${t({ message: 'matched across Spotify albums', comment: 'After a number of tracks: “6 source tracks · matched across Spotify albums”' })}` : ''}`}</small></div>{collection ? <div className="import-nav-target" data-import-nav="match" data-import-row="0" tabIndex={0} aria-label={t`Spotify album matches`} aria-keyshortcuts={IMPORT_NAV_KEYS}><p><Trans>SPOTIFY ALBUM MATCHES</Trans></p><strong>{selectedCollectionUris.length ? selectedCollectionAlbumSummary : t`No album matches yet`}</strong><small>{collectionMatches ? collectionCoverageStatus(collectionMatches.coverage) : t`Search Spotify to build a match set`}</small><button type="button" disabled={busy || failed} onClick={() => openCollectionAlbums()}>{page.album ? t`Manage Albums…` : t`Add albums…`}</button></div> : <div className="import-nav-target" data-import-nav="match" data-import-row="0" tabIndex={0} aria-label={t`Spotify album match`} aria-keyshortcuts={IMPORT_NAV_KEYS}><p><Trans>SPOTIFY MATCH</Trans></p><strong>{selectedAlbumName}</strong><small>{selectedAlbumCandidate ? relationLabel(selectedAlbumCandidate.relation) : t`No release selected`}</small>{albumMatch?.strong && <span className="import-strong-match" role="status"><Trans>STRONG MATCH</Trans>{albumMatch.extraTrackCount ? ` · ${plural(albumMatch.extraTrackCount, { one: '# extra Spotify track', other: '# extra Spotify tracks' })}` : ''}</span>}{selectedAlbumUri && <LibraryMatchDetails info={page.libraryMatches?.[selectedAlbumUri]} kind="Album" />}<button type="button" disabled={busy || failed} onClick={openAlbumPicker}><Trans>Change Album…</Trans></button></div>}</div>
+    {collection && collectionMatches && selectedCollectionUris.length > 0 && <><details ref={selectedAlbums} className="import-selected-album-cards" open={selectedAlbumsExpanded} onToggle={(event) => setSelectedAlbumsExpanded(event.currentTarget.open)}><summary><strong>{selectedCollectionAlbumSummary}</strong><small>{collectionCoverageStatus(collectionMatches.coverage)}</small></summary>{selectedCollectionUris.map((uri) => { const candidate = collectionMatches.cachedAlbums.find((entry) => entry.uri === uri); const coverage = collectionMatches.coverage.selectedAlbums.find((entry) => entry.uri === uri); if (!candidate) return null; const { name } = candidate; const metadata = [candidate.artist, candidate.releaseDate?.slice(0, 4), candidate.albumType && albumTypeName(candidate.albumType)].filter(Boolean).join(' · '); const importAlbum = collectionMatches.fullAlbumUris.includes(uri); return <article className="import-selected-album-card" key={uri}><div className="import-selected-album-art">{candidate.imageUrl ? <img src={candidate.imageUrl} alt="" /> : <span aria-hidden="true">♪</span>}</div><div className="import-selected-album-copy"><strong>{candidate.name}</strong><small>{metadata} · {matchesText(coverage?.matched ?? 0)} · {uniqueText(coverage?.uniqueCoverage ?? 0)}</small><LibraryMatchDetails info={page.libraryMatches?.[uri]} kind="Album" /></div><span className="import-album-source"><Trans>MATCH SET</Trans></span><label className="import-album-import-option"><input type="checkbox" aria-label={t`Import full album: ${name}`} checked={importAlbum} disabled={busy || failed || !review.importContent} onChange={(event) => { const enabled = event.currentTarget.checked; void runPageMutation(() => lastfmGateway.collectionSetAlbumImport(page.batchId, page.artist, uri, enabled)) }} /><span><span><Trans>Import full album</Trans></span><small>{importAlbum ? t`Full album` : t`Matched tracks only`}</small></span></label><button type="button" disabled={busy || failed} onClick={() => openCollectionAlbums(uri)}><Trans comment="Button: show the tracks of an album">Preview</Trans></button><button type="button" disabled={busy || failed} onClick={() => void removeCollectionAlbum(uri)}><Trans comment="Button: take an album out of the matches">Remove</Trans></button></article> })}</details>{selectedAlbumsExpanded && <VerticalResizeHandle target={selectedAlbums} label={t`Resize album matches`} minHeight={58} />}</>}
+    <div className="import-options" role="group" aria-label={t`Import options`}><label><input type="checkbox" aria-label={t`Import tracks and albums found in history`} checked={review.importContent} disabled={busy || failed || (!review.includeHistoricalPlayCounts && review.importContent)} onChange={(event) => intentChange('importContent', event.target.checked)} /> <Trans>Import tracks and albums found in history</Trans></label><label><input type="checkbox" aria-label={t`Include historical play counts`} checked={review.includeHistoricalPlayCounts} disabled={busy || failed || (!review.importContent && review.includeHistoricalPlayCounts)} onChange={(event) => intentChange('includeHistoricalPlayCounts', event.target.checked)} /> <Trans>Include historical play counts</Trans></label>{!collection && <label><input type="checkbox" data-import-whole-album aria-label={t`Import whole album`} checked={review.wholeAlbum} disabled={wholeAlbumDisabled} onChange={(event) => void persist({ ...review, wholeAlbum: event.target.checked }, true)} /> <Trans>Import whole album</Trans></label>}<label><Trans>Genre</Trans> <ImportGenreInput key={page.controls.scope} value={review.genre} suggestions={genreSuggestions} disabled={busy || failed} onDraft={updateGenreDraft} onCommit={persistGenre} /></label><label><Trans>Rating</Trans> <select aria-label={t`Import rating`} disabled={busy || failed} value={review.rating ?? ''} onChange={(event) => void persist({ ...review, rating: event.target.value ? Number(event.target.value) : null })}><option value="">{t`No change`}</option>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{'★'.repeat(rating)}</option>)}</select></label></div>
+    <div className="import-track-actions"><button type="button" disabled={busy || failed || !selectableIds.length} onClick={toggleAllRows}>{allRowsSelected ? t`Clear selection` : t`Select all rows`}</button><select aria-label={t`Track order`} disabled={busy || failed} value={rowSort} onChange={(event) => setRowSort(event.currentTarget.value as ImportRowSort)}><option value="plays">{t`Most plays to import`}</option><option value="lastPlayed">{t`Last played`}</option><option value="track">{t`Track A–Z`}</option><option value="source">{t`Original order`}</option></select><button type="button" disabled={busy || failed || selectedRowIds.length < 2} onClick={mapSelectedRows}><Trans>Map selected ({selectedRowCount})…</Trans></button>{separateSourceIds.size > 0 && <button type="button" onClick={() => { flushSync(() => setSeparateSourceIds(new Set())); focusImporterTarget('source', 1) }}><Trans>Merge matching rows</Trans></button>}<span><Trans>Checked mapped rows are accepted; the remainder stays queued or is archived.</Trans></span></div>
     <div className="import-track-list">{visibleRows.map((item, index) => {
       const group = mergedRows.get(item.source.stableId)
       const target = matchedTrack(item)?.uri
@@ -825,7 +968,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
         const index = choice.track
         return {
           uri: album.trackUris[index], artist: album.trackArtists?.[index] || album.artist || '',
-          track: album.trackNames[index] || `Track ${index + 1}`, durationSecs: album.trackDurations?.[index] || null,
+          track: album.trackNames[index] || reviewTexts().numbered(formatNumber(index + 1)), durationSecs: album.trackDurations?.[index] || null,
           album: album.name, totalTracks: album.trackUris.length, projectedMatches: choice.projectedMatches, recommended: choice.recommended,
         }
       })
@@ -834,7 +977,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       return group && target ? <FuzzyPanel key={item.source.stableId} rows={group.map((entry) => entry.source)} targetUri={target} resultCount={page.resolvedCounts[target]} mode={page.countModes[target] ?? 'sum'} locked={failed || busy || page.lockedCountModes.includes(target)} expanded={!collapsedFuzzy.has(target)} onMode={(mode) => void run(() => lastfmGateway.countMode(target, mode))} onToggle={() => setCollapsedFuzzy((current) => { const next = new Set(current); if (next.has(target)) next.delete(target); else next.add(target); return next })} onSeparate={separateRows}>{row}</FuzzyPanel> : row
     })}</div>
     {pageError && <ErrorNotice className="import-page-error" onDismiss={() => setPageError(undefined)}><span>{pageError}</span></ErrorNotice>}
-    <footer className="import-review-footer"><span role="status">{applyState === 'enqueueing' ? 'Saving accepted batch…' : applyState === 'loading' ? 'Loading accepted changes…' : failed ? 'This batch failed and its choices are frozen.' : `${selectedMappedIds.length} selected · ${mappedIds.length} mapped · ${requiredMatchIds.length} unmapped`}</span><div>{failed ? <button type="button" className="primary" disabled={busy} onClick={() => void retry()}>Retry Apply</button> : <>{suggestedMatches.length > 0 && <button type="button" disabled={busy} onClick={() => void applySuggestedMatches()}>Use {suggestedMatches.length} Suggestions</button>}<button type="button" disabled={busy} onClick={() => void toggleBatchArchive()}>Archive Batch</button><button type="button" disabled={busy || !selectedMappedIds.length} onClick={() => void apply()}>{!archiveRemainder && applyState === 'enqueueing' ? 'Saving…' : !archiveRemainder && applyState === 'loading' ? 'Loading…' : 'Accept'}</button><button type="button" className="primary" data-import-accept-archive aria-keyshortcuts="Meta+Enter Control+Enter" disabled={busy || !selectedMappedIds.length} onClick={() => void apply(true)}>{archiveRemainder && applyState === 'enqueueing' ? 'Saving…' : archiveRemainder && applyState === 'loading' ? 'Loading…' : 'Accept & Archive remainder'}</button></>}</div></footer>
+    <footer className="import-review-footer"><span role="status">{applyState === 'enqueueing' ? t`Saving accepted batch…` : applyState === 'loading' ? t`Loading accepted changes…` : failed ? t`This batch failed and its choices are frozen.` : [t({ message: plural(selectedMappedIds.length, { one: '# selected', other: '# selected' }), comment: 'Tracks' }), t({ message: plural(mappedIds.length, { one: '# mapped', other: '# mapped' }), comment: 'Tracks with a match' }), t({ message: plural(requiredMatchIds.length, { one: '# unmapped', other: '# unmapped' }), comment: 'Tracks without a match' })].join(' · ')}</span><div>{failed ? <button type="button" className="primary" disabled={busy} onClick={() => void retry()}><Trans>Retry Apply</Trans></button> : <>{suggestedMatches.length > 0 && <button type="button" disabled={busy} onClick={() => void applySuggestedMatches()}>{plural(suggestedMatches.length, { one: 'Use # Suggestion', other: 'Use # Suggestions' })}</button>}<button type="button" disabled={busy} onClick={() => void toggleBatchArchive()}><Trans>Archive Batch</Trans></button><button type="button" disabled={busy || !selectedMappedIds.length} onClick={() => void apply()}>{!archiveRemainder && applyState === 'enqueueing' ? t`Saving…` : !archiveRemainder && applyState === 'loading' ? t`Loading…` : t({ message: 'Accept', comment: 'Button: accept the matches of this batch' })}</button><button type="button" className="primary" data-import-accept-archive aria-keyshortcuts="Meta+Enter Control+Enter" disabled={busy || !selectedMappedIds.length} onClick={() => void apply(true)}>{archiveRemainder && applyState === 'enqueueing' ? t`Saving…` : archiveRemainder && applyState === 'loading' ? t`Loading…` : t`Accept & Archive remainder`}</button></>}</div></footer>
     {collectionDialogOpen && collectionMatches && <CollectionAlbumDialog page={page} collection={collectionMatches} initialPreviewUri={collectionPreviewUri} busy={busy || failed} onCancel={() => { setCollectionDialogOpen(false); setCollectionPreviewUri(undefined) }} onPage={onCollectionPage} onError={onError} />}
     {picker && pickerItem && <MatchPickerDialog kind={picker.kind} targetCount={picker.sourceIds.length} query={picker.query} candidates={pickerCandidates(picker.kind, pickerCandidatePool)} selectedAlbums={collection ? addedCollectionAlbums : selectedAlbumCandidate ? [selectedAlbumCandidate] : []} selectedUri={pickerSelectedUri(picker.kind, picker.sourceId, pickerMatch?.selectedUri ?? null, pickerMatch?.trackMatches ?? {})} selectedConfidence={pickerMatch?.confidence ?? null} busy={busy || failed} onCancel={() => setPicker(null)} onSearch={searchPicker} onChoose={choosePicker} />}</>}
   </section>
@@ -843,11 +986,9 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
 const IMPORT_QUEUE_ROW_HEIGHT = 57
 const IMPORT_QUEUE_OVERSCAN = 4
 
-function importQueueItemTitle(item: ImportQueueItem): string {
-  return item.name?.trim() || (item.customBatch ? 'Custom batch' : item.album || 'Singles')
-}
-
 function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selectedBatchPages, selectable, disabled, batchNameEdit, batchNameError, onOpen, onSelect, onSkip, onTab, onShortcuts, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { items: ImportQueueItem[]; onRowsReady: () => void; onQueueError: (error: unknown) => void; selectedPage: number | null; selectedBatchPages: Set<number>; selectable: boolean; disabled: boolean; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onOpen: (item: ImportQueueItem) => void; onSelect: (page: number, selected: boolean) => void; onSkip: (item: ImportQueueItem) => void; onTab: (shiftKey: boolean) => ImportQueueTabTarget | null; onShortcuts: () => void; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
+  const { t } = useLingui()
+  const texts = queueTexts()
   const list = useRef<HTMLDivElement>(null)
   const frame = useRef<number | null>(null)
   const focusPending = useRef(false)
@@ -972,20 +1113,22 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
     else if (event.key.toLowerCase() === 's') onSkip(item)
     else if (event.key === '?') onShortcuts()
   }
-  return <div ref={list} className="import-queue-list" aria-label="Import queue">
+  return <div ref={list} className="import-queue-list" aria-label={t`Import queue`}>
     <div className="import-queue-canvas" style={{ height: range.contentHeight }}>
       <div className="import-queue-window" style={{ transform: `translateY(${range.offsetTop}px)` }}>
         {items.slice(range.start, range.end).map((entry, index) => {
           const item = displayQueueRow(entry)
           if (!item) return <div key={entry.page} className="import-queue-entry" aria-hidden="true" style={{ height: IMPORT_QUEUE_ROW_HEIGHT }} />
           const absoluteIndex = range.start + index
-          const title = importQueueItemTitle(item)
-          const status = item.archived ? ' · archived' : item.status && item.status !== 'pending' ? ` · ${item.status.replaceAll('-', ' ')}` : ''
+          const title = importPageTitle(item)
+          const state = batchState(item)
+          const status = state ? ` · ${state}` : ''
+          const place = [formatNumber(absoluteIndex + 1), formatNumber(items.length), title, item.artist]
           const editing = batchNameEdit?.batchId === item.page && batchNameEdit.surface === 'queue'
           const target = { batchId: item.page, artist: item.artist, album: item.album, name: title, customBatch: item.customBatch }
           return <div className={`import-queue-entry${selectable ? '' : ' unselectable'}`} key={item.page}>
-            {selectable && <label className="import-queue-select"><input type="checkbox" aria-label={`Select ${title} by ${item.artist}`} checked={selectedBatchPages.has(item.page)} disabled={disabled || item.status === 'failed'} onChange={(event) => onSelect(item.page, event.currentTarget.checked)} /></label>}
-            {editing ? <div className={`import-queue-row editing${selectedPage === item.page ? ' selected' : ''}`}><BatchNameEditor value={title} target={target} surface="queue" editing={batchNameEdit} error={batchNameError} disabled={disabled} onBegin={() => onBeginBatchRename(target, 'queue')} onChange={onChangeBatchName} onCommit={(name) => onCommitBatchName(target, name)} onCancel={onCancelBatchRename} /><button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`Open batch ${absoluteIndex + 1} of ${items.length}: ${title} by ${item.artist}`} disabled={disabled} className="import-queue-open" onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}>Open</button></div> : <button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`Batch ${absoluteIndex + 1} of ${items.length}: ${title} by ${item.artist}, ${item.archived ? `${item.playCount.toLocaleString()} archived plays` : `${item.remainingPlayCount.toLocaleString()} plays to import`}${item.importedPlayCount ? `, ${item.importedPlayCount.toLocaleString()} plays already imported` : ''}${status}`} disabled={disabled} className={`import-queue-row${selectedPage === item.page ? ' selected' : ''}${highlightedIndex === absoluteIndex ? ' highlighted' : ''}`} onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}><span className="import-queue-copy"><strong>{title}</strong><small>{item.error ? `Apply failed: ${item.error}` : `${item.artist} · ${item.sourceCount} tracks${status}`}</small></span><span className="import-queue-count"><span className="plays-to-import">{(item.archived ? item.playCount : item.remainingPlayCount).toLocaleString()} <small>{item.archived ? 'plays' : 'plays to import'}</small></span>{item.importedPlayCount > 0 && <span className="plays-imported">{item.importedPlayCount.toLocaleString()} <small>plays imported</small></span>}</span></button>}
+            {selectable && <label className="import-queue-select"><input type="checkbox" aria-label={texts.select(title, item.artist)} checked={selectedBatchPages.has(item.page)} disabled={disabled || item.status === 'failed'} onChange={(event) => onSelect(item.page, event.currentTarget.checked)} /></label>}
+            {editing ? <div className={`import-queue-row editing${selectedPage === item.page ? ' selected' : ''}`}><BatchNameEditor value={title} target={target} surface="queue" editing={batchNameEdit} error={batchNameError} disabled={disabled} onBegin={() => onBeginBatchRename(target, 'queue')} onChange={onChangeBatchName} onCommit={(name) => onCommitBatchName(target, name)} onCancel={onCancelBatchRename} /><button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={texts.openBatch(...place)} disabled={disabled} className="import-queue-open" onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}>{texts.open}</button></div> : <button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`${texts.batch(...place)}, ${item.archived ? texts.archivedPlays(item.playCount) : texts.playsToImport(item.remainingPlayCount)}${item.importedPlayCount ? `, ${texts.playsAlreadyImported(item.importedPlayCount)}` : ''}${status}`} disabled={disabled} className={`import-queue-row${selectedPage === item.page ? ' selected' : ''}${highlightedIndex === absoluteIndex ? ' highlighted' : ''}`} onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}><span className="import-queue-copy"><strong>{title}</strong><small>{item.problem ? texts.applyFailed(messageText(item.problem)) : `${item.artist} · ${texts.tracks(item.sourceCount)}${status}`}</small></span><span className="import-queue-count"><span className="plays-to-import">{item.archived ? texts.playsColumn(item.playCount) : texts.playsToImportColumn(item.remainingPlayCount)}</span>{item.importedPlayCount > 0 && <span className="plays-imported">{texts.playsImportedColumn(item.importedPlayCount)}</span>}</span></button>}
           </div>
         })}
       </div>
@@ -994,6 +1137,7 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
 }
 
 export function ImportQueueFilter({ value, onValue }: { value: string; onValue: (value: string) => void }) {
+  const { t } = useLingui()
   const [draft, setDraft] = useState(value)
   const timer = useRef(0)
   const lastEdit = useRef(-Infinity)
@@ -1003,7 +1147,7 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
     window.clearTimeout(timer.current)
     onValue(next)
   }
-  return <input type="search" aria-label="Filter import queue" placeholder="Filter" value={draft} onChange={(event) => {
+  return <input type="search" aria-label={t`Filter import queue`} placeholder={t({ message: 'Filter', comment: 'Placeholder of a field that filters a list' })} value={draft} onChange={(event) => {
     const next = event.currentTarget.value
     setDraft(next)
     window.clearTimeout(timer.current)
@@ -1012,7 +1156,7 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
     lastEdit.current = now
     timer.current = window.setTimeout(() => onValue(next), rapidEdit ? 12 : 0)
   }} onBlur={() => commit(draft)} onKeyDown={(event) => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       commit(draft)
     }
@@ -1020,6 +1164,7 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
 }
 
 export default function LastFmImporter() {
+  const { t } = useLingui()
   const [state, setState] = useState(emptyState)
   const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'error'>('loading')
   const [queue, setQueue] = useState<ImportQueueItem[]>([])
@@ -1049,12 +1194,13 @@ export default function LastFmImporter() {
   const [acceptAllOpen, setAcceptAllOpen] = useState(false)
   const [acceptAllSummary, setAcceptAllSummary] = useState<{ albumEntities: number; trackEntities: number } | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const [shortcutStatus, setShortcutStatus] = useState('')
+  const [shortcutStatus, setShortcutStatus] = useState<{ text: () => string }>()
+  const showStatus: ShortcutStatus = (text) => setShortcutStatus({ text })
   const [pendingDefaults, setPendingDefaults] = useState<LastFmImportDefaults>(emptyDefaults)
   const [pageMutationRunning, setPageMutationRunning] = useState(false)
   const [batchNameEdit, setBatchNameEdit] = useState<BatchNameEdit | null>(null)
   const [batchNameError, setBatchNameError] = useState<string | null>(null)
-  const reportError = useCallback((_reason: unknown) => setError({ message: lastfmOperationError(), code: 'apply-failed', retryAt: null }), [])
+  const reportError = useCallback((_reason: unknown) => setError({ text: importErrors.operation }), [])
   useEffect(() => {
     let active = true
     const subscription = subscribeThenSnapshot(
@@ -1077,7 +1223,8 @@ export default function LastFmImporter() {
   const archiveQueue = useMemo(() => archivedImportQueue(orderedQueue), [orderedQueue])
   const visibleQueue = queueView === 'archives' ? archiveQueue : activeQueue
   // Queue edits replace the affected item, so unchanged rows can reuse their search text.
-  const [searchText] = useState(() => new WeakMap<ImportQueueItem, string>())
+  // Replaced together with the filter, after a change of language too.
+  const [searchText, setSearchText] = useState(queueSearchTexts)
   const filteredQueue = useMemo(() => filterImportQueue(visibleQueue, queueFilter, searchText), [visibleQueue, queueFilter, searchText])
   const selectableFilteredQueue = useMemo(() => queueView === 'active' ? filteredQueue.filter((item) => item.status !== 'failed') : [], [filteredQueue, queueView])
   const selectAllBatches = useRef<HTMLInputElement>(null)
@@ -1116,7 +1263,7 @@ export default function LastFmImporter() {
   const [applyProjections] = useState(() => new WeakSet<ImportQueueItem[]>())
   const loadQueue = useCallback((generation: number, anchor = selectedPageRef.current) => loadImportQueue(
     () => isCurrentImportRefresh(generation, refreshGeneration),
-    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: anchor },
+    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, states: stateWords(), archived: queueViewRef.current === 'archives', selected: anchor },
     confirmedQueue.current,
   ), [])
   const refresh = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
@@ -1196,7 +1343,7 @@ export default function LastFmImporter() {
     }
   }, [loadQueue, reportError])
   const handleQueueError = useCallback((error: unknown) => {
-    if (String(error).includes('queue snapshot expired')) void refreshQueueOnly()
+    if (hasCode(error, QUEUE_EXPIRED)) void refreshQueueOnly()
     else reportError(error)
   }, [refreshQueueOnly, reportError])
   const snapshot = queue[0]?.snapshot
@@ -1225,34 +1372,38 @@ export default function LastFmImporter() {
     if (applyProjections.has(queue)) return
     if (!snapshot?.focus || selectedPage === undefined || reviewCursor(snapshot, selectedPage, archived)) return
     let active = true
-    const request = { kind: 'focus', revision: snapshot.revision, selected: selectedPage, sort: snapshot.sort, query: queueFilter, archived } as const
+    const request = { sort: snapshot.sort, query: queueFilter, archived }
     void loadReviewCursor(snapshot, selectedPage, archived).then(cursor => {
       if (active && cursor && snapshot.query === request.query) snapshot.focus = { ...request, anchor: selectedPage, cursor }
     }).catch(error => { if (active) handleQueueError(error) })
     return () => { active = false }
   }, [applyProjections, queue, snapshot, selectedPage, queueView, queueFilter, handleQueueError])
+  const states = stateWords()
   const applyFilter = useCallback((query: string) => {
+    const show = () => { setQueueFilter(query); setSearchText(queueSearchTexts()) }
     filterDraft.current = query
     const generation = ++filterGeneration.current
     if (snapshot && !query.trim()) {
       snapshot.query = query
+      snapshot.states = states
       snapshot.matches = undefined
     }
-    if (!snapshot || snapshot.query === query) {
-      setQueueFilter(query)
+    if (!snapshot || (snapshot.query === query && snapshot.states === states)) {
+      show()
       return
     }
     const selected = selectedPageRef.current
     const archived = queueView === 'archives'
-    void readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, archived }).then(response => {
+    void readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, states, archived }).then(response => {
       if (generation !== filterGeneration.current) return
       cacheQueueRows(snapshot, response.items)
       snapshot.matches = queueMatches(response.matches)
       snapshot.query = query
+      snapshot.states = states
       if (response.cursor && selected !== undefined) snapshot.focus = { anchor: selected, archived, sort: snapshot.sort, query, cursor: response.cursor }
-      setQueueFilter(query)
+      show()
     }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })
-  }, [snapshot, queueView, handleQueueError])
+  }, [snapshot, queueView, states, handleQueueError])
   useEffect(() => {
     applyFilter(filterDraft.current)
     return () => { filterGeneration.current += 1 }
@@ -1266,7 +1417,7 @@ export default function LastFmImporter() {
   const beginBatchRename = useCallback((target: BatchNameTarget, surface: BatchNameSurface) => {
     const current = queue.find((item) => item.page === target.batchId)
     setBatchNameError(null)
-    setBatchNameEdit({ batchId: target.batchId, surface, draft: current?.name?.trim() || target.name?.trim() || (target.customBatch ? 'Custom batch' : target.album || 'Singles'), selectAll: false })
+    setBatchNameEdit({ batchId: target.batchId, surface, draft: current?.name?.trim() || importPageTitle(target), selectAll: false })
   }, [queue])
   const updateBatchName = useCallback((value: string) => {
     setBatchNameEdit((current) => current ? { ...current, draft: value } : current)
@@ -1280,11 +1431,11 @@ export default function LastFmImporter() {
     if (batchNameEdit?.batchId !== target.batchId) return
     const name = draft.trim()
     if (!name) {
-      setBatchNameError('Batch name cannot be empty.')
+      setBatchNameError(importErrors.nameEmpty())
       return
     }
     if (name.length > IMPORT_BATCH_NAME_MAX_LENGTH) {
-      setBatchNameError(`Batch name must be ${IMPORT_BATCH_NAME_MAX_LENGTH} characters or fewer.`)
+      setBatchNameError(importErrors.nameTooLong())
       return
     }
     try {
@@ -1296,13 +1447,13 @@ export default function LastFmImporter() {
       setBatchNameEdit(null)
       setBatchNameError(null)
     } catch {
-      setBatchNameError('Couldn’t rename this batch. The current name is unchanged. Try again.')
+      setBatchNameError(importErrors.notRenamed())
     }
   }, [batchNameEdit, snapshot, refreshQueueOnly])
   const skipQueueItem = async (item: ImportQueueItem) => {
     if (pageMutationRunning) return
     if (!item.remaining) {
-      setShortcutStatus(item.archived ? 'Unarchive that batch before resuming it.' : item.status === 'done' ? 'That batch is already done.' : 'That batch is already ignored.')
+      showStatus(() => item.archived ? t`Unarchive that batch before resuming it.` : item.status === 'done' ? t`That batch is already done.` : t`That batch is already ignored.`)
       return
     }
     const action: ReviewAction = item.status === 'skipped' ? 'restore' : 'skip-album'
@@ -1311,7 +1462,7 @@ export default function LastFmImporter() {
     try {
       await lastfmGateway.review({ batchId: item.page, action, artist: item.artist, album: item.album })
       await refreshQueueOnly()
-      setShortcutStatus(action === 'restore' ? 'Album resumed.' : 'Album skipped. Press S again to resume it.')
+      showStatus(() => action === 'restore' ? t`Album resumed.` : t`Album skipped. Press S again to resume it.`)
     } catch (reason) {
       reportError(reason)
     } finally {
@@ -1332,10 +1483,12 @@ export default function LastFmImporter() {
       if (!active) return
       const result = parseImportApplyResult(event.payload)
       if (!result) {
-        setError({ message: invalidApplyResultMessage, code: 'apply-failed', retryAt: null })
+        setError({ text: importErrors.invalidResult })
         refreshSafely(refreshQueueOnly)
       } else if (result.status === 'failed') {
-        setError(result.code === 'apply-failed' ? { ...result, message: lastfmOperationError() } : result)
+        const { problem } = result
+        // Without a code, the text can be anything a server has answered.
+        setError({ text: () => problem.code === 'other' ? importErrors.operation() : messageText(problem), problem })
         if (result.batchId === selectedPageRef.current) refreshSafely(refresh)
         else refreshSafely(refreshQueueOnly)
       } else if (!advancingApply.current && result.batchId === selectedPageRef.current) {
@@ -1374,7 +1527,10 @@ export default function LastFmImporter() {
     const subscription = subscribeThenSnapshot(
       (install) => listen<Appearance>('appearance-changed', ({ payload }) => { if (active) install(payload) }),
       appGateway.appearance,
-      (appearance) => apply(appearance.theme),
+      (appearance) => {
+        apply(appearance.theme)
+        showLanguage(appearance.language).catch(reportError)
+      },
       () => active,
     ).catch((reason) => { if (active) reportError(reason) })
     return () => {
@@ -1467,7 +1623,7 @@ export default function LastFmImporter() {
     try {
       const nextState = await lastfmGateway.review({ batchId: target.page, action: 'archive-batch', artist: target.artist, album: target.album })
       setState(nextState)
-      setShortcutStatus('Batch archived.')
+      showStatus(() => t`Batch archived.`)
     } catch (reason) {
       reportError(`Could not archive ${target.album || 'Singles'}: ${String(reason)}`)
     } finally {
@@ -1620,11 +1776,8 @@ export default function LastFmImporter() {
   const reviewReady = state.phase === 'review' || state.phase === 'done'
   const interactionBusy = busy || pageMutationRunning
   const emptyPage = importEmptyPageMessage(state.phase, pageLoading)
-  const selectedError: DisplayError | null = selected?.error ? (() => {
-    const code = importApplyErrorCode(selected.errorCode)
-    const spotifyFailure = code === 'spotify-rate-limited' || code === 'spotify-quota-exhausted'
-    return { message: selected.error, code, retryAt: spotifyFailure ? state.spotifyLimit?.deadline ?? null : selected.retryAt ?? null }
-  })() : null
+  const errorLimit = spotifyLimitOf(error?.problem)
+  const selectedLimit = spotifyLimitOf(selected?.problem)
   const setBatchSelection = (pages: number[], checked: boolean) => setSelectedBatchPages((current) => {
     const next = new Set(current)
     for (const batchPage of pages) {
@@ -1641,12 +1794,14 @@ export default function LastFmImporter() {
     event.stopPropagation()
     action.click()
   }
-  return <main className="lastfm-importer" aria-label="Last.fm importer" onKeyDownCapture={handleImporterShortcut}>
-    <header className="import-toolbar"><div><p className="eyebrow">LAST.FM HISTORY</p><h1>Last.fm importer</h1><p className="import-status" aria-live="polite">{state.applyingAll ? 'Applying confirmed Last.fm imports' : state.syncing ? 'Syncing new Last.fm plays' : importStatusText(state.phase, state.username, state.syncProblem)}{showsImportRemaining(state.phase) && state.remaining ? ` · ${state.remaining.toLocaleString()} left` : ''}{state.pendingReview && !state.remaining ? ` · ${state.pendingReview.toLocaleString()} pending review` : ''}{state.pendingSpotifySaves ? ` · ${state.pendingSpotifySaves.toLocaleString()} waiting to save to Spotify` : ''}</p></div><div className="import-toolbar-actions"><a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(reportError) }}>Powered by Last.fm</a><button type="button" aria-keyshortcuts="?" disabled={acceptAllOpen} onClick={() => setShortcutsOpen(true)}>Keyboard shortcuts (?)</button>{reviewReady && <><span className="import-sort-label">Sort</span><div className="import-sort-control" role="group" aria-label="Queue sort">{([['plays', 'Most to import'], ['artist', 'Artist A–Z'], ['batch', 'Batch size'], ['lastPlayed', 'Last played']] as const).map(([value, label]) => <button type="button" key={value} disabled={interactionBusy} aria-pressed={sort === value} className={sort === value ? 'active' : ''} onClick={() => setSort(value)}>{label}</button>)}</div><label className="import-query-toggle"><input type="checkbox" aria-label="Show Spotify search terms" checked={showQueries} disabled={interactionBusy} onChange={(event) => void setSearchTerms(event.target.checked)} /> Show Spotify search terms</label><button type="button" disabled={interactionBusy || state.applyingAll || !state.remaining} onClick={() => void prepareAcceptAll()}>Accept All Imports…</button></>}</div></header>
-    {error ? <ErrorNotice className="import-error" onDismiss={() => setError(null)}><span>{error.message}</span><SpotifyLimitNotice code={error.code} retryAt={error.retryAt} /></ErrorNotice> : selectedError ? <div className="import-error import-durable-error" role="status"><span>You accepted this batch, but it hasn’t been saved yet. Retune will keep retrying it, or you can retry it now.</span><SpotifyLimitNotice code={selectedError.code} retryAt={selectedError.retryAt} /></div> : state.spotifyLimit && <div className="import-limit" role="status"><span>{state.spotifyLimit.kind === 'quota' ? 'Spotify Development Mode quota is cooling down.' : 'Spotify is rate limited.'}</span><SpotifyLimitNotice code={state.spotifyLimit.kind === 'quota' ? 'spotify-quota-exhausted' : 'spotify-rate-limited'} retryAt={state.spotifyLimit.deadline} /></div>}
-    {initialLoad === 'loading' ? <ImportLoadingPane /> : initialLoad === 'error' ? <section className="import-empty"><strong>Couldn’t load Last.fm batches</strong><button type="button" onClick={() => { setInitialLoad('loading'); setError(null); void refresh() }}>Try again</button></section> : state.phase === 'downloading' || state.phase === 'aggregating' || state.phase === null || state.phase === 'suspended' ? <DownloadPane state={state} defaults={pendingDefaults} busy={busy} onDefaults={setPendingDefaults} onStart={() => void start()} /> : <div className="import-workspace" aria-busy={pageLoading || state.applyingAll || pageMutationRunning}><aside className="import-queue" aria-label={queueView === 'archives' ? 'Archived batches' : 'Import queue'}><div className="import-queue-header"><select aria-label="Queue view" value={queueView} disabled={interactionBusy} onChange={(event) => showQueueView(event.currentTarget.value as 'active' | 'archives')}><option value="active">Import queue ({activeQueue.length.toLocaleString()})</option><option value="archives">Archives ({archiveQueue.length.toLocaleString()})</option></select></div><div className="import-queue-filter"><ImportQueueFilter key={queueFilterReset} value={queueFilter} onValue={applyFilter} />{queueView === 'active' && <div className="import-queue-bulk-actions"><label><input ref={selectAllBatches} type="checkbox" aria-label="Select all filtered batches" checked={allFilteredSelected} disabled={interactionBusy || !selectableFilteredQueue.length} onChange={(event) => setBatchSelection(selectableFilteredQueue.map((item) => item.page), event.currentTarget.checked)} /> Select all {selectableFilteredQueue.length.toLocaleString()} results</label><button type="button" disabled={interactionBusy || selectedBatchIds.length < 2} onClick={() => void combineSelectedBatches()}>Combine selected ({selectedBatchIds.length})</button></div>}</div>{filteredQueue.length || !queueFilter.trim() ? <VirtualQueue items={filteredQueue} onRowsReady={focusOpenedRow} onQueueError={handleQueueError} selectedPage={selected?.page ?? null} selectedBatchPages={selectedBatchPages} selectable={queueView === 'active'} disabled={interactionBusy || state.applyingAll} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onOpen={(item) => void openQueueItem(item, filteredQueue, true)} onSelect={(batchPage, checked) => setBatchSelection([batchPage], checked)} onSkip={(item) => void skipQueueItem(item)} onTab={focusMappingFromQueue} onShortcuts={() => setShortcutsOpen(true)} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <p className="import-queue-empty" role="status">{queueView === 'archives' ? 'No archived batches.' : 'No matching batches.'}</p>}<div className="import-queue-progress"><progress max={queueSummary.importedPlays + queueSummary.remainingPlays || 1} value={queueSummary.importedPlays} aria-label="Imported play progress" /><span>{queueSummary.importedPlays.toLocaleString()} of {(queueSummary.importedPlays + queueSummary.remainingPlays).toLocaleString()} non-archived plays imported</span></div></aside>{state.applyingAll ? <section className="import-empty"><strong>Applying confirmed imports…</strong><span>You can close this window; Retune will resume the queue after a restart.</span></section> : page ? <ImportPage key={page.batchId} playback={playback} page={page} onApply={submitApply} failed={selected?.status === 'failed'} showQueries={showQueries} onRefresh={refresh} onNext={nextQueueItem} onApplied={appliedAndAdvance} onPrevious={previousQueueItem} onArchiveBatch={() => void archiveBatch()} onIgnoreBatch={() => void ignoreBatch()} onError={reportError} onCollectionPage={(nextPage) => setPage(pageWithQueuePosition(nextPage, filteredQueue))} onTabToQueue={focusQueueTarget} onShortcuts={() => setShortcutsOpen(true)} onStatus={setShortcutStatus} onMutation={(running) => { queueMutationRunning.current = running; setPageMutationRunning(running) }} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <section className="import-empty"><strong>{queueView === 'archives' ? 'No archived batches' : emptyPage.title}</strong><span>{queueView === 'archives' ? 'Archive a batch to move it out of the import queue.' : emptyPage.detail}</span></section>}</div>}
+  const { username } = state
+  const [activeCount, archivedCount, selectedCount, importedPlays] = [activeQueue.length, archiveQueue.length, selectedBatchIds.length, queueSummary.importedPlays].map(formatNumber)
+  return <main className="lastfm-importer" aria-label={t`Last.fm importer`} onKeyDownCapture={handleImporterShortcut}>
+    <header className="import-toolbar"><div><p className="eyebrow"><Trans>LAST.FM HISTORY</Trans></p><h1><Trans>Last.fm importer</Trans></h1><p className="import-status" aria-live="polite">{state.applyingAll ? t`Applying confirmed Last.fm imports` : state.syncing ? t`Syncing new Last.fm plays` : importStatusText(state.phase, state.username, state.syncProblem)}{showsImportRemaining(state.phase) && state.remaining ? ` · ${t({ message: plural(state.remaining, { one: '# left', other: '# left' }), comment: 'Tracks of the Last.fm history that are not reviewed yet' })}` : ''}{state.pendingReview && !state.remaining ? ` · ${t({ message: plural(state.pendingReview, { one: '# pending review', other: '# pending review' }), comment: 'New Last.fm plays that need review' })}` : ''}{state.pendingSpotifySaves ? ` · ${t({ message: plural(state.pendingSpotifySaves, { one: '# waiting to save to Spotify', other: '# waiting to save to Spotify' }), comment: 'Tracks and albums' })}` : ''}</p></div><div className="import-toolbar-actions"><a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(reportError) }}><Trans>Powered by Last.fm</Trans></a><button type="button" aria-keyshortcuts="?" disabled={acceptAllOpen} onClick={() => setShortcutsOpen(true)}><Trans>Keyboard shortcuts (?)</Trans></button>{reviewReady && <><span className="import-sort-label"><Trans comment="Label before the choices of an order">Sort</Trans></span><div className="import-sort-control" role="group" aria-label={t`Queue sort`}>{([['plays', t`Most to import`], ['artist', t`Artist A–Z`], ['batch', t`Batch size`], ['lastPlayed', t`Last played`]] as const).map(([value, label]) => <button type="button" key={value} disabled={interactionBusy} aria-pressed={sort === value} className={sort === value ? 'active' : ''} onClick={() => setSort(value)}>{label}</button>)}</div><label className="import-query-toggle"><input type="checkbox" aria-label={t`Show Spotify search terms`} checked={showQueries} disabled={interactionBusy} onChange={(event) => void setSearchTerms(event.target.checked)} /> <Trans>Show Spotify search terms</Trans></label><button type="button" disabled={interactionBusy || state.applyingAll || !state.remaining} onClick={() => void prepareAcceptAll()}><Trans>Accept All Imports…</Trans></button></>}</div></header>
+    {error ? <ErrorNotice className="import-error" onDismiss={() => setError(null)}><span>{error.text()}</span>{errorLimit && <SpotifyLimitNotice retryAt={errorLimit.resumeAt} />}</ErrorNotice> : selected?.problem ? <div className="import-error import-durable-error" role="status"><span><Trans>You accepted this batch, but it hasn’t been saved yet. Retune will keep retrying it, or you can retry it now.</Trans></span>{selectedLimit && <SpotifyLimitNotice retryAt={state.spotifyLimit?.deadline ?? selectedLimit.resumeAt} />}</div> : state.spotifyLimit && <div className="import-limit" role="status"><span>{state.spotifyLimit.kind === 'quota' ? t`Spotify Development Mode quota is cooling down.` : t`Spotify is rate limited.`}</span><SpotifyLimitNotice retryAt={state.spotifyLimit.deadline} /></div>}
+    {initialLoad === 'loading' ? <ImportLoadingPane /> : initialLoad === 'error' ? <section className="import-empty"><strong><Trans>Couldn’t load Last.fm batches</Trans></strong><button type="button" onClick={() => { setInitialLoad('loading'); setError(null); void refresh() }}><Trans>Try again</Trans></button></section> : state.phase === 'downloading' || state.phase === 'aggregating' || state.phase === null || state.phase === 'suspended' ? <DownloadPane state={state} defaults={pendingDefaults} busy={busy} onDefaults={setPendingDefaults} onStart={() => void start()} /> : <div className="import-workspace" aria-busy={pageLoading || state.applyingAll || pageMutationRunning}><aside className="import-queue" aria-label={queueView === 'archives' ? t`Archived batches` : t`Import queue`}><div className="import-queue-header"><select aria-label={t`Queue view`} value={queueView} disabled={interactionBusy} onChange={(event) => showQueueView(event.currentTarget.value as 'active' | 'archives')}><option value="active">{t`Import queue (${activeCount})`}</option><option value="archives">{t`Archives (${archivedCount})`}</option></select></div><div className="import-queue-filter"><ImportQueueFilter key={queueFilterReset} value={queueFilter} onValue={applyFilter} />{queueView === 'active' && <div className="import-queue-bulk-actions"><label><input ref={selectAllBatches} type="checkbox" aria-label={t`Select all filtered batches`} checked={allFilteredSelected} disabled={interactionBusy || !selectableFilteredQueue.length} onChange={(event) => setBatchSelection(selectableFilteredQueue.map((item) => item.page), event.currentTarget.checked)} /> {plural(selectableFilteredQueue.length, { one: 'Select # result', other: 'Select all # results' })}</label><button type="button" disabled={interactionBusy || selectedBatchIds.length < 2} onClick={() => void combineSelectedBatches()}><Trans>Combine selected ({selectedCount})</Trans></button></div>}</div>{filteredQueue.length || !queueFilter.trim() ? <VirtualQueue items={filteredQueue} onRowsReady={focusOpenedRow} onQueueError={handleQueueError} selectedPage={selected?.page ?? null} selectedBatchPages={selectedBatchPages} selectable={queueView === 'active'} disabled={interactionBusy || state.applyingAll} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onOpen={(item) => void openQueueItem(item, filteredQueue, true)} onSelect={(batchPage, checked) => setBatchSelection([batchPage], checked)} onSkip={(item) => void skipQueueItem(item)} onTab={focusMappingFromQueue} onShortcuts={() => setShortcutsOpen(true)} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <p className="import-queue-empty" role="status">{queueView === 'archives' ? t`No archived batches.` : t`No matching batches.`}</p>}<div className="import-queue-progress"><progress max={queueSummary.importedPlays + queueSummary.remainingPlays || 1} value={queueSummary.importedPlays} aria-label={t`Imported play progress`} /><span>{plural(queueSummary.importedPlays + queueSummary.remainingPlays, { one: `${importedPlays} of # non-archived play imported`, other: `${importedPlays} of # non-archived plays imported` })}</span></div></aside>{state.applyingAll ? <section className="import-empty"><strong><Trans>Applying confirmed imports…</Trans></strong><span><Trans>You can close this window; Retune will resume the queue after a restart.</Trans></span></section> : page ? <ImportPage key={page.batchId} playback={playback} page={page} onApply={submitApply} failed={selected?.status === 'failed'} showQueries={showQueries} onRefresh={refresh} onNext={nextQueueItem} onApplied={appliedAndAdvance} onPrevious={previousQueueItem} onArchiveBatch={() => void archiveBatch()} onIgnoreBatch={() => void ignoreBatch()} onError={reportError} onCollectionPage={(nextPage) => setPage(pageWithQueuePosition(nextPage, filteredQueue))} onTabToQueue={focusQueueTarget} onShortcuts={() => setShortcutsOpen(true)} onStatus={showStatus} onMutation={(running) => { queueMutationRunning.current = running; setPageMutationRunning(running) }} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <section className="import-empty"><strong>{queueView === 'archives' ? t`No archived batches` : emptyPage.title}</strong><span>{queueView === 'archives' ? t`Archive a batch to move it out of the import queue.` : emptyPage.detail}</span></section>}</div>}
     <LastFmSync state={state} />
-    <footer className="import-footer">{initialLoad === 'ready' && reviewReady && <span className="import-footer-counts" aria-live="polite">{queueSummary.importedPlays.toLocaleString()} {queueSummary.importedPlays === 1 ? 'play' : 'plays'} imported / {queueSummary.remainingPlays.toLocaleString()} {queueSummary.remainingPlays === 1 ? 'play' : 'plays'} remaining · {queueSummary.importedBatches.toLocaleString()} {queueSummary.importedBatches === 1 ? 'batch' : 'batches'} imported / {queueSummary.remaining.toLocaleString()} {queueSummary.remaining === 1 ? 'batch remains' : 'batches remain'}</span>}<span role="status" aria-live="polite">{ignoringBatches.size ? `Saving ${ignoringBatches.size} ignored ${ignoringBatches.size === 1 ? 'batch' : 'batches'}…` : shortcutStatus || (state.username ? `Last.fm: ${state.username}` : 'Account not connected')}</span></footer>
+    <footer className="import-footer">{initialLoad === 'ready' && reviewReady && <span className="import-footer-counts" aria-live="polite">{plural(queueSummary.importedPlays, { one: '# play imported', other: '# plays imported' })} / {plural(queueSummary.remainingPlays, { one: '# play remaining', other: '# plays remaining' })} · {plural(queueSummary.importedBatches, { one: '# batch imported', other: '# batches imported' })} / {plural(queueSummary.remaining, { one: '# batch remains', other: '# batches remain' })}</span>}<span role="status" aria-live="polite">{ignoringBatches.size ? plural(ignoringBatches.size, { one: 'Saving # ignored batch…', other: 'Saving # ignored batches…' }) : shortcutStatus?.text() ?? (username ? t`Last.fm: ${username}` : t`Account not connected`)}</span></footer>
     {acceptAllOpen && acceptAllSummary && <AcceptAllDialog albumEntities={acceptAllSummary.albumEntities} trackEntities={acceptAllSummary.trackEntities} busy={interactionBusy} onCancel={() => { setAcceptAllOpen(false); setAcceptAllSummary(null) }} onConfirm={() => void acceptAll()} />}
     {shortcutsOpen && <KeyboardShortcutsDialog onCancel={() => setShortcutsOpen(false)} />}
   </main>

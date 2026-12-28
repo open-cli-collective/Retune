@@ -261,7 +261,7 @@ fn parked_refresh_skips_inactive_imports_but_requires_an_eligible_checkpoint() {
             panic!("unexpected write failure")
         });
         if matches!(phase, ImportPhase::Review | ImportPhase::Done) {
-            assert!(result.unwrap_err().contains("missing from disk"));
+            assert!(result.unwrap_err().message.contains("missing from disk"));
         } else {
             result.unwrap();
         }

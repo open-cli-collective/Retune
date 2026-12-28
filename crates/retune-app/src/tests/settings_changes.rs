@@ -16,6 +16,7 @@ fn settings_patch_matches_the_shared_frontend_fixture() {
     let patch: SettingsPatch = serde_json::from_value(fixture["settingsPatch"].clone()).unwrap();
 
     assert_eq!(patch.theme, Some(Theme::Dark));
+    assert_eq!(patch.language, Some(Some("pt-BR".into())));
     assert_eq!(patch.sort_column, Some(None));
     assert_eq!(patch.spotify_client_id.as_deref(), Some("fixture-client"));
     assert_eq!(
@@ -125,7 +126,7 @@ fn invalid_or_failed_settings_patch_has_no_memory_event_or_runtime_effects() {
                 })
                 .await?;
             runtime_count.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, String>(())
+            Ok::<_, crate::message::UserMessage>(())
         });
         if let Some(release) = release {
             release.join().unwrap();

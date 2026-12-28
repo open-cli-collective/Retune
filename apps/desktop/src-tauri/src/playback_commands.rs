@@ -2,7 +2,7 @@ use tauri::Manager;
 
 use retune_app::api::{
     LibraryQueue, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackResource,
-    PlaylistQueue, PreloadRequest, QueueRequest, RepeatMode, TransportPreference,
+    PlaylistQueue, PreloadRequest, QueueRequest, RepeatMode, TransportPreference, UserMessage,
 };
 
 use crate::AppState;
@@ -54,7 +54,7 @@ pub(super) async fn play_tracks(
     playlist_queue: Option<PlaylistQueue>,
     start_index: Option<usize>,
     disconnected_target: Option<String>,
-) -> Result<PlayOutcome, String> {
+) -> Result<PlayOutcome, UserMessage> {
     let queue = match (library_queue, playlist_queue, resources) {
         (Some(queue), None, None) => QueueRequest::Library(queue),
         (None, Some(queue), None) => QueueRequest::Playlist(queue),
@@ -86,27 +86,30 @@ pub(super) fn pending_playback(
 }
 
 #[tauri::command]
-pub(super) async fn player_toggle(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn player_toggle(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>().services.toggle_playback().await
 }
 
 #[tauri::command]
-pub(super) async fn player_next(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn player_next(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>().services.step(1).await
 }
 
 #[tauri::command]
-pub(super) async fn player_prev(app: tauri::AppHandle) -> Result<(), String> {
+pub(super) async fn player_prev(app: tauri::AppHandle) -> Result<(), UserMessage> {
     app.state::<AppState>().services.step(-1).await
 }
 
 #[tauri::command]
-pub(super) async fn player_seek(app: tauri::AppHandle, seconds: u64) -> Result<(), String> {
+pub(super) async fn player_seek(app: tauri::AppHandle, seconds: u64) -> Result<(), UserMessage> {
     app.state::<AppState>().services.seek(seconds).await
 }
 
 #[tauri::command]
-pub(super) async fn player_set_volume(app: tauri::AppHandle, volume: u8) -> Result<(), String> {
+pub(super) async fn player_set_volume(
+    app: tauri::AppHandle,
+    volume: u8,
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .set_transport(TransportPreference::Volume(volume))
@@ -114,7 +117,7 @@ pub(super) async fn player_set_volume(app: tauri::AppHandle, volume: u8) -> Resu
 }
 
 #[tauri::command]
-pub(super) async fn set_repeat(app: tauri::AppHandle, mode: RepeatMode) -> Result<(), String> {
+pub(super) async fn set_repeat(app: tauri::AppHandle, mode: RepeatMode) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .set_transport(TransportPreference::Repeat(mode))
@@ -122,7 +125,7 @@ pub(super) async fn set_repeat(app: tauri::AppHandle, mode: RepeatMode) -> Resul
 }
 
 #[tauri::command]
-pub(super) async fn set_shuffle(app: tauri::AppHandle, shuffle: bool) -> Result<(), String> {
+pub(super) async fn set_shuffle(app: tauri::AppHandle, shuffle: bool) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .set_transport(TransportPreference::Shuffle(shuffle))

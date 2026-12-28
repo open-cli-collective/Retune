@@ -1,6 +1,6 @@
 use retune_app::api::{
     BrowseSelection, GetInfoEdit, GetInfoTargets, KnownView, MetadataValues, NavigationRequest,
-    SourceId, TrackInfoView,
+    SourceId, TrackInfoView, UserMessage,
 };
 use tauri::Manager;
 
@@ -14,7 +14,7 @@ pub(super) async fn browse(
     query: Option<String>,
     view: Option<KnownView>,
     navigate: Option<NavigationRequest>,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, UserMessage> {
     app.state::<AppState>()
         .services
         .window_view(source, sel, query, view, navigate)
@@ -26,7 +26,7 @@ pub(super) async fn browse(
 pub(super) async fn metadata_values(
     app: tauri::AppHandle,
     known_revision: Option<u64>,
-) -> Result<Option<MetadataValues>, String> {
+) -> Result<Option<MetadataValues>, UserMessage> {
     app.state::<AppState>()
         .services
         .metadata_values(known_revision)
@@ -34,7 +34,7 @@ pub(super) async fn metadata_values(
 }
 
 #[tauri::command]
-pub(super) async fn genre_values(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+pub(super) async fn genre_values(app: tauri::AppHandle) -> Result<Vec<String>, UserMessage> {
     app.state::<AppState>().services.genres().await
 }
 
@@ -43,7 +43,7 @@ pub(super) async fn click_track_star(
     app: tauri::AppHandle,
     id: u64,
     stars: u8,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .click_track_star(id, stars)
@@ -55,7 +55,7 @@ pub(super) async fn set_track_enabled(
     app: tauri::AppHandle,
     id: u64,
     enabled: bool,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .set_track_enabled(id, enabled)
@@ -69,7 +69,7 @@ pub(super) async fn set_album_rating(
     artist: String,
     album: String,
     stars: Option<u8>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .rate_album(source, artist, album, stars)
@@ -77,7 +77,10 @@ pub(super) async fn set_album_rating(
 }
 
 #[tauri::command]
-pub(super) async fn get_track(app: tauri::AppHandle, id: u64) -> Result<TrackInfoView, String> {
+pub(super) async fn get_track(
+    app: tauri::AppHandle,
+    id: u64,
+) -> Result<TrackInfoView, UserMessage> {
     app.state::<AppState>().services.track_info(id).await
 }
 
@@ -86,7 +89,7 @@ pub(super) async fn edit_track(
     app: tauri::AppHandle,
     id: u64,
     edit: GetInfoEdit,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .edit_tracks(GetInfoTargets::One(id), edit)
@@ -98,7 +101,7 @@ pub(super) async fn set_track_infos(
     app: tauri::AppHandle,
     ids: Vec<u64>,
     edit: GetInfoEdit,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
         .edit_tracks(GetInfoTargets::Batch(ids), edit)

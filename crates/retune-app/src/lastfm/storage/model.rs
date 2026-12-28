@@ -44,7 +44,8 @@ pub struct LastFmSyncState {
     pub last_synced_at: Option<u64>,
     pub active: Option<IncrementalRange>,
     pub backlog: Vec<ExternalScrobble>,
-    pub sync_problem: Option<String>,
+    #[serde(flatten, with = "crate::message::saved_sync_problem")]
+    pub sync_problem: Option<crate::message::UserMessage>,
     pub journal: Option<LastFmApplicationJournal>,
     #[serde(default)]
     pub apply_queue: Vec<ReviewApplyJob>,

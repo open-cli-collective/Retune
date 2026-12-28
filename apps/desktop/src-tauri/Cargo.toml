@@ -1,6 +1,6 @@
 [package]
 name = "retune-desktop"
-version = "0.4.0"
+version = "0.5.0"
 description = "Retune desktop shell — iTunes-style Spotify wrapper with local metadata overlay"
 license.workspace = true
 edition = "2021"
@@ -21,7 +21,11 @@ tauri-build = { version = "2.6.3", features = [] }
 retune-app = { path = "../../../crates/retune-app", features = ["media-keys"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
+i18n-embed = { version = "0.16", features = ["fluent-system", "rust-embed"] }
+i18n-embed-fl = "0.10"
 log = "0.4"
+rust-embed = "8"
+sys-locale = "0.3"
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"

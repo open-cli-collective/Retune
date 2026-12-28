@@ -24,6 +24,7 @@ use crate::{
     playlists::PlaylistCache,
 };
 
+use crate::message::UserMessage;
 pub use crate::settings::Settings;
 #[cfg(test)]
 use crate::settings::{BrowserPanes, LastFmScrobblingProfile, SettingsPatch, SettingsView, Theme};
@@ -427,12 +428,12 @@ impl FsCooldownStore {
 }
 
 impl crate::spotify_browse::ArtistCooldowns for FsCooldownStore {
-    async fn active(&self, now: u64) -> Result<Option<Cooldown>, String> {
+    async fn active(&self, now: u64) -> Result<Option<Cooldown>, UserMessage> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             store
                 .cooldown_for("/artists", now)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string().into())
         })
         .await
         .map_err(|e| e.to_string())?
@@ -443,7 +444,7 @@ impl crate::spotify_browse::ArtistCooldowns for FsCooldownStore {
         kind: CooldownKind,
         deadline: u64,
         now: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let store = self.clone();
         let endpoint = endpoint.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -451,6 +452,7 @@ impl crate::spotify_browse::ArtistCooldowns for FsCooldownStore {
         })
         .await
         .map_err(|e| e.to_string())?
+        .map_err(Into::into)
     }
 }
 
@@ -1216,7 +1218,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(error.contains("Settings were saved"));
+        assert!(error.message.contains("Settings were saved"));
         assert_eq!(settings.snapshot().volume, 23);
         assert_eq!(
             FsSettingsStore::new(dir.path())
@@ -1446,6 +1448,7 @@ mod tests {
         let store = FsSettingsStore::new(dir.path());
         let settings = Settings {
             theme: Theme::Dark,
+            language: Some("pt-BR".into()),
             zoom: 1.3,
             frontend: "retune-desktop".into(),
             zebra: false,

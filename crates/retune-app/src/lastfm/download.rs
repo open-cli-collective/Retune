@@ -6,6 +6,7 @@ use super::{
     sync::{IncrementalRange, SyncPlan, Window},
     transaction::{self, ReceiptHost, SyncHost},
 };
+use crate::message::{MessageCode, UserMessage};
 use crate::persistence::{LibraryState, OverlayStore, WritePolicy};
 use std::{future::Future, sync::Arc};
 
@@ -19,18 +20,21 @@ pub trait PageSource: Clone + Send + Sync + 'static {
         from: u64,
         to: u64,
     ) -> impl Future<Output = SourcePageFetchResult> + Send;
-    fn wait(&self, user: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn wait(&self, user: &str) -> impl Future<Output = Result<(), UserMessage>> + Send;
 }
 pub trait DownloadHost: SyncHost {
-    fn problem(&self, message: Option<String>) -> impl Future<Output = Result<(), String>> + Send;
-    fn suspend(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn problem(
+        &self,
+        message: Option<UserMessage>,
+    ) -> impl Future<Output = Result<(), UserMessage>> + Send;
+    fn suspend(&self) -> impl Future<Output = Result<(), UserMessage>> + Send;
 }
 
 fn check_window(
     state: &LastFmSyncState,
     user: &str,
     expected: &IncrementalRange,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     if state.lastfm_username.as_deref() != Some(user)
         || state.active.as_ref() != Some(expected)
         || state.journal.is_some()
@@ -46,7 +50,7 @@ pub async fn checkpoint_page(
     expected: &IncrementalRange,
     page: u32,
     mut parsed: ParsedRecentTracksPage,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let state = host.committed().await;
     check_window(&state, user, expected)?;
     expected.validate_page(page, parsed.page)?;
@@ -72,8 +76,8 @@ pub async fn wait_for_retry(
     host: &impl DownloadHost,
     source: &impl PageSource,
     user: &str,
-    message: String,
-) -> Result<(), String> {
+    message: UserMessage,
+) -> Result<(), UserMessage> {
     host.problem(Some(message)).await?;
     if let Err(error) = source.wait(user).await {
         host.problem(Some(error.clone())).await?;
@@ -87,7 +91,7 @@ async fn probe(
     source: &impl PageSource,
     user: &str,
     range: &IncrementalRange,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let parsed = loop {
         check_window(host.committed().await.as_ref(), user, range)?;
         match source
@@ -147,7 +151,7 @@ pub async fn download(
     source: &impl PageSource,
     user: &str,
     initial: &IncrementalRange,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     loop {
         let state = host.committed().await;
         let range = state
@@ -197,7 +201,8 @@ pub async fn download(
             ) => return Err(error),
             Err(WindowFailure::Fetch(FetchFailure::AccountMismatch(_))) => {
                 host.suspend().await?;
-                return Err("Last.fm incremental sync was suspended.".into());
+                return Err(MessageCode::ImportAccountMismatch
+                    .saying("Last.fm incremental sync was suspended."));
             }
             Err(WindowFailure::Fetch(FetchFailure::Retryable(_))) => {
                 wait_for_retry(
@@ -219,13 +224,14 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
     connector: &impl ReceiptHost,
     source: &impl PageSource,
     username: &str,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     let now = host.now();
     // Account resolution and settling may have awaited a provider since
     // the runner captured the user. Check before removing a prior cache.
     let (connected, spotify_account_id) = connector.accounts().await;
     if connected.as_deref() != Some(username) {
-        return Err("The Last.fm account changed before incremental sync.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("The Last.fm account changed before incremental sync."));
     }
     let before = host.committed().await;
     if before.lastfm_username.as_deref() == Some(username) {
@@ -234,14 +240,16 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
         let _activation = host.gate().lock().await;
         let _owner = connector.lock_activation().await;
         if connector.accounts().await != (connected, spotify_account_id.clone()) {
-            return Err("The connected account changed while waiting for activation.".into());
+            return Err(MessageCode::ImportAccountMismatch
+                .saying("The connected account changed while waiting for activation."));
         }
         let latest = host.committed().await;
         if latest.lastfm_username != before.lastfm_username
             || latest.active != before.active
             || latest.journal != before.journal
         {
-            return Err("Last.fm account changed before activation.".into());
+            return Err(MessageCode::ImportAccountMismatch
+                .saying("Last.fm account changed before activation."));
         }
         if let Some(range) = &before.active {
             let store = host.store().clone();
@@ -259,7 +267,8 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
                 || state.active != before.active
                 || state.journal != before.journal
             {
-                return Err("Last.fm account changed during activation.".into());
+                return Err(MessageCode::ImportAccountMismatch
+                    .saying("Last.fm account changed during activation."));
             }
             state.lastfm_username = Some(username.to_owned());
             state.spotify_account_id = spotify_account_id.clone();
@@ -279,7 +288,8 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
     drop(before);
     let current = host.committed().await;
     if current.lastfm_username.as_deref() != Some(username) {
-        return Err("Last.fm account changed before window planning.".into());
+        return Err(MessageCode::ImportAccountMismatch
+            .saying("Last.fm account changed before window planning."));
     }
     let validate = |state: &LastFmSyncState| {
         if state.lastfm_username != current.lastfm_username
@@ -304,7 +314,8 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
             let _activation = host.gate().lock().await;
             let _owner = connector.lock_activation().await;
             if connector.accounts().await != (connected, spotify_account_id.clone()) {
-                return Err("The connected account changed while waiting for activation.".into());
+                return Err(MessageCode::ImportAccountMismatch
+                    .saying("The connected account changed while waiting for activation."));
             }
             host.mutate(|state| {
                 validate(state)?;
@@ -318,8 +329,8 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
         }
 
         SyncPlan::Pause(message) => {
-            host.problem(Some(message.into())).await?;
-            return Err(message.into());
+            host.problem(Some(message.clone())).await?;
+            return Err(message);
         }
         SyncPlan::Continue {
             bind_spotify,
@@ -330,7 +341,8 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
         host.mutate(|state| {
             validate(state)?;
             if state.spotify_account_id.is_some() {
-                return Err("Spotify account changed during binding.".into());
+                return Err(MessageCode::ImportAccountMismatch
+                    .saying("Spotify account changed during binding."));
             }
             state.spotify_account_id = spotify_account_id.clone();
             Ok(())

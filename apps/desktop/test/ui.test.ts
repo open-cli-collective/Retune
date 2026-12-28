@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import { test } from 'vitest'
 import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
 import { infoSelection } from '../src/trackSelection.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
-import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
-import { completePrefix, prepareCompletion, appliedZoom, beginPendingEntity, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, contiguousRange, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, subscribeArtwork, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, playlistSubjectOf, hasLocalTracks, remapPositions, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
+import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
+import { completePrefix, prepareCompletion, appliedZoom, beginPendingEntity, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, contiguousRange, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, subscribeArtwork, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, playlistSubjectOf, hasLocalTracks, remapPositions, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
+import { facetLabel, labels } from '../src/labels.ts'
 
 const searchPage = (overrides: Partial<SpotifyResults> = {}): SpotifyResults => ({
-  artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: '', imageUrl: null })), total: 21, nextOffset: 10 },
+  artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, genre: null, followers: null, imageUrl: null })), total: 21, nextOffset: 10 },
   albums: { items: Array.from({ length: 10 }, (_, index) => ({ uri: `spotify:album:${index}`, name: `Album ${index}`, artist: 'Artist', year: null, imageUrl: null, albumType: null, trackCount: 1, inLibrary: false })), total: 21, nextOffset: 10 },
   tracks: { items: Array.from({ length: 10 }, (_, index) => ({ uri: `spotify:track:${index}`, name: `Track ${index}`, artist: 'Artist', album: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false })), total: 21, nextOffset: 10 },
   ...overrides,
@@ -51,16 +52,13 @@ test('Spotify limit countdown is stable and stops at zero', () => {
 
 test('Last.fm apply result parser accepts only the closed backend contract', () => {
   const fixture = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/ipc-contracts.json', import.meta.url), 'utf8')) as {
-    importApplyFinished: { succeeded: unknown; failed: unknown }
+    importApplyFinished: { succeeded: unknown; failed: { problem: unknown } }
   }
   assert.deepEqual(parseImportApplyResult(fixture.importApplyFinished.succeeded), fixture.importApplyFinished.succeeded)
-  assert.deepEqual(parseImportApplyResult(fixture.importApplyFinished.failed), fixture.importApplyFinished.failed)
-  for (const code of ['spotify-rate-limited', 'spotify-quota-exhausted', 'apply-failed'] as const) {
-    assert.deepEqual(
-      parseImportApplyResult({ status: 'failed', batchId: 7, code, message: 'Localized prose', retryAt: code === 'apply-failed' ? null : 123 }),
-      { status: 'failed', batchId: 7, code, message: 'Localized prose', retryAt: code === 'apply-failed' ? null : 123 },
-    )
-  }
+  const problem = { code: 'spotify-limited', args: { quotaExhausted: true, resumeAt: 123 }, message: 'Wait.' }
+  assert.deepEqual(parseImportApplyResult({ status: 'failed', batchId: 7, problem }), { status: 'failed', batchId: 7, problem })
+  const { problem: failed } = fixture.importApplyFinished.failed
+  assert.deepEqual(parseImportApplyResult(fixture.importApplyFinished.failed), { status: 'failed', batchId: 4, problem: failed })
   const malformed = [
     null,
     [],
@@ -72,23 +70,13 @@ test('Last.fm apply result parser accepts only the closed backend contract', () 
     { status: 'succeeded', batchId: 1.5 },
     { status: 'succeeded', batchId: Number.POSITIVE_INFINITY },
     { status: 'succeeded', batchId: 0x1_0000_0000 },
-    { status: 'failed', batchId: 1, code: 'unknown', message: 'Failure', retryAt: null },
-    { status: 'failed', batchId: 1, code: 'apply-failed', retryAt: null },
-    { status: 'failed', batchId: 1, code: 'apply-failed', message: 5, retryAt: null },
-    { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure' },
-    { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure', retryAt: -1 },
-    { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure', retryAt: 1.5 },
-    { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure', retryAt: Number.NaN },
+    { status: 'failed', batchId: 1 },
+    { status: 'failed', batchId: 0, problem },
+    { status: 'failed', batchId: 1, problem: 'Failure' },
+    { status: 'failed', batchId: 1, problem: { code: 'other' } },
+    { status: 'failed', batchId: 1, problem: { message: 'Failure' } },
   ]
   for (const value of malformed) assert.equal(parseImportApplyResult(value), null)
-})
-
-test('legacy and unknown queue error codes safely project to apply-failed', () => {
-  assert.equal(importApplyErrorCode(undefined), 'apply-failed')
-  assert.equal(importApplyErrorCode(null), 'apply-failed')
-  assert.equal(importApplyErrorCode('renamed-backend-code'), 'apply-failed')
-  assert.equal(importApplyErrorCode('spotify-rate-limited'), 'spotify-rate-limited')
-  assert.equal(importApplyErrorCode('spotify-quota-exhausted'), 'spotify-quota-exhausted')
 })
 
 test('diagnostic reports include session context through the last problem only', () => {
@@ -222,7 +210,7 @@ test('Last.fm row sorts keep unmapped work first', () => {
 
 test('Last.fm queue filter matches all scalar batch data across search terms', () => {
   const queue = [
-    { page: 1, artist: 'Linkin Park', album: 'Hybrid Theory', name: 'Night at the Opera', playCount: 724, importedPlayCount: 0, remainingPlayCount: 724, latest: 30, sourceCount: 14, remaining: true, albumEntities: 1, trackEntities: 0, status: 'failed' as const, error: 'Spotify quota' },
+    { page: 1, artist: 'Linkin Park', album: 'Hybrid Theory', name: 'Night at the Opera', playCount: 724, importedPlayCount: 0, remainingPlayCount: 724, latest: 30, sourceCount: 14, remaining: true, albumEntities: 1, trackEntities: 0, status: 'failed' as const, problem: { code: 'other', message: 'Spotify quota' } },
     { page: 2, artist: 'Creed', album: 'Human Clay', playCount: 165, importedPlayCount: 0, remainingPlayCount: 165, latest: 20, sourceCount: 24, remaining: true, albumEntities: 1, trackEntities: 0 },
   ]
   assert.equal(filterImportQueue(queue, 'linkin theory')[0]?.page, 1)
@@ -268,7 +256,7 @@ test('Last.fm collection dialog preserves results after preview Add and on failu
     [{ uri: 'spotify:track:a', status: 'matched' }, { uri: 'spotify:track:b', status: 'ambiguous' }],
   ), ['matched', 'ambiguous', 'unmatched'])
   assert.equal(collectionPreviewCoverageCopy({ selected: true, matched: 3, uniqueCoverage: 2, marginalMatches: 0, ambiguityChanges: 0 }), '3 matches · 2 unique')
-  assert.equal(collectionPreviewCoverageCopy({ selected: false, matched: 0, uniqueCoverage: 0, marginalMatches: 2, ambiguityChanges: -1 }), '+2 marginal matches · -1 ambiguity change')
+  assert.equal(collectionPreviewCoverageCopy({ selected: false, matched: 0, uniqueCoverage: 0, marginalMatches: 2, ambiguityChanges: -1 }), '+2 additional matches · -1 ambiguity change')
 
   const results = [{ uri: 'spotify:album:a' }, { uri: 'spotify:album:b' }]
   const cachedSelected = ['spotify:album:b']
@@ -429,7 +417,7 @@ test('Last.fm full and queue-only refreshes share one latest-response generation
 
 test('Last.fm setup and download status reflect connected and active states', () => {
   assert.equal(
-    importStatusText(null, null, 'Retune is still loading Last.fm import state.'),
+    importStatusText(null, null, { code: 'lastfm-loading', message: 'Loading.' }),
     'Retune is still loading Last.fm import state.',
   )
   assert.equal(importStatusText(null, 'rianjs'), 'Ready to import')
@@ -564,7 +552,7 @@ test('Spotify search expands one group, merges cached sibling pages, and labels 
   const expansion = expandSpotifySearchGroup(state, 'artists')
   assert.equal(expansion.request?.offset, 10)
   state = receiveSpotifySearchPage(expansion.state, 'artists', 10, searchPage({
-    artists: { items: [{ id: 'artist-9', name: 'Duplicate', descriptor: '', imageUrl: null }, { id: 'artist-10', name: 'Artist 10', descriptor: '', imageUrl: null }], total: 21, nextOffset: 20 },
+    artists: { items: [{ id: 'artist-9', name: 'Duplicate', genre: null, followers: null, imageUrl: null }, { id: 'artist-10', name: 'Artist 10', genre: null, followers: null, imageUrl: null }], total: 21, nextOffset: 20 },
     albums: { items: [{ uri: 'spotify:album:9', name: 'Duplicate', artist: 'Artist', year: null, imageUrl: null, albumType: null, trackCount: 1, inLibrary: false }, { uri: 'spotify:album:10', name: 'Album 10', artist: 'Artist', year: null, imageUrl: null, albumType: null, trackCount: 1, inLibrary: false }], total: 21, nextOffset: 20 },
     tracks: { items: [{ uri: 'spotify:track:9', name: 'Duplicate', artist: 'Artist', album: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false }, { uri: 'spotify:track:10', name: 'Track 10', artist: 'Artist', album: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false }], total: 21, nextOffset: 20 },
   }), expansion.request!.generation)
@@ -581,11 +569,11 @@ test('Spotify search expands one group, merges cached sibling pages, and labels 
 
 test('Spotify search uses the smaller remaining label and exhausts cleanly', () => {
   let state = replaceSpotifySearchResults(createSpotifySearchState('jazz'), searchPage({
-    artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: '', imageUrl: null })), total: 13, nextOffset: 10 },
+    artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, genre: null, followers: null, imageUrl: null })), total: 13, nextOffset: 10 },
   }))
   const expansion = expandSpotifySearchGroup(state, 'artists')
   state = receiveSpotifySearchPage(expansion.state, 'artists', 10, searchPage({
-    artists: { items: [{ id: 'artist-10', name: 'Artist 10', descriptor: '', imageUrl: null }, { id: 'artist-11', name: 'Artist 11', descriptor: '', imageUrl: null }, { id: 'artist-12', name: 'Artist 12', descriptor: '', imageUrl: null }], total: 13, nextOffset: null },
+    artists: { items: [{ id: 'artist-10', name: 'Artist 10', genre: null, followers: null, imageUrl: null }, { id: 'artist-11', name: 'Artist 11', genre: null, followers: null, imageUrl: null }, { id: 'artist-12', name: 'Artist 12', genre: null, followers: null, imageUrl: null }], total: 13, nextOffset: null },
   }), expansion.request!.generation)
   assert.equal(state.groups.artists.items.length, 13)
   assert.equal(moreSpotifySearchLabel(state, 'artists'), undefined)
@@ -595,7 +583,7 @@ test('Spotify search query and filter resets preserve only safe cached pages', (
   let state = replaceSpotifySearchResults(createSpotifySearchState('jazz'), searchPage())
   const expansion = expandSpotifySearchGroup(state, 'artists')
   state = receiveSpotifySearchPage(expansion.state, 'artists', 10, searchPage({
-    artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index + 10}`, name: `Artist ${index + 10}`, descriptor: '', imageUrl: null })), total: 21, nextOffset: 20 },
+    artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index + 10}`, name: `Artist ${index + 10}`, genre: null, followers: null, imageUrl: null })), total: 21, nextOffset: 20 },
   }), expansion.request!.generation)
   const filtered = setSpotifySearchTab(state, 'tracks')
   assert.equal(filtered.groups.artists.items.length, 20)
@@ -828,8 +816,9 @@ test('playlist layout overrides stay keyed and disappear when restored to defaul
 })
 
 test('the music catch-all has a user-facing genre label', () => {
-  assert.equal(facetLabel('Genre', 'Uncategorized'), 'No Genre')
-  assert.equal(facetLabel('Category', 'Uncategorized'), 'Uncategorized')
+  assert.equal(facetLabel(labels().music, 'cat', 'Uncategorized'), 'No Genre')
+  assert.equal(facetLabel(labels().podcasts, 'cat', 'Uncategorized'), 'Uncategorized')
+  assert.equal(facetLabel(labels().music, 'art', 'Uncategorized'), 'Uncategorized', 'an artist can have that name')
 })
 
 test('zoom maps logical 100% to the readable baseline and clamps limits', () => {

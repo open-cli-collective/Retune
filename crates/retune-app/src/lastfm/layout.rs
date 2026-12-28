@@ -6,6 +6,7 @@ use super::review::{
     model::{ImportBatch, ImportPhase, LastFmImportSessionV2, PageOptions, SourceRow},
     review_phase_allowed, validated_batch_name, ReviewClusterCache,
 };
+use crate::message::UserMessage;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -38,7 +39,7 @@ impl ReviewDrafts {
         }
     }
 
-    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), UserMessage> {
         if !review_phase_allowed(s.phase)
             || s.spotify_account_id.is_none()
             || self.options.values().any(|o| o.validate().is_err())
@@ -319,7 +320,7 @@ impl ReviewLayout {
         }
     }
 
-    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), UserMessage> {
         self.separate_replays(s);
         if self.cache_id != s.cache_id
             || self.username != s.lastfm_username

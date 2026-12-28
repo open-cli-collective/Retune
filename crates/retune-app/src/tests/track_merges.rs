@@ -182,6 +182,7 @@ fn merge_rejects_stale_history_and_failed_save_leaves_live_and_durable_library_u
         &stale
     )
     .unwrap_err()
+    .message
     .contains("changed"));
     assert_eq!(library, unchanged);
     let directory = tempfile::tempdir().unwrap();

@@ -5,7 +5,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use retune_app::api::{
-    self, GetInfoEdit, ImportMatchSelection, RatingChange, Request, Services, TrackRef,
+    self, GetInfoEdit, ImportMatchSelection, RatingChange, Request, Services, TrackRef, UserMessage,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -14,14 +14,14 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-type Answer = Result<Value, String>;
+type Answer = Result<Value, UserMessage>;
 
 fn read<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|error| format!("Invalid JSON: {error}"))
 }
 
 /// Runs a single command and stays until what it started is finished.
-pub async fn run_to_end(services: &Arc<Services>, command: Command) -> Result<(), String> {
+pub async fn run_to_end(services: &Arc<Services>, command: Command) -> Result<(), UserMessage> {
     let plays = matches!(
         command,
         Command::Play(_) | Command::Toggle { track: Some(_) }

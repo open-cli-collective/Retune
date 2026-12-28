@@ -79,7 +79,7 @@ command of the window needs a request there, which its tests check. See
 [Building a frontend](FRONTENDS.md#the-lastfm-importer).
 
 The importer receives the narrow appearance and genre queries it needs. It
-does not receive full settings, Spotify connection or mutation, direct playback control,
+does not receive full settings (of these only the theme and the language), Spotify connection or mutation, direct playback control,
 diagnostics, local import, or main-event subscription authority. Shared
 commands still validate their resource and state inputs; the ACL answers only
 which window may call them. The importer can request playback of a validated
@@ -89,6 +89,46 @@ and queue state. `lastfm_import_playback` returns only the current controlled
 Spotify track URI and playing flag. The targeted `lastfm-import-playback` event
 publishes that same safe projection when either value changes; local file paths,
 external playback, and the rest of the private player state are omitted.
+
+## Languages
+
+The frontend translates its own texts with Lingui. English is the source, and the
+texts stay in the code. `src/locales` has a catalog for each language, which Vite
+compiles into a file of its own. A window loads only the one it shows, at the same
+time as its view, and never one that is not in the bundle.
+
+`language.rs` tells each window the `language` setting and the languages of the
+system in a script that runs before the page, so the first text is right and needs
+no IPC call. `tauri.conf.json` therefore has `create: false` for the main window,
+and setup creates it first of all. `api::saved_language` reads the setting
+for that, before the data folder is loaded. The importer of another frontend takes it
+from `RETUNE_LANGUAGE`.
+
+`language.ts` chooses the first of these that has a catalog, else English. A
+catalog serves all regions: `de` serves `de-AT`. Dates and numbers use the region
+of the system if it has the same language, through the cached formatters in
+`formats.ts`. When the setting changes, the windows get it with the settings
+(`settings-changed`), or for the importer with the appearance
+(`appearance-changed`), load that catalog and draw again without losing their state.
+
+Text that stays on screen is therefore made while drawing, with `useLingui` or
+`<Trans>`, not kept in state. Rows of long lists look up no texts and make no
+formatters: what they say comes from `labels.ts` or another `perLanguage` table,
+which is one object until the language changes, so memoized rows draw again
+exactly then. Development builds also offer `en-XA`, which is made
+from the English catalog: longer, with accents and brackets, it shows what is not
+translated and what gets cut off.
+
+Japanese, Korean and other languages are typed through an input method, where Enter
+confirms a word and Escape drops it. `ignoreInputMethodKeys` keeps those keys from
+every handler of a window, so a field needs no check of its own.
+
+The menus, native dialogs and the titles of Preferences and the importer belong to
+the shell. Their texts are Fluent files in `src-tauri/i18n`, read with `text!`,
+which the compiler checks. `PLATFORM()` in them picks words that differ by system,
+such as *Ablage* and *Datei*. When the language changes, the shell installs the menu
+again on the main thread. The title of the main window comes from its page, because
+it names what is shown.
 
 ## IPC and events
 
@@ -184,10 +224,15 @@ consumer responds by fetching an authorized snapshot. Main-only player state,
 startup notices, operation errors, and the counts of a local import use the private
 main channel. Automatic Spotify sync failures use the payload-free
 `spotifySyncError` variant so the frontend can select its closed recovery copy;
-other operation failures use the generic `operationError` fallback. Its payload
-is logged, not shown; the banner points to the Bug tab in Preferences. Consumers
+other operation failures use the generic `operationError` fallback. Its payload,
+a `UserMessage`, is logged, not shown; the banner points to the Bug tab in Preferences. Consumers
 subscribe before taking their initial snapshot so a change cannot fall between
 snapshot and subscription.
+
+Commands reject with the same `UserMessage`, a code with English text. `ipc.ts`
+turns every rejection into a `CommandError`. Code compares its `code`, never the
+text, and `messageText` in `messages.ts` is the one place that words a message.
+[Frontends](FRONTENDS.md#messages-and-languages) has the contract.
 
 Native menu and media-key actions enter the same Rust-owned application paths
 as UI actions. Playback backends emit neutral events; the controller/reducer

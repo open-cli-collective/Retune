@@ -3,13 +3,14 @@
 //! window asks for goes there as lines of JSON, and so do the answers back.
 //! `docs/FRONTENDS.md` describes this.
 use crate::{
-    external_links,
+    external_links, language,
     lastfm_import::commands::build_importer_window,
     main_events::{ImporterPlayback, SpotifyPlayRequest},
+    menu::install_importer_menu,
 };
 use retune_app::api::PlayerStateEvent;
 use serde::Deserialize;
-use serde_json::{json, value::RawValue, Value};
+use serde_json::{json, value::RawValue, Map, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, Write},
@@ -29,7 +30,7 @@ const WINDOW: &str = "lastfm-importer";
 /// Without an answer. The window never needs nearly as many at once.
 const MAX_REQUESTS: usize = 128;
 
-type Reply = Result<Box<RawValue>, String>;
+type Reply = Result<Box<RawValue>, Problem>;
 
 struct Waiting {
     reply: oneshot::Sender<Reply>,
@@ -57,9 +58,32 @@ struct Line {
     params: Value,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Problem {
     message: String,
+    /// Its `code` and `args`, unless it is one of ours or a mistake in the request.
+    #[serde(default)]
+    data: Map<String, Value>,
+}
+
+impl<T: Into<String>> From<T> for Problem {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            data: Map::new(),
+        }
+    }
+}
+
+/// As the commands of Retune itself fail, so that the window sees no difference.
+impl From<Problem> for InvokeError {
+    fn from(Problem { message, mut data }: Problem) -> Self {
+        if data.is_empty() {
+            return Self::from(message);
+        }
+        data.insert("message".into(), message.into());
+        Self(data.into())
+    }
 }
 
 fn lock(waiting: &Requests) -> MutexGuard<'_, HashMap<u64, Waiting>> {
@@ -107,7 +131,7 @@ impl Frontend {
         {
             let mut waiting = self.waiting();
             if waiting.len() >= MAX_REQUESTS {
-                return Err("The player does not respond.".into());
+                return Err(text!("player-busy").into());
             }
             waiting.insert(id, Waiting { reply, progress });
         }
@@ -117,16 +141,16 @@ impl Frontend {
         }
         answer
             .await
-            .unwrap_or_else(|_| Err("The player has quit.".into()))
+            .unwrap_or_else(|_| Err(text!("player-gone").into()))
     }
 
     async fn ask_for<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
         params: Value,
-    ) -> Result<T, String> {
+    ) -> Result<T, Problem> {
         let reply = self.ask(method, params, None).await?;
-        serde_json::from_str(reply.get()).map_err(|error| error.to_string())
+        serde_json::from_str(reply.get()).map_err(|error| error.to_string().into())
     }
 
     /// The new state, if it differs.
@@ -145,20 +169,38 @@ impl Frontend {
     }
 
     /// Also pauses or resumes it, if it is what plays there.
-    async fn play(&self, track: &SpotifyPlayRequest) -> Result<(), String> {
+    async fn play(&self, track: &SpotifyPlayRequest) -> Result<(), Problem> {
         track.check()?;
         let play = json!({ "track": track.uri });
         let reply: Value = self.ask_for("toggleTrack", play).await?;
         match reply["started"].as_bool() {
             Some(true) => Ok(()),
-            _ => Err("Allow Spotify playback in the player’s window first.".into()),
+            _ => Err(text!("player-permission").into()),
         }
     }
 
     /// Asks what plays, and tells the window if that is news.
-    async fn look_at_player(&self) -> Result<Option<ImporterPlayback>, String> {
+    async fn look_at_player(&self) -> Result<Option<ImporterPlayback>, Problem> {
         let player = self.ask_for("getPlayer", json!({})).await?;
         Ok(self.plays(&player))
+    }
+
+    /// What the window needs of the settings.
+    async fn appearance(&self) -> Result<Value, Problem> {
+        let settings: Value = self.ask_for("getSettings", json!({})).await?;
+        Ok(json!({ "theme": settings["theme"], "language": settings["language"] }))
+    }
+
+    fn tell_appearance(self: &Arc<Self>, window: &tauri::AppHandle) {
+        let (this, window) = (Arc::clone(self), window.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Ok(appearance) = this.appearance().await {
+                if language::show(appearance["language"].as_str()) {
+                    translate_shell(&window);
+                }
+                tell(&window, "appearance-changed", appearance);
+            }
+        });
     }
 
     fn read(self: &Arc<Self>, line: &str, window: &tauri::AppHandle) {
@@ -169,7 +211,7 @@ impl Frontend {
             (Some(id), _) => {
                 if let Some(waiting) = self.waiting().remove(&id) {
                     let _ = waiting.reply.send(match line.error {
-                        Some(problem) => Err(problem.message),
+                        Some(problem) => Err(problem),
                         None => Ok(line.result.unwrap_or_else(null)),
                     });
                 }
@@ -192,9 +234,7 @@ impl Frontend {
                         tell(window, "lastfm-import-apply-finished", data)
                     }
                     Some("lastfmChanged") => tell(window, "lastfm-changed", ()),
-                    Some("settingsChanged") if !data.is_null() => {
-                        tell(window, "appearance-changed", json!({ "theme": data }))
-                    }
+                    Some("settingsChanged") => self.tell_appearance(window),
                     Some("player") => {
                         let player = PlayerStateEvent::deserialize(data).ok();
                         if let Some(playback) = player.and_then(|player| self.plays(&player)) {
@@ -208,6 +248,7 @@ impl Frontend {
             (None, Some("missed")) => {
                 tell(window, "lastfm-import-changed", ());
                 tell(window, "lastfm-changed", ());
+                self.tell_appearance(window);
                 let (this, window) = (Arc::clone(self), window.clone());
                 tauri::async_runtime::spawn(async move {
                     if let Ok(Some(playback)) = this.look_at_player().await {
@@ -223,6 +264,16 @@ impl Frontend {
 
 fn null() -> Box<RawValue> {
     RawValue::from_string("null".into()).expect("null is JSON")
+}
+
+/// The window translates what is in it. The menu and the title are ours.
+fn translate_shell(app: &tauri::AppHandle) {
+    if let Err(error) = install_importer_menu(app) {
+        log::warn!("Could not translate the menu: {error}");
+    }
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.set_title(&text!("title-importer"));
+    }
 }
 
 fn tell(app: &tauri::AppHandle, event: &str, payload: impl serde::Serialize + Clone) {
@@ -346,12 +397,11 @@ async fn answer(
     command: &str,
     args: Value,
     progress: Option<Channel<Value>>,
-) -> Result<String, String> {
+) -> Result<String, Problem> {
     let json = |value: Value| Ok(value.to_string());
     match command {
         "get_appearance" => {
-            let settings: Value = frontend.ask_for("getSettings", json!({})).await?;
-            return json(json!({ "theme": settings["theme"] }));
+            return json(frontend.appearance().await?);
         }
         "lastfm_import_playback" => {
             frontend.look_at_player().await?;
@@ -417,7 +467,10 @@ pub(crate) fn run(mut context: tauri::Context) {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(move |invoke| handle(&commands, invoke))
         .setup(move |app| {
-            build_importer_window(app.handle())?;
+            let chosen = language::passed_on();
+            language::show(chosen.as_deref());
+            install_importer_menu(app.handle())?;
+            build_importer_window(app.handle(), chosen.as_deref())?;
             show(app.handle());
             let app = app.handle().clone();
             std::thread::spawn(move || {
@@ -504,6 +557,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_refusal_reaches_the_window_with_its_code() {
+        let shown = |error: Value| {
+            let line = json!({ "id": 1, "error": error });
+            let line: Line = serde_json::from_value(line).unwrap();
+            InvokeError::from(line.error.unwrap()).0
+        };
+        let contracts: Value = serde_json::from_str(include_str!(
+            "../../../../crates/retune-app/tests/fixtures/ipc-contracts.json"
+        ))
+        .unwrap();
+        let expired = &contracts["importQueueExpired"];
+        let (code, message) = (&expired["code"], &expired["message"]);
+        let refusal = json!({ "code": -32000, "message": message, "data": { "code": code } });
+        assert_eq!(&shown(refusal), expired);
+        assert_eq!(shown(json!({ "code": -32602, "message": "no" })), "no");
+    }
+
     /// Takes nothing until it is told to, and then breaks.
     struct Stuck(std::sync::mpsc::Receiver<()>);
 
@@ -536,7 +607,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             let more = frontend.ask("getImport", json!({}), None).await;
-            assert!(more.unwrap_err().contains("does not respond"));
+            assert!(more.unwrap_err().message.contains("does not respond"));
             go.send(()).unwrap();
             for ask in asks {
                 assert!(ask.await.unwrap().is_err());

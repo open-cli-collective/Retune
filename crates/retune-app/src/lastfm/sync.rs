@@ -1,11 +1,12 @@
 //! Incremental import policy. The download coordinator applies plans through host I/O.
 use super::reconciliation::settled_through;
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyncPlan {
     Initialize,
-    Pause(&'static str),
+    Pause(UserMessage),
     Continue { bind_spotify: bool, window: Window },
 }
 
@@ -31,9 +32,9 @@ impl SyncPlan {
         };
         if bound.is_some() && bound != connected {
             return Self::Pause(if connected.is_none() {
-                "Last.fm sync is paused until Spotify account identity is available. Connect Spotify and sync your library, then retry here."
+                MessageCode::SpotifyNotConnected.saying("Last.fm sync is paused until Spotify account identity is available. Connect Spotify and sync your library, then retry here.")
             } else {
-                "Last.fm sync is paused because a different Spotify account is connected. Reconnect the Spotify account used for this import, then retry. Your saved progress is preserved."
+                MessageCode::ImportAccountMismatch.saying("Last.fm sync is paused because a different Spotify account is connected. Reconnect the Spotify account used for this import, then retry. Your saved progress is preserved.")
             });
         }
         let to = settled_through(now);
@@ -126,7 +127,7 @@ fn resume_preserves_the_fixed_window_and_checks_owner_before_work() {
 }
 
 impl IncrementalRange {
-    pub fn validate_page(&self, page: u32, received: u32) -> Result<(), String> {
+    pub fn validate_page(&self, page: u32, received: u32) -> Result<(), UserMessage> {
         let total = self
             .total_pages
             .ok_or_else(|| "Last.fm incremental metadata is not available yet.".to_string())?;
@@ -140,7 +141,7 @@ impl IncrementalRange {
     }
 
     /// Called only after the host has durably written this page.
-    pub fn acknowledge(&mut self, expected: &Self, page: u32) -> Result<(), String> {
+    pub fn acknowledge(&mut self, expected: &Self, page: u32) -> Result<(), UserMessage> {
         if self != expected {
             return Err("Last.fm incremental range changed before acknowledgement.".into());
         }

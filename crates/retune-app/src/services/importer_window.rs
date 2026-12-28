@@ -6,6 +6,7 @@
 use super::{AppEvent, Services};
 use crate::{
     handover::installed_frontend,
+    message::{MessageCode, UserMessage},
     serve::{serve, Output},
     tasks,
 };
@@ -26,6 +27,9 @@ use tokio::sync::watch;
 /// The argument that asks a program for only the window of the importer.
 /// `docs/FRONTENDS.md` says what that program has to do.
 pub const IMPORTER_WINDOW: &str = "--lastfm-importer";
+/// Has the `language` setting for that program, which cannot read it before its
+/// window opens. It is not set for the language of the system.
+const LANGUAGE: &str = "RETUNE_LANGUAGE";
 const OPENING: Duration = Duration::from_secs(30);
 
 /// How long the program may take to quit by itself.
@@ -135,11 +139,16 @@ impl ImporterWindow {
 type Started = (Child, ChildStdin, BufReader<ChildStdout>);
 
 /// Returns once the window is there.
-fn start(program: PathBuf, shut: &AtomicBool) -> std::io::Result<Started> {
+fn start(program: PathBuf, language: Option<&str>, shut: &AtomicBool) -> std::io::Result<Started> {
     if shut.load(Ordering::Acquire) {
         return Err(std::io::Error::other("the player is quitting"));
     }
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    match language {
+        Some(language) => command.env(LANGUAGE, language),
+        None => command.env_remove(LANGUAGE),
+    };
+    let mut child = command
         .arg(IMPORTER_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -175,22 +184,26 @@ impl Services {
     /// Opens the importer in a window of another installed frontend, by the
     /// name of its program, or brings that window to the front. Everything
     /// goes on here meanwhile. For frontends without an importer.
-    pub async fn open_importer(self: &Arc<Self>, program: &str) -> Result<(), String> {
+    pub async fn open_importer(self: &Arc<Self>, program: &str) -> Result<(), UserMessage> {
         let _opening = self.importer_window.opening.lock().await;
         match self.importer_window.find() {
             Found::Nothing => {}
             Found::Window(output) if output.notify("show", json!({})) => return Ok(()),
-            Found::Window(_) => {
-                return Err("The importer does not respond. Close its window first.".into())
-            }
+            Found::Window(_) => return Err(MessageCode::ImporterNotResponding.into()),
             Found::Leaving(mut gone) => while gone.changed().await.is_ok() {},
         }
         let name = program.to_owned();
+        let settings = self.settings.shared();
         let shut = Arc::clone(&self.importer_window.shut);
         let started = tasks::spawn_blocking(move || {
-            let path = installed_frontend(&name)
-                .ok_or_else(|| format!("{name} is not installed next to this program."))?;
-            start(path, &shut).map_err(|error| format!("Could not open the importer: {error}"))
+            let path =
+                installed_frontend(&name).ok_or_else(|| MessageCode::PlayerNotInstalled {
+                    program: name.clone(),
+                })?;
+            start(path, settings.language.as_deref(), &shut).map_err(|error| {
+                MessageCode::ImporterNotOpened
+                    .saying(format!("Could not open the importer: {error}"))
+            })
         });
         let (child, input, lines) = started.await.map_err(|error| error.to_string())??;
         let output = Output::new(input);
@@ -222,8 +235,9 @@ impl Services {
 
     /// For the importer's window, which cannot show the account's settings.
     /// The frontend gets an event to show them.
-    pub fn show_lastfm_settings(&self) -> Result<(), String> {
+    pub fn show_lastfm_settings(&self) -> Result<(), UserMessage> {
         self.emit(AppEvent::LastfmSettingsWanted)
+            .map_err(Into::into)
     }
 }
 
@@ -328,6 +342,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_window_opens_in_the_saved_language() {
+        let data = tempfile::tempdir().unwrap();
+        let services = services(data.path());
+        for (language, expected) in [(Some("pt-BR"), "pt-BR"), (None, "none")] {
+            let save = |settings: &mut crate::settings::Settings| {
+                settings.language = language.map(Into::into);
+                Ok(())
+            };
+            services.settings.mutate(save, |_, _| Ok(())).await.unwrap();
+            let window = program(&format!(
+                "[ \"${{{LANGUAGE}-none}}\" = {expected} ] || exit 1\n\
+                 echo '{{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}}'"
+            ));
+            services.open_importer(name(&window)).await.unwrap();
+            until("closed", || services.importer_window.open().is_none()).await;
+        }
+    }
+
+    #[tokio::test]
     async fn there_is_one_window_however_the_last_one_ends() {
         const READY: &str = r#"echo '{"jsonrpc":"2.0","method":"ready"}'"#;
         let data = tempfile::tempdir().unwrap();
@@ -384,8 +417,8 @@ mod tests {
             }
         );
         let (first, second) = (first.unwrap_err(), second.unwrap_err());
-        assert!(first.contains("did not open"), "{first}");
-        assert!(second.contains("quitting"), "{second}");
+        assert!(first.message.contains("did not open"), "{first}");
+        assert!(second.message.contains("quitting"), "{second}");
         assert!(services.importer_window.open().is_none());
     }
 
@@ -400,7 +433,7 @@ mod tests {
             services.importer_window.event(&AppEvent::LastfmChanged);
         }
         let error = services.open_importer(name(&window)).await.unwrap_err();
-        assert!(error.contains("does not respond"), "{error}");
+        assert!(error.message.contains("does not respond"), "{error}");
         assert_eq!(running(&services), first);
         services.shutdown().await;
         assert!(is_gone(first));
@@ -413,10 +446,10 @@ mod tests {
         for script in ["exit 1", "echo hello\nsleep 60"] {
             let window = program(script);
             let error = services.open_importer(name(&window)).await.unwrap_err();
-            assert!(error.contains("did not open"), "{error}");
+            assert!(error.message.contains("did not open"), "{error}");
         }
         let error = services.open_importer("no-such-frontend").await;
-        assert!(error.unwrap_err().contains("not installed"));
+        assert!(error.unwrap_err().message.contains("not installed"));
         assert!(services.importer_window.open().is_none());
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::{MessageCode, UserMessage};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
@@ -446,13 +447,13 @@ impl ReviewControls {
         artist: &str,
         album: &str,
         selection: Option<&[String]>,
-    ) -> Result<PageOptions, String> {
+    ) -> Result<PageOptions, UserMessage> {
         let batches = review_batches_for_read(session);
         let batch = batches
             .iter()
             .find(|b| b.page == batch_id)
             .filter(|b| self.scope == Self::scope(session, b))
-            .ok_or("The Last.fm review batch changed. Refresh before editing.")?;
+            .ok_or(MessageCode::ImportReviewChanged)?;
         let previous = session
             .page_options
             .get(&batch_options_key(batch_id))
@@ -485,7 +486,8 @@ impl ReviewControls {
             }
         }
         if selected.is_some_and(|ids| !ids.is_empty()) {
-            return Err("The selected Last.fm tracks changed. Refresh before accepting.".into());
+            return Err(MessageCode::ImportReviewChanged
+                .saying("The selected Last.fm tracks changed. Refresh before accepting."));
         }
         Ok(PageOptions {
             import_content: self.import_content,
