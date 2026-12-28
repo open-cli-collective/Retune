@@ -631,7 +631,13 @@ Spotify `FileId`. A cache miss downloads ranges into a sparse temporary file;
 the completed file moves into `audio-cache` by atomic rename. If the move fails
 (for example, across volumes), the player stages a copy beside the destination
 before replacing it. Readers opening a file ID cannot see a partial copy.
-Publication and eviction run on a blocking worker.
+Publication and eviction run on a blocking worker. A bounded cache and its
+clones serialize final renames, removals and eviction accounting. Downloading,
+copying to a staging file and reading a cache hit stay outside that writer
+lock. Each path has one eviction record containing access time and size.
+Equal timestamps favor reclaiming the larger file first. A missing file
+releases its budget. Other deletion failures keep the record for a later
+retry and report the error.
 
 The cache limit is the `audioCacheGb` setting. When a completed file pushes it over the
 limit, the least-recently-used entries are removed until it fits. Hits update the

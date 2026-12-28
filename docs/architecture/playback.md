@@ -455,7 +455,12 @@ PCM on the player thread. Natural completion still drains the final samples.
 Stopping releases speculative downloads as well as the current decoder.
 Manual replacements can supersede a replay that is still seeking. The player
 still publishes one request ID per load so the reducer can match each intent.
-A subsequent scrub applies to the selected track and keeps its load alive.
+A scrub during startup keeps that ID. A repeat selection of the same URI
+can reuse the opening stream while binding a new intent. Only the worker
+owns the decoder. It accepts a new starting position while opening, and can
+interrupt an uncached Spotify seek until it commits the result. After that,
+a different target needs fresh positioning. Failed opens can retry. Changing
+the session invalidates speculative work from the old credentials.
 Both frontends share this behavior through retune-app. Spotify Connect
 and local files keep their own seek paths.
 
