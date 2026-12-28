@@ -1,4 +1,4 @@
-import { useLingui } from '@lingui/react'
+import { useLingui } from '@lingui/react/macro'
 import { projectTracks, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, infoSelection, positionOf } from './trackSelection.ts'
 import { ShadowProgress } from './ShadowProgress'
@@ -208,8 +208,8 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
 }
 
 function App() {
-  // Redraws the texts that messageText makes when the language changes.
-  useLingui()
+  // Also redraws the texts that messageText makes when the language changes.
+  const { t } = useLingui()
   const [state, dispatch] = useReducer(reducer, initialState, initial => ({ ...initial, trackSelection: createTrackSelection() }))
   const { trackSelection } = state
   const reportInfrastructureError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
@@ -534,9 +534,9 @@ function App() {
   }, [state.settings.theme, state.systemDark])
 
   useEffect(() => {
-    const title = state.source === 'music' ? 'Retune — Library' : `Retune — ${labels[state.source].name}`
+    const title = { music: t`Retune — Library`, podcasts: t`Retune — Podcasts`, audiobooks: t`Retune — Audiobooks` }[state.source]
     getCurrentWindow().setTitle(title).catch(reportInfrastructureError)
-  }, [reportInfrastructureError, state.source])
+  }, [reportInfrastructureError, state.source, t])
 
   const setTrackEnabled = useCallback((id: number, enabled: boolean) => {
     libraryGateway.setTrackEnabled(id, enabled)

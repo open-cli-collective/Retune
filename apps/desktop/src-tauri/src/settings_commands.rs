@@ -18,7 +18,7 @@ pub(super) async fn open_preferences(app: tauri::AppHandle) -> Result<(), String
     }
     let window =
         WebviewWindowBuilder::new(&app, "preferences", WebviewUrl::App("index.html".into()))
-            .title("Preferences")
+            .title(text!("title-preferences"))
             .inner_size(680.0, 560.0)
             .min_inner_size(480.0, 360.0)
             .resizable(true);
@@ -92,10 +92,7 @@ pub(super) async fn update_settings(
 ) -> Result<(), UserMessage> {
     state.services.update_settings(patch).await?;
     // A clicked check item has already toggled itself, even if nothing changed.
-    match &state.menu_checks {
-        Some(menu_checks) => menu_checks.sync(&state.settings()).map_err(|error| {
-            format!("Settings were saved, but menu state could not be updated: {error}").into()
-        }),
-        None => Ok(()),
-    }
+    state.menu().sync(&state.settings()).map_err(|error| {
+        format!("Settings were saved, but menu state could not be updated: {error}").into()
+    })
 }

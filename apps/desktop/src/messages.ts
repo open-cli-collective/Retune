@@ -64,9 +64,11 @@ function partialSync({ progress, quotaExhausted, resumeAt }: PartialSync) {
     if (quotaExhausted) return detail
       ? t`Partial import (${detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.`
       : t`Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.`
+    // The item of the menu, by the name it has there. A test of the shell compares them.
+    const command = t`Sync from Spotify`
     return detail
-      ? t`Partial import (${detail}) — run File → Sync later to finish.`
-      : t`Partial import (Spotify rate limit) — run File → Sync later to finish.`
+      ? t`Partial import (${detail}) — choose “${command}” in the menu later to finish.`
+      : t`Partial import (Spotify rate limit) — choose “${command}” in the menu later to finish.`
   }
   const time = formatUpcoming(resumeAt)
   if (quotaExhausted) return detail

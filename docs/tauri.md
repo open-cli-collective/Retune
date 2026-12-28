@@ -116,6 +116,13 @@ Text that stays on screen is therefore made while drawing, with `useLingui` or
 from the English catalog: longer, with accents and brackets, it shows what is not
 translated and what gets cut off.
 
+The menus, native dialogs and the titles of Preferences and the importer belong to
+the shell. Their texts are Fluent files in `src-tauri/i18n`, read with `text!`,
+which the compiler checks. `PLATFORM()` in them picks words that differ by system,
+such as *Ablage* and *Datei*. When the language changes, the shell installs the menu
+again on the main thread. The title of the main window comes from its page, because
+it names what is shown.
+
 ## IPC and events
 
 Frontend calls are centralized in `apps/desktop/src/ipc.ts`; components do not

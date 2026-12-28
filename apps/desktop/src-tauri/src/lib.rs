@@ -1,9 +1,12 @@
+// First, for its macro.
+#[macro_use]
+mod language;
+
 #[cfg(test)]
 mod api_coverage;
 mod diagnostics;
 mod external_links;
 mod importer_program;
-mod language;
 mod lastfm;
 mod lastfm_import;
 mod library_commands;
@@ -18,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -66,10 +69,17 @@ const RETROAMP: &str = "retroamp";
 /// The shared services plus what only a windowed app has.
 struct AppState {
     services: Arc<Services>,
-    menu_checks: Option<MenuChecks>,
+    menu: Mutex<Menu>,
     main_events: main_events::MainEventSink,
     media_keys: MediaKeys,
     shutdown_state: AtomicU8,
+}
+
+impl AppState {
+    /// Changing an item waits for the main thread, so the lock is not kept.
+    fn menu(&self) -> Menu {
+        self.menu.lock().expect("menu mutex poisoned").clone()
+    }
 }
 
 impl std::ops::Deref for AppState {
@@ -91,12 +101,11 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
         AppEvent::LibraryChanged => emit_main(app, "library-changed", ()).map_err(text),
         AppEvent::PlaylistsChanged => emit_main(app, "playlists-changed", ()).map_err(text),
         AppEvent::SettingsChanged(_) => {
+            follow_language(app).map_err(text)?;
             settings_commands::emit_settings_changed(app, &state.settings())
         }
         AppEvent::ConnectionChanged(connection) => {
-            if let Some(menu_checks) = &state.menu_checks {
-                menu_checks.sync_connection(&connection).map_err(text)?;
-            }
+            state.menu().sync_connection(&connection).map_err(text)?;
             emit_main(app, "connection-changed", ()).map_err(text)
         }
         AppEvent::SyncStatusChanged => {
@@ -138,7 +147,9 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
     }
 }
 
-struct MenuChecks {
+/// The items that show something, or that can be disabled.
+#[derive(Clone)]
+struct Menu {
     /// Retune, then Retroamp, if it is installed.
     players: Option<[CheckMenuItem<tauri::Wry>; 2]>,
     zebra: CheckMenuItem<tauri::Wry>,
@@ -150,7 +161,7 @@ struct MenuChecks {
     disconnect: tauri::menu::MenuItem<tauri::Wry>,
 }
 
-impl MenuChecks {
+impl Menu {
     fn sync(&self, settings: &SettingsView) -> tauri::Result<()> {
         self.zebra.set_checked(settings.zebra)?;
         self.theme_system
@@ -162,11 +173,11 @@ impl MenuChecks {
 
     fn sync_connection(&self, connection: &ConnectionState) -> tauri::Result<()> {
         self.account_status.set_text(if connection.needs_reauth {
-            "Connected, new permissions needed"
+            text!("account-permissions")
         } else if connection.connected {
-            "Connected"
+            text!("account-connected")
         } else {
-            "Not connected"
+            text!("account-disconnected")
         })?;
         self.connect
             .set_enabled(!connection.connected || connection.needs_reauth)?;
@@ -193,7 +204,7 @@ fn import_local_files(app: &tauri::AppHandle) {
     app.dialog()
         .file()
         .add_filter(
-            "Audio",
+            text!("files-audio"),
             &[
                 "aac", "aif", "aiff", "flac", "m4a", "mp3", "mp4", "oga", "ogg", "opus", "wav",
                 "webm",
@@ -219,8 +230,8 @@ fn export_library(app: &tauri::AppHandle) {
     let handle = app.clone();
     app.dialog()
         .file()
-        .set_file_name("Retune Library.json")
-        .add_filter("Retune Library", &["json"])
+        .set_file_name(format!("{}.json", text!("file-name-library")))
+        .add_filter(text!("files-library"), &["json"])
         .save_file(move |path| {
             let Some(path) = path else { return };
             tauri::async_runtime::spawn(async move {
@@ -240,7 +251,7 @@ fn import_library(app: &tauri::AppHandle, replace: bool) {
     let handle = app.clone();
     app.dialog()
         .file()
-        .add_filter("Retune Library", &["json", "json.gz", "gz"])
+        .add_filter(text!("files-library"), &["json", "json.gz", "gz"])
         .pick_file(move |path| {
             let Some(path) = path else { return };
             tauri::async_runtime::spawn(async move {
@@ -254,10 +265,10 @@ fn import_library(app: &tauri::AppHandle, replace: bool) {
                         let confirmed = handle.clone();
                         handle
                             .dialog()
-                            .message("Replace your library? This cannot be undone.")
+                            .message(text!("replace-question"))
                             .buttons(MessageDialogButtons::OkCancelCustom(
-                                "Replace".into(),
-                                "Cancel".into(),
+                                text!("replace-yes"),
+                                text!("replace-no"),
                             ))
                             .show(move |replace| {
                                 if replace {
@@ -278,10 +289,8 @@ async fn apply_backup(app: tauri::AppHandle, backup: BackupImport) {
         state.notify_error(error);
         return;
     }
-    if let Some(menu_checks) = &state.menu_checks {
-        if let Err(error) = menu_checks.sync(&state.settings()) {
-            log::warn!("Could not refresh restored settings: {error}");
-        }
+    if let Err(error) = state.menu().sync(&state.settings()) {
+        log::warn!("Could not refresh restored settings: {error}");
     }
 }
 
@@ -325,81 +334,82 @@ fn handle_local_drag_event(app: &tauri::AppHandle, label: &str, event: &tauri::W
     }
 }
 
-fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Result<MenuChecks> {
-    let preferences = MenuItemBuilder::with_id("preferences", "Preferences…")
+/// In the current language, so a change of it installs the menu again.
+fn install_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Result<Menu> {
+    let preferences = MenuItemBuilder::with_id("preferences", text!("menu-preferences"))
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
     let app_menu = SubmenuBuilder::new(app, "Retune")
         .item(&preferences)
         .separator()
-        .hide()
-        .hide_others()
-        .show_all()
+        .hide_with_text(text!("menu-hide"))
+        .hide_others_with_text(text!("menu-hide-others"))
+        .show_all_with_text(text!("menu-show-all"))
         .separator()
-        .quit()
+        .quit_with_text(text!("menu-quit"))
         .build()?;
-    let window_menu = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .maximize()
+    let window_menu = SubmenuBuilder::new(app, text!("menu-window"))
+        .minimize_with_text(text!("menu-minimize"))
+        .maximize_with_text(text!("menu-maximize"))
         .separator()
-        .close_window()
+        .close_window_with_text(text!("menu-close-window"))
         .build()?;
-    let get_info = MenuItemBuilder::with_id("get_info", "Get Info")
+    let get_info = MenuItemBuilder::with_id("get_info", text!("menu-get-info"))
         .accelerator("CmdOrCtrl+I")
         .build(app)?;
-    let file = SubmenuBuilder::new(app, "File")
-        .text("setup_library", "Set Up Library…")
+    let file = SubmenuBuilder::new(app, text!("menu-file"))
+        .text("setup_library", text!("menu-setup-library"))
         .separator()
         .item(&get_info)
         .separator()
-        .text("sync_spotify", "Sync from Spotify")
-        .text("lastfm_importer", "Last.fm Importer…")
+        .text("sync_spotify", text!("menu-sync"))
+        .text("lastfm_importer", text!("menu-lastfm-importer"))
         .separator()
-        .text("add_local_files", "Add Local Files…")
-        .text("add_local_folder", "Add Local Folder…")
+        .text("add_local_files", text!("menu-add-files"))
+        .text("add_local_folder", text!("menu-add-folder"))
         .separator()
-        .text("export_library", "Export Library…")
+        .text("export_library", text!("menu-export"))
         .separator()
-        .text("restore_library", "Restore Library…")
-        .text("merge_library", "Merge Library…")
+        .text("restore_library", text!("menu-restore"))
+        .text("merge_library", text!("menu-merge"))
         .build()?;
-    let edit = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
+    let edit = SubmenuBuilder::new(app, text!("menu-edit"))
+        .undo_with_text(text!("menu-undo"))
+        .redo_with_text(text!("menu-redo"))
         .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
+        .cut_with_text(text!("menu-cut"))
+        .copy_with_text(text!("menu-copy"))
+        .paste_with_text(text!("menu-paste"))
+        .select_all_with_text(text!("menu-select-all"))
         .build()?;
-    let zoom_in = MenuItemBuilder::with_id("zoom_in", "Zoom In")
+    let zoom_in = MenuItemBuilder::with_id("zoom_in", text!("menu-zoom-in"))
         .accelerator("CmdOrCtrl+=")
         .build(app)?;
-    let zoom_out = MenuItemBuilder::with_id("zoom_out", "Zoom Out")
+    let zoom_out = MenuItemBuilder::with_id("zoom_out", text!("menu-zoom-out"))
         .accelerator("CmdOrCtrl+-")
         .build(app)?;
-    let actual_size = MenuItemBuilder::with_id("actual_size", "Actual Size")
+    let actual_size = MenuItemBuilder::with_id("actual_size", text!("menu-actual-size"))
         .accelerator("CmdOrCtrl+0")
         .build(app)?;
-    let zebra = CheckMenuItemBuilder::with_id("toggle_zebra", "Toggle Zebra Striping")
+    let zebra = CheckMenuItemBuilder::with_id("toggle_zebra", text!("menu-zebra"))
         .checked(settings.zebra)
         .build(app)?;
-    let browser = MenuItemBuilder::with_id("toggle_browser", "Show/Hide Column Browser")
+    let browser = MenuItemBuilder::with_id("toggle_browser", text!("menu-browser"))
         .accelerator("CmdOrCtrl+B")
         .build(app)?;
-    let theme_system = CheckMenuItemBuilder::with_id("theme_system", "System")
+    let theme_system = CheckMenuItemBuilder::with_id("theme_system", text!("menu-theme-system"))
         .checked(settings.theme == Theme::System)
         .build(app)?;
-    let theme_light = CheckMenuItemBuilder::with_id("theme_light", "Light")
+    let theme_light = CheckMenuItemBuilder::with_id("theme_light", text!("menu-theme-light"))
         .checked(settings.theme == Theme::Light)
         .build(app)?;
-    let theme_dark = CheckMenuItemBuilder::with_id("theme_dark", "Dark")
+    let theme_dark = CheckMenuItemBuilder::with_id("theme_dark", text!("menu-theme-dark"))
         .checked(settings.theme == Theme::Dark)
         .build(app)?;
-    let theme = SubmenuBuilder::new(app, "Theme")
+    let theme = SubmenuBuilder::new(app, text!("menu-theme"))
         .items(&[&theme_system, &theme_light, &theme_dark])
         .build()?;
-    let view = SubmenuBuilder::new(app, "View")
+    let view = SubmenuBuilder::new(app, text!("menu-view"))
         .items(&[&zoom_in, &zoom_out, &actual_size])
         .separator()
         .item(&theme)
@@ -413,7 +423,7 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         let retroamp = CheckMenuItemBuilder::with_id("player_retroamp", "Retroamp")
             .checked(false)
             .build(app)?;
-        let player = SubmenuBuilder::new(app, "Player")
+        let player = SubmenuBuilder::new(app, text!("menu-player"))
             .items(&[&retune, &retroamp])
             .build()?;
         let view = view.separator().item(&player);
@@ -422,23 +432,27 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         (view, None)
     };
     let view = view.build()?;
-    let controls = SubmenuBuilder::new(app, "Controls")
-        .text("play_pause", "Play/Pause\tSpace")
-        .text("previous", "Previous")
-        .text("next", "Next")
+    let controls = SubmenuBuilder::new(app, text!("menu-controls"))
+        .text(
+            "play_pause",
+            format!("{}\t{}", text!("menu-play-pause"), text!("key-space")),
+        )
+        .text("previous", text!("menu-previous"))
+        .text("next", text!("menu-next"))
         .build()?;
-    let connect = MenuItemBuilder::with_id("connect_spotify", "Connect to Spotify…").build(app)?;
-    let disconnect = MenuItemBuilder::with_id("disconnect_spotify", "Disconnect").build(app)?;
-    let account_status = MenuItemBuilder::with_id("spotify_status", "Not connected")
+    let connect = MenuItemBuilder::with_id("connect_spotify", text!("menu-connect")).build(app)?;
+    let disconnect =
+        MenuItemBuilder::with_id("disconnect_spotify", text!("menu-disconnect")).build(app)?;
+    let account_status = MenuItemBuilder::with_id("spotify_status", text!("account-disconnected"))
         .enabled(false)
         .build(app)?;
-    let account = SubmenuBuilder::new(app, "Account")
+    let account = SubmenuBuilder::new(app, text!("menu-account"))
         .items(&[&connect, &disconnect])
         .separator()
         .item(&account_status)
         .build()?;
-    let help = SubmenuBuilder::new(app, "Help")
-        .text("about_retune", "About Retune")
+    let help = SubmenuBuilder::new(app, text!("menu-help"))
+        .text("about_retune", text!("menu-about"))
         .build()?;
     let menu = MenuBuilder::new(app).items(&[
         &app_menu,
@@ -451,90 +465,7 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
     ]);
     let menu = menu.item(&help).build()?;
     app.set_menu(menu)?;
-    app.on_menu_event(|app, event| {
-        if app.try_state::<AppState>().is_none() {
-            return;
-        }
-        match event.id().as_ref() {
-            "get_info" => {
-                let _ = emit_main(app, "get-info", ());
-            }
-            "setup_library" => {
-                let _ = emit_main(app, "open-setup", ());
-            }
-            "add_local_files" => import_local_files(app),
-            "add_local_folder" => import_local_folder(app),
-            "export_library" => export_library(app),
-            "restore_library" => import_library(app, true),
-            "merge_library" => import_library(app, false),
-            "sync_spotify" => {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let services = Arc::clone(&handle.state::<AppState>().services);
-                    if services.sync_spotify().await.is_err() {
-                        let _ = show_event(&handle, AppEvent::SyncFailed);
-                    }
-                });
-            }
-            "lastfm_importer" => {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let opened = lastfm_import::commands::open_lastfm_importer(app.clone());
-                    if let Err(error) = opened.await {
-                        notify_error(&app, error);
-                    }
-                });
-            }
-            "connect_spotify" => spotify_commands::start_spotify_sign_in(app.clone()),
-            "disconnect_spotify" => {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = spotify_commands::disconnect_spotify(handle.clone()).await {
-                        notify_error(&handle, error);
-                    }
-                });
-            }
-            "player_retune" => show_player(app),
-            "player_retroamp" => {
-                // Choosing an item checks it, but this is still Retune.
-                show_player(app);
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let services = Arc::clone(&handle.state::<AppState>().services);
-                    match services.switch_to(RETROAMP).await {
-                        Ok(()) => handle.exit(0),
-                        Err(error) => notify_error(&handle, error),
-                    }
-                });
-            }
-            "about_retune" => {
-                app.dialog()
-                    .message(format!(
-                        "Retune {}\n\nOverlay edits stay local",
-                        app.package_info().version
-                    ))
-                    .title("About Retune")
-                    .show(|_| {});
-            }
-            "preferences" => {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = settings_commands::open_preferences(app.clone()).await {
-                        notify_error(&app, error);
-                    }
-                });
-            }
-            "zoom_in" | "zoom_out" | "actual_size" | "toggle_zebra" | "toggle_browser"
-            | "theme_system" | "theme_light" | "theme_dark" => {
-                let _ = emit_main(app, "view-action", event.id().as_ref());
-            }
-            "play_pause" | "previous" | "next" => {
-                let _ = emit_main(app, "player-action", event.id().as_ref());
-            }
-            _ => {}
-        }
-    });
-    Ok(MenuChecks {
+    Ok(Menu {
         players,
         zebra,
         theme_system,
@@ -546,13 +477,127 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
     })
 }
 
+fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
+    if app.try_state::<AppState>().is_none() {
+        return;
+    }
+    match event.id().as_ref() {
+        "get_info" => {
+            let _ = emit_main(app, "get-info", ());
+        }
+        "setup_library" => {
+            let _ = emit_main(app, "open-setup", ());
+        }
+        "add_local_files" => import_local_files(app),
+        "add_local_folder" => import_local_folder(app),
+        "export_library" => export_library(app),
+        "restore_library" => import_library(app, true),
+        "merge_library" => import_library(app, false),
+        "sync_spotify" => {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let services = Arc::clone(&handle.state::<AppState>().services);
+                if services.sync_spotify().await.is_err() {
+                    let _ = show_event(&handle, AppEvent::SyncFailed);
+                }
+            });
+        }
+        "lastfm_importer" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let opened = lastfm_import::commands::open_lastfm_importer(app.clone());
+                if let Err(error) = opened.await {
+                    notify_error(&app, error);
+                }
+            });
+        }
+        "connect_spotify" => spotify_commands::start_spotify_sign_in(app.clone()),
+        "disconnect_spotify" => {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = spotify_commands::disconnect_spotify(handle.clone()).await {
+                    notify_error(&handle, error);
+                }
+            });
+        }
+        "player_retune" => show_player(app),
+        "player_retroamp" => {
+            // Choosing an item checks it, but this is still Retune.
+            show_player(app);
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let services = Arc::clone(&handle.state::<AppState>().services);
+                match services.switch_to(RETROAMP).await {
+                    Ok(()) => handle.exit(0),
+                    Err(error) => notify_error(&handle, error),
+                }
+            });
+        }
+        "about_retune" => {
+            app.dialog()
+                .message(text!(
+                    "about-text",
+                    version = app.package_info().version.to_string()
+                ))
+                .title(text!("menu-about"))
+                .show(|_| {});
+        }
+        "preferences" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = settings_commands::open_preferences(app.clone()).await {
+                    notify_error(&app, error);
+                }
+            });
+        }
+        "zoom_in" | "zoom_out" | "actual_size" | "toggle_zebra" | "toggle_browser"
+        | "theme_system" | "theme_light" | "theme_dark" => {
+            let _ = emit_main(app, "view-action", event.id().as_ref());
+        }
+        "play_pause" | "previous" | "next" => {
+            let _ = emit_main(app, "player-action", event.id().as_ref());
+        }
+        _ => {}
+    }
+}
+
+/// The windows translate what is in them. The menu and the titles are ours.
+fn follow_language(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        let settings = state.settings();
+        if !language::show(settings.language.as_deref()) {
+            return;
+        }
+        let translate = || -> tauri::Result<()> {
+            *state.menu.lock().expect("menu mutex poisoned") = install_menu(&handle, &settings)?;
+            let app = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                if let Ok(connection) = state.connection().await {
+                    let _ = state.menu().sync_connection(&connection);
+                }
+            });
+            for (label, title) in [
+                ("preferences", text!("title-preferences")),
+                ("lastfm-importer", text!("title-importer")),
+            ] {
+                if let Some(window) = handle.get_webview_window(label) {
+                    window.set_title(&title)?;
+                }
+            }
+            Ok(())
+        };
+        if let Err(error) = translate() {
+            log::warn!("Could not change the language of the menu: {error}");
+        }
+    })
+}
+
 fn show_player(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
-    let players = state
-        .menu_checks
-        .as_ref()
-        .and_then(|menu| menu.players.as_ref());
-    if let Some([retune, retroamp]) = players {
+    if let Some([retune, retroamp]) = &state.menu().players {
         let _ = retune.set_checked(true);
         let _ = retroamp.set_checked(false);
     }
@@ -608,7 +653,9 @@ fn open_main_window(app: &tauri::AppHandle, data_folder: &Path) -> tauri::Result
         .find(|window| window.label == "main")
         .ok_or(tauri::Error::WindowNotFound)?;
     let window = WebviewWindowBuilder::from_config(app, main)?;
-    language::tell(window, language::saved(data_folder).as_deref()).build()?;
+    let chosen = language::saved(data_folder);
+    language::show(chosen.as_deref());
+    language::tell(window, chosen.as_deref()).build()?;
     Ok(())
 }
 
@@ -616,8 +663,9 @@ fn finish_startup(
     app: &tauri::AppHandle,
     files: StartupFiles,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu_checks = install_file_menu(app, &files.settings())?;
-    menu_checks.sync_connection(&ConnectionState::default())?;
+    let menu = install_menu(app, &files.settings())?;
+    menu.sync_connection(&ConnectionState::default())?;
+    app.on_menu_event(on_menu_event);
     let event_app = app.clone();
     let opener = app.clone();
     let services = Services::open(
@@ -650,7 +698,7 @@ fn finish_startup(
     services.prepare_first_view();
     app.manage(AppState {
         services: Arc::clone(&services),
-        menu_checks: Some(menu_checks),
+        menu: Mutex::new(menu),
         main_events: main_events::MainEventSink::default(),
         media_keys,
         shutdown_state: AtomicU8::new(0),
@@ -898,7 +946,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     {
         // Keep Quit available if recovery is slow or startup fails before
-        // install_file_menu. Check on the main thread to avoid replacing it.
+        // install_menu. Check on the main thread to avoid replacing it.
         let handle = app.handle().clone();
         let ready = startup_ready.clone();
         tauri::async_runtime::spawn(async move {
