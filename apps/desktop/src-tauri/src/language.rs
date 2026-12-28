@@ -11,7 +11,7 @@ struct Assets;
 
 const ENGLISH: &str = "en";
 /// What `language.ts` has, too. English comes last, because it serves everyone.
-const LANGUAGES: &[&str] = &["de", ENGLISH];
+const LANGUAGES: &[&str] = &["de", "fr", ENGLISH];
 
 /// The texts in the language that is shown. Use `text!`.
 pub(crate) static TEXTS: LazyLock<FluentLanguageLoader> =

@@ -17,6 +17,7 @@ type Catalog = () => Promise<{ messages: Messages }>
 export const languages: Readonly<Record<string, readonly [name: string, catalog: Catalog]>> = {
   en: ['English', () => import('./locales/en.po')],
   de: ['Deutsch', () => import('./locales/de.po')],
+  fr: ['Français', () => import('./locales/fr.po')],
   ...(import.meta.env.DEV && { 'en-XA': ['Pseudo (en-XA)', () => import('./locales/pseudo.ts')] }),
 }
 
