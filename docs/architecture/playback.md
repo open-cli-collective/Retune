@@ -443,7 +443,12 @@ For built-in Spotify, Retune sends interactive seeks through the fork’s
 a pending position and wake a decoder blocked on a missing range. A new
 seek can reuse the stream and downloaded bytes. The fetcher prioritizes
 the first missing byte even if an earlier read already reserved that range.
-Other commands separate groups of seeks, preserving transport order.
+Predictive preload hints allow cancellation across a press and release.
+A manual switch, interactive seek or stop can also wake an ordinary packet
+read waiting for network data. Pause, resume and automatic loads preserve
+transport order. Explicit stops and manual handoffs to files discard pending
+PCM on the player thread. Natural completion still drains the final samples.
+Stopping releases speculative downloads as well as the current decoder.
 Both frontends share this behavior through retune-app. Spotify Connect
 and local files keep their own seek paths.
 

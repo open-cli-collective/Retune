@@ -336,9 +336,12 @@ impl LocalBackend {
         Ok(())
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(super) fn stop(&mut self, cause: super::LoadCause) {
         if let Some(runtime) = &self.runtime {
-            runtime.player.stop();
+            match cause {
+                super::LoadCause::Manual => runtime.player.stop_replacing(),
+                super::LoadCause::Automatic => runtime.player.stop(),
+            }
         }
         self.snapshot = None;
         self.playing = false;
@@ -346,7 +349,7 @@ impl LocalBackend {
 
     pub(super) fn teardown(&mut self) {
         if let Some(runtime) = self.runtime.take() {
-            runtime.player.stop();
+            runtime.player.stop_replacing();
             runtime.session.shutdown();
         }
         self.playing = false;
@@ -867,6 +870,10 @@ mod tests {
         player.seek_latest(500);
         wait_for(&mut events, |e| matches!(e, PlayerEvent::Seeked { .. })).await;
         assert_eq!(rx.try_recv().unwrap(), "discard");
+        player.stop_replacing();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
+        assert_eq!(rx.try_recv().unwrap(), "discard");
+        assert_eq!(rx.try_recv().unwrap(), "pause");
         assert!(rx.try_recv().is_err());
     }
 
