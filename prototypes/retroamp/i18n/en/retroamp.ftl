@@ -209,7 +209,7 @@ system-language = SYSTEM
 # Switches for how large the store for music may be.
 # Max 8
 cache-size = { $size } GB
-# How full the store for music is. It is in one line with both buttons after it, with at most 48 letters together.
+# How full the store for music is. It is in one line with both buttons after it, with at most 41 letters together, without the numbers.
 cache-used = { $used } of { $limit } GB used
 # For { $used }, when it is less than that. Write the number as the language does, such as 0,1.
 less-than-a-bit = less than 0.1

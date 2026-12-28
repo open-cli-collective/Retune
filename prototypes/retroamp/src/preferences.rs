@@ -414,6 +414,27 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_and_its_buttons_fit_in_one_line() {
+        let mut rig = Rig::open();
+        for &language in Language::all() {
+            if language == Language::Pseudo {
+                continue;
+            }
+            rig.speak(language);
+            rig.with(|_, window, _| {
+                let used = region().number("12.3".into());
+                let used = t!("cache-used", used = used, limit = 25);
+                let widths = vec![
+                    width(&used, 6., window) + 2.,
+                    width_of(&t!("clear-all"), window),
+                    width_of(&t!("clear-others"), window),
+                ];
+                assert_eq!(fit(widths.clone(), ROOM), widths, "{language:?}");
+            });
+        }
+    }
+
+    #[test]
     fn every_choice_fits_in_the_window() {
         let mut rig = Rig::open();
         let size = SettingsPatch {
