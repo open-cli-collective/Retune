@@ -26,8 +26,7 @@ use super::{
     output::{Control, Output},
     AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason, PlaybackError, Snapshot,
 };
-
-const REAUTHORIZED: &str = "Spotify playback was reauthorized. Try again.";
+use crate::message::{MessageCode, UserMessage};
 
 struct Runtime {
     #[cfg(test)]
@@ -179,7 +178,7 @@ impl LocalBackend {
             let runtime = self
                 .runtime
                 .as_ref()
-                .ok_or_else(|| PlaybackError::message("Local playback is unavailable"))?;
+                .ok_or_else(|| PlaybackError::from(MessageCode::BuiltInPlaybackUnavailable))?;
             (
                 runtime.session.config().clone(),
                 runtime.session.cache().map(|cache| cache.as_ref().clone()),
@@ -196,12 +195,12 @@ impl LocalBackend {
         let runtime = self
             .runtime
             .as_mut()
-            .ok_or_else(|| PlaybackError::message("Local playback is unavailable"))?;
+            .ok_or_else(|| PlaybackError::from(MessageCode::BuiltInPlaybackUnavailable))?;
         if runtime.player.is_invalid() {
             session.shutdown();
-            return Err(PlaybackError::message(
-                "Local playback stopped while reconnecting to Spotify",
-            ));
+            return Err(MessageCode::BuiltInPlaybackUnavailable
+                .saying("Local playback stopped while reconnecting to Spotify")
+                .into());
         }
         runtime.player.set_session(session.clone());
         runtime.session = session;
@@ -213,7 +212,7 @@ impl LocalBackend {
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or_else(|| PlaybackError::message("Local playback is unavailable"))?;
+            .ok_or_else(|| PlaybackError::from(MessageCode::BuiltInPlaybackUnavailable))?;
         #[cfg(test)]
         if runtime.offline {
             return Ok(());
@@ -222,7 +221,8 @@ impl LocalBackend {
             Ok(_) => Ok(()),
             Err(error) => {
                 let error = session_error(client, &runtime.credentials, error).await;
-                if matches!(error, PlaybackError::Message(ref message) if message == REAUTHORIZED) {
+                if matches!(error, PlaybackError::Message(ref message) if message.reason == MessageCode::PlaybackReauthorized)
+                {
                     // The next attempt reconnects with the new credential.
                     runtime.session.shutdown();
                 }
@@ -237,7 +237,7 @@ impl LocalBackend {
         start_playing: bool,
         position_ms: u32,
         cause: super::LoadCause,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let uri = snapshot.current().uri.clone();
         self.snapshot = Some(snapshot);
         self.load(&uri, start_playing, position_ms, cause)
@@ -249,12 +249,12 @@ impl LocalBackend {
         start_playing: bool,
         position_ms: u32,
         cause: super::LoadCause,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let uri = SpotifyUri::from_uri(uri).map_err(|error| error.to_string())?;
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or("Local playback is unavailable")?;
+            .ok_or(MessageCode::BuiltInPlaybackUnavailable)?;
         if start_playing {
             runtime.output.release();
         }
@@ -270,7 +270,7 @@ impl LocalBackend {
         Ok(())
     }
 
-    pub(super) fn preload(&self, uri: &str) -> Result<bool, String> {
+    pub(super) fn preload(&self, uri: &str) -> Result<bool, UserMessage> {
         let uri = SpotifyUri::from_uri(uri).map_err(|error| error.to_string())?;
         if !uri.is_playable() {
             return Ok(false);
@@ -278,12 +278,12 @@ impl LocalBackend {
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or("Local playback is unavailable")?;
+            .ok_or(MessageCode::BuiltInPlaybackUnavailable)?;
         runtime.player.preload(uri);
         Ok(true)
     }
 
-    pub(super) fn toggle(&mut self) -> Result<(), String> {
+    pub(super) fn toggle(&mut self) -> Result<(), UserMessage> {
         self.set_playing(!self.is_playing())
     }
 
@@ -293,13 +293,13 @@ impl LocalBackend {
         self.playing && !self.runtime.as_ref().is_some_and(interrupted)
     }
 
-    pub(super) fn set_playing(&mut self, playing: bool) -> Result<(), String> {
+    pub(super) fn set_playing(&mut self, playing: bool) -> Result<(), UserMessage> {
         if self.is_playing() == playing {
             return Ok(());
         }
-        let runtime = self.runtime.as_ref().ok_or("Nothing is playing")?;
+        let runtime = self.runtime.as_ref().ok_or(MessageCode::NothingPlaying)?;
         if self.snapshot.is_none() {
-            return Err("Nothing is playing".into());
+            return Err(MessageCode::NothingPlaying.into());
         }
         self.playing = playing;
         if self.playing {
@@ -312,12 +312,12 @@ impl LocalBackend {
         Ok(())
     }
 
-    pub(super) fn seek(&self, seconds: u64) -> Result<(), String> {
-        let runtime = self.runtime.as_ref().ok_or("Nothing is playing")?;
+    pub(super) fn seek(&self, seconds: u64) -> Result<(), UserMessage> {
+        let runtime = self.runtime.as_ref().ok_or(MessageCode::NothingPlaying)?;
         let duration = self
             .snapshot
             .as_ref()
-            .ok_or("Nothing is playing")?
+            .ok_or(MessageCode::NothingPlaying)?
             .current()
             .duration_secs;
         let position_ms = u32::try_from(seconds.min(duration).saturating_mul(1000))
@@ -326,11 +326,11 @@ impl LocalBackend {
         Ok(())
     }
 
-    pub(super) fn set_volume(&mut self, volume: u8) -> Result<(), String> {
+    pub(super) fn set_volume(&mut self, volume: u8) -> Result<(), UserMessage> {
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or("Local playback is unavailable")?;
+            .ok_or(MessageCode::BuiltInPlaybackUnavailable)?;
         runtime.output.set_gain(soft_volume(volume));
         self.volume = volume;
         Ok(())
@@ -371,10 +371,7 @@ pub(super) async fn require_credentials(client: &LiveClient) -> Result<(), Playb
 }
 
 async fn stored_credentials(client: &LiveClient) -> Result<Credentials, PlaybackError> {
-    let tokens = client
-        .load_tokens()
-        .await
-        .map_err(|error| PlaybackError::message(error.to_string()))?;
+    let tokens = client.load_tokens().await.map_err(UserMessage::from)?;
     let credentials = tokens
         .and_then(|tokens| tokens.playback_credentials)
         .filter(|credentials| !credentials.username.is_empty() && !credentials.auth_data.is_empty())
@@ -386,16 +383,23 @@ async fn stored_credentials(client: &LiveClient) -> Result<Credentials, Playback
     })
 }
 
+/// Whether Spotify said no, and not only that it could not be asked.
+pub(crate) fn is_refusal(error: &LibrespotError) -> bool {
+    matches!(
+        error.kind,
+        ErrorKind::PermissionDenied | ErrorKind::Unauthenticated | ErrorKind::FailedPrecondition
+    )
+}
+
 async fn session_error(
     client: &LiveClient,
     attempted: &Credentials,
     error: LibrespotError,
 ) -> PlaybackError {
-    if !matches!(
-        error.kind,
-        ErrorKind::PermissionDenied | ErrorKind::Unauthenticated | ErrorKind::FailedPrecondition
-    ) {
-        return PlaybackError::message(error.to_string());
+    if !is_refusal(&error) {
+        return MessageCode::SpotifyUnreachable
+            .saying(error.to_string())
+            .into();
     }
     log::warn!(
         "Spotify playback authorization rejected during session verification (kind={:?}, error={error:?})",
@@ -409,7 +413,7 @@ async fn session_error(
                     || stored.auth_data != attempted.auth_data
             }) =>
         {
-            PlaybackError::message(REAUTHORIZED)
+            MessageCode::PlaybackReauthorized.into()
         }
         Ok(Some(current)) => {
             let mut cleared = current.clone();
@@ -421,15 +425,11 @@ async fn session_error(
                 .await
             {
                 Ok(_) => PlaybackError::authorization(PlaybackAuthorizationReason::Rejected),
-                Err(clear_error) => PlaybackError::message(format!(
-                    "Spotify playback authorization was rejected and could not be cleared: {clear_error}"
-                )),
+                Err(clear_error) => MessageCode::PlaybackRejected.saying(format!("Spotify playback authorization was rejected and could not be cleared: {clear_error}")).into(),
             }
         }
         Ok(None) => PlaybackError::authorization(PlaybackAuthorizationReason::Rejected),
-        Err(load_error) => PlaybackError::message(format!(
-            "Spotify playback authorization was rejected and could not be cleared: {load_error}"
-        )),
+        Err(load_error) => MessageCode::PlaybackRejected.saying(format!("Spotify playback authorization was rejected and could not be cleared: {load_error}")).into(),
     }
 }
 

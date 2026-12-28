@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::{
+    message::UserMessage,
     persistence::{LibraryState, OverlayStore, WritePolicy},
     playback::Playback,
     spotify_sync::PublishedMembership,
@@ -505,11 +506,11 @@ fn validate_uri(uri: &str) -> Result<(), String> {
 impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembership> + Sync>
     TrackEdits<'_, S, P, M>
 {
-    async fn external_target<F: Future<Output = Result<NewTrack, String>>>(
+    async fn external_target<F: Future<Output = Result<NewTrack, UserMessage>>>(
         &self,
         uri: Option<&str>,
         lookup: impl FnOnce(String) -> F,
-    ) -> Result<Option<NewTrack>, String> {
+    ) -> Result<Option<NewTrack>, UserMessage> {
         let Some(uri) = uri else { return Ok(None) };
         validate_uri(uri)?;
         let view = self.library.browse_snapshot(None);
@@ -518,7 +519,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
             let uri = requested.as_str();
             let library = view.library();
             if view.track_at_uri(library.canonical_uri(uri)).is_some() {
-                return Ok::<_, String>(true);
+                return Ok::<_, UserMessage>(true);
             }
             if library.archived_tracks().any(|track| track.uri == uri) {
                 return Err(
@@ -537,12 +538,12 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         lookup(id.to_owned()).await.map(Some)
     }
 
-    pub async fn preview<F: Future<Output = Result<NewTrack, String>>>(
+    pub async fn preview<F: Future<Output = Result<NewTrack, UserMessage>>>(
         &self,
         ids: Vec<u64>,
         target_uri: Option<String>,
         lookup: impl FnOnce(String) -> F,
-    ) -> Result<TrackMergePreview, String> {
+    ) -> Result<TrackMergePreview, UserMessage> {
         let external = self.external_target(target_uri.as_deref(), lookup).await?;
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
@@ -551,16 +552,17 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         })
         .await
         .map_err(|e| e.to_string())?
+        .map_err(Into::into)
     }
 
-    pub async fn merge<F: Future<Output = Result<NewTrack, String>>>(
+    pub async fn merge<F: Future<Output = Result<NewTrack, UserMessage>>>(
         &self,
         ids: Vec<u64>,
         uri: String,
         edit: MergeEdit,
         expected: String,
         lookup: impl FnOnce(String) -> F,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, UserMessage> {
         let external = self.external_target(Some(&uri), lookup).await?;
         let publication = self
             .library
@@ -577,10 +579,10 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
             .await?;
         let (id, excluded) = publication.value;
         self.playback.exclude_tracks(&excluded).await;
-        publication.status.map(|()| id)
+        Ok(publication.status.map(|()| id)?)
     }
 
-    pub async fn undo(&self, id: u64) -> Result<(), String> {
+    pub async fn undo(&self, id: u64) -> Result<(), UserMessage> {
         let publication = self
             .library
             .structural_async(move |library| {
@@ -593,10 +595,10 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         if !publication.value.contains(&TrackId(id)) {
             self.playback.exclude_track(id).await;
         }
-        publication.status
+        Ok(publication.status?)
     }
 
-    pub async fn remove(&self, ids: Vec<u64>) -> Result<(), String> {
+    pub async fn remove(&self, ids: Vec<u64>) -> Result<(), UserMessage> {
         let publication = self
             .library
             .structural_async(move |library| {
@@ -606,18 +608,18 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
             })
             .await?;
         self.playback.exclude_tracks(&publication.value).await;
-        publication.status
+        Ok(publication.status?)
     }
 
-    pub async fn removed(&self) -> Result<Vec<DecisionTrack>, String> {
+    pub async fn removed(&self) -> Result<Vec<DecisionTrack>, UserMessage> {
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
         tokio::task::spawn_blocking(move || removed_tracks(&library, &membership))
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string().into())
     }
 
-    pub async fn restore(&self, uri: String) -> Result<u64, String> {
+    pub async fn restore(&self, uri: String) -> Result<u64, UserMessage> {
         validate_uri(&uri)?;
         self.library
             .structural_async(move |library| {
@@ -631,6 +633,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
             })
             .await?
             .finish()
+            .map_err(Into::into)
     }
 }
 
@@ -722,7 +725,7 @@ mod tests {
             Ok(())
         }
     }
-    async fn offline(_: String) -> Result<NewTrack, String> {
+    async fn offline(_: String) -> Result<NewTrack, UserMessage> {
         panic!("local decision made a remote request")
     }
 
@@ -781,7 +784,10 @@ mod tests {
                 playback: &playback,
                 membership: || PublishedMembership::new(Default::default()),
             };
-            assert_eq!(service.remove(vec![b]).await.unwrap_err(), "save failed");
+            assert_eq!(
+                service.remove(vec![b]).await.unwrap_err().message,
+                "save failed"
+            );
             assert_eq!(
                 playback.test_queue_ids().await,
                 if installed { vec![a] } else { vec![a, b] }
@@ -902,6 +908,7 @@ mod tests {
             .await
             .err()
             .unwrap()
+            .message
             .contains("Restore"));
         assert_eq!(service.restore("b".into()).await.unwrap(), id);
         assert_eq!(service.restore("b".into()).await.unwrap(), id);

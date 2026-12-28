@@ -11356,12 +11356,14 @@ fn apply_test_plan(session: &LastFmImportSessionV2) -> ApplyPlan {
 
 #[test]
 fn apply_failure_policy_is_independent_of_display_text() {
+    use crate::message::MessageCode;
     let localized: ApplyFailure = crate::spotify_membership::SpotifyActionFailure {
-        kind: crate::spotify_membership::SpotifyActionFailureKind::RateLimited,
-        message: "Spotify is taking a short break.".into(),
+        message: MessageCode::SpotifyLimited {
+            quota_exhausted: false,
+            resume_at: Some(7_261),
+        }
+        .saying("Spotify is taking a short break."),
         endpoint_family: Some("/me/tracks".into()),
-        retry_at: Some(7_261),
-        ambiguous_outcome: false,
         source: None,
     }
     .into();
@@ -11372,11 +11374,8 @@ fn apply_failure_policy_is_independent_of_display_text() {
     assert!(!localized.ambiguous_outcome);
 
     let misleading: ApplyFailure = crate::spotify_membership::SpotifyActionFailure {
-        kind: crate::spotify_membership::SpotifyActionFailureKind::Other,
         message: "Spotify rate limited /me/library; this is display copy only".into(),
         endpoint_family: None,
-        retry_at: None,
-        ambiguous_outcome: false,
         source: None,
     }
     .into();
@@ -11384,11 +11383,8 @@ fn apply_failure_policy_is_independent_of_display_text() {
     assert_eq!(misleading.retry_at, None);
 
     let ambiguous: ApplyFailure = crate::spotify_membership::SpotifyActionFailure {
-        kind: crate::spotify_membership::SpotifyActionFailureKind::Other,
-        message: "Outcome is uncertain.".into(),
+        message: MessageCode::SpotifyChangeUncertain.saying("Outcome is uncertain."),
         endpoint_family: Some("/me/library".into()),
-        retry_at: None,
-        ambiguous_outcome: true,
         source: None,
     }
     .into();

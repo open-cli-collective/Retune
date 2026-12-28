@@ -174,15 +174,9 @@ fn command(path: &Path, data_folder: &Path) -> Command {
 /// `known` names the ones that belong to this app. The folder can have other
 /// programs, and the settings are a file that anything can change.
 pub fn chosen_frontend(data_folder: &Path, known: &[&str]) -> Option<Command> {
-    #[derive(Default, Deserialize)]
-    struct Choice {
-        #[serde(default)]
-        frontend: String,
-    }
     let frontend = std::env::var(FRONTEND).ok().or_else(|| {
-        let settings = fs::read(data_folder.join("settings.json")).ok()?;
-        let choice: Choice = serde_json::from_slice(&settings).unwrap_or_default();
-        Some(choice.frontend).filter(|name| !name.is_empty())
+        let frontend = saved_setting(data_folder, "frontend")?;
+        Some(frontend).filter(|name| !name.is_empty())
     })?;
     if own_name()? == frontend || !known.contains(&frontend.as_str()) {
         return None;
@@ -198,6 +192,19 @@ pub fn chosen_frontend(data_folder: &Path, known: &[&str]) -> Option<Command> {
     let mut command = command(&path, data_folder);
     command.env(FRONTEND, frontend);
     Some(command)
+}
+
+/// The `language` setting, for a window that is created before the services are
+/// open. `None` stands for the language of the system.
+pub fn saved_language(data_folder: &Path) -> Option<String> {
+    saved_setting(data_folder, "language")
+}
+
+/// A text in the settings, without opening them.
+fn saved_setting(data_folder: &Path, name: &str) -> Option<String> {
+    let settings = fs::read(data_folder.join("settings.json")).ok()?;
+    let settings: serde_json::Value = serde_json::from_slice(&settings).ok()?;
+    Some(settings.get(name)?.as_str()?.to_owned())
 }
 
 /// The window of this frontend is there.
@@ -265,6 +272,22 @@ mod tests {
         let found = installed_frontend(&name);
         fs::remove_file(link).unwrap();
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn the_language_can_be_read_before_the_settings_are_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = |text: &str| {
+            fs::write(folder.path().join("settings.json"), text).unwrap();
+            saved_language(folder.path())
+        };
+        assert_eq!(saved_language(folder.path()), None);
+        assert_eq!(
+            read(r#"{"language":"de","volume":7}"#).as_deref(),
+            Some("de")
+        );
+        assert_eq!(read(r#"{"language":null}"#), None);
+        assert_eq!(read("damaged"), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Spotify client publication and authorization lifetime. The host owns
 //! credentials, loopback consent and the executor for blocking calls.
+use crate::message::{MessageCode, UserMessage};
 use retune_spotify::{
     catalog::SpotifyCatalog,
     client::{HttpTransport, SpotifyClient},
@@ -69,12 +70,12 @@ impl SpotifySession {
         client_id: &str,
         tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
         catalog: Arc<Mutex<SpotifyCatalog>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         if !Arc::ptr_eq(
             tokio::sync::OwnedRwLockWriteGuard::rwlock(commit),
             &self.commit_gate,
         ) {
-            return Err("The Spotify connection changed. Try again.".into());
+            return Err(MessageCode::SpotifyConnectionChanged.into());
         }
         self.configure(client_id, tokens, catalog);
         Ok(())
@@ -106,27 +107,25 @@ impl SpotifySession {
         drop(previous);
     }
 
-    pub fn provider(&self) -> Result<Arc<SpotifyClient<HttpTransport>>, String> {
+    pub fn provider(&self) -> Result<Arc<SpotifyClient<HttpTransport>>, UserMessage> {
         self.state
             .lock()
             .expect("Spotify session mutex poisoned")
             .provider
             .clone()
-            .ok_or_else(|| {
-                "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
-            })
+            .ok_or_else(|| MessageCode::SpotifyClientIdMissing.into())
     }
 
     /// Bind work to the actual client the host captured. A delayed task
     /// must not borrow a replacement client's current revision.
-    pub fn revision_for(&self, client: &SpotifyClient<HttpTransport>) -> Result<u64, String> {
+    pub fn revision_for(&self, client: &SpotifyClient<HttpTransport>) -> Result<u64, UserMessage> {
         let state = self.state.lock().expect("Spotify session mutex poisoned");
         state
             .provider
             .as_deref()
             .filter(|current| std::ptr::eq(*current, client))
             .map(|_| state.revision)
-            .ok_or_else(|| "The Spotify connection changed. Try again.".into())
+            .ok_or_else(|| MessageCode::SpotifyConnectionChanged.into())
     }
 
     pub(crate) fn recent_artists(&self) -> &crate::spotify_browse::RecentArtists {
@@ -140,15 +139,15 @@ impl SpotifySession {
             .revision
     }
 
-    fn ensure_revision(&self, revision: u64) -> Result<(), String> {
+    fn ensure_revision(&self, revision: u64) -> Result<(), UserMessage> {
         (self.revision() == revision)
             .then_some(())
-            .ok_or_else(|| "The Spotify connection changed. Try again.".into())
+            .ok_or_else(|| MessageCode::SpotifyConnectionChanged.into())
     }
 
     /// A credential replacement can be waiting on the membership gate held
     /// by preparation. Never wait for its write lease while holding that gate.
-    pub(crate) async fn prepare_edit<T, E: From<String>>(
+    pub(crate) async fn prepare_edit<T, E: From<UserMessage>>(
         &self,
         revision: u64,
         preparation: impl std::future::Future<Output = Result<T, E>>,
@@ -158,19 +157,19 @@ impl SpotifySession {
         drop(
             self.commit_gate
                 .try_read()
-                .map_err(|_| "The Spotify connection is changing. Try again.".to_string())?,
+                .map_err(|_| connection_changing())?,
         );
         self.ensure_revision(revision)?;
         let prepared = tokio::select! {
             biased;
-            _=changed=>return Err("The Spotify connection changed. Try again.".to_string().into()),
+            _=changed=>return Err(UserMessage::from(MessageCode::SpotifyConnectionChanged).into()),
             result=preparation=>result?,
         };
         let grant = self
             .commit_gate
             .clone()
             .try_read_owned()
-            .map_err(|_| "The Spotify connection is changing. Try again.".to_string())?;
+            .map_err(|_| connection_changing())?;
         self.ensure_revision(revision)?;
         Ok((prepared, grant))
     }
@@ -178,16 +177,16 @@ impl SpotifySession {
     pub async fn commit_revision(
         &self,
         revision: u64,
-    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, UserMessage> {
         // Each domain serializes its own writes. Only credential changes need exclusivity.
         let guard = Arc::clone(&self.commit_gate).read_owned().await;
         self.ensure_revision(revision)?;
         Ok(guard)
     }
 
-    pub fn begin_oauth(&self, identity: String) -> Result<SpotifyOAuthAttempt<'_>, String> {
+    pub fn begin_oauth(&self, identity: String) -> Result<SpotifyOAuthAttempt<'_>, UserMessage> {
         self.admit_oauth(identity, None)?
-            .ok_or_else(|| "Spotify authorization is already in progress.".into())
+            .ok_or_else(|| MessageCode::SpotifySignInRunning.into())
     }
 
     /// Only another active web login for this client can service a new play
@@ -196,7 +195,7 @@ impl SpotifySession {
         &'a self,
         identity: String,
         playback: &'a crate::playback::Playback,
-    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, String> {
+    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, UserMessage> {
         self.admit_oauth(identity, Some(playback))
     }
 
@@ -204,7 +203,7 @@ impl SpotifySession {
         &'a self,
         identity: String,
         login: Option<&'a crate::playback::Playback>,
-    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, String> {
+    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, UserMessage> {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         if state.active_invalidations != 0
             || state.active_oauth.is_some()
@@ -221,7 +220,7 @@ impl SpotifySession {
                 }
                 playback.login_failed();
             }
-            return Err("Spotify authorization is already in progress.".into());
+            return Err(MessageCode::SpotifySignInRunning.into());
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         state.active_oauth = Some(Arc::clone(&cancelled));
@@ -303,6 +302,10 @@ impl SpotifySession {
     }
 }
 
+fn connection_changing() -> UserMessage {
+    MessageCode::SpotifyConnectionChanged.saying("The Spotify connection is changing. Try again.")
+}
+
 struct Invalidation<'a>(&'a SpotifySession);
 
 impl Drop for Invalidation<'_> {
@@ -341,12 +344,13 @@ impl SpotifyOAuthAttempt<'_> {
         Arc::clone(&self.cancelled)
     }
 
-    fn ensure_current(&self, identity: &str) -> Result<(), String> {
+    fn ensure_current(&self, identity: &str) -> Result<(), UserMessage> {
         if self.cancelled.load(Ordering::Acquire)
             || self.identity != identity
             || self.owner.revision() != self.revision
         {
-            return Err("The Spotify connection changed during authorization. Try again.".into());
+            return Err(MessageCode::SpotifyConnectionChanged
+                .saying("The Spotify connection changed during authorization. Try again."));
         }
         Ok(())
     }
@@ -354,7 +358,7 @@ impl SpotifyOAuthAttempt<'_> {
     pub async fn commit(
         &self,
         identity: &str,
-    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, UserMessage> {
         let guard = self.owner.exclusive().await;
         self.ensure_current(identity)?;
         Ok(guard)
@@ -363,7 +367,7 @@ impl SpotifyOAuthAttempt<'_> {
     pub async fn commit_replacement(
         &self,
         identity: &str,
-    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, UserMessage> {
         let guard = self.commit(identity).await?;
         self.owner.bump_revision();
         Ok(guard)
@@ -422,7 +426,7 @@ mod tests {
         let session = SpotifySession::default();
         let edit = session.prepare_edit(
             session.revision(),
-            std::future::pending::<Result<(), String>>(),
+            std::future::pending::<Result<(), UserMessage>>(),
         );
         tokio::pin!(edit);
         tokio::select! {
@@ -448,7 +452,7 @@ mod tests {
         drop(reader);
         invalidate.await;
         let ((), grant) = session
-            .prepare_edit(session.revision(), async { Ok::<(), String>(()) })
+            .prepare_edit(session.revision(), async { Ok::<(), UserMessage>(()) })
             .await
             .unwrap();
         let disconnect = session.invalidate();

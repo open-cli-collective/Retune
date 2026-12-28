@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, createRef, Profiler, StrictMode, useState } from 'react'
+import { i18n } from '@lingui/core'
+import { I18nProvider } from '@lingui/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlbumPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview, TrackSort } from '../src/types.ts'
@@ -93,11 +95,13 @@ async function emitNativeEvent(name: string, payload: unknown) {
   })
 }
 
+const show = (element: React.ReactNode) => root?.render(<I18nProvider i18n={i18n}>{element}</I18nProvider>)
+
 async function render(element: React.ReactNode) {
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
-  await act(async () => { root?.render(element) })
+  await act(async () => show(element))
   return container
 }
 
@@ -276,7 +280,7 @@ describe('Spotify and Last.fm status bar', () => {
     expect(cooldownView.textContent).not.toContain('Sync available')
     expect(syncNow()?.disabled).toBe(false)
 
-    await act(async () => root?.render(<StatusBar
+    await act(async () => show(<StatusBar
       view={null}
       unit="track"
       syncPhase="Syncing saved albums…"
@@ -500,14 +504,14 @@ describe('mounted native interaction boundaries', () => {
     const element = view.firstElementChild!
     const height = vi.fn(() => 180)
     Object.defineProperty(element, 'clientHeight', { get: height })
-    await act(async () => root?.render(<List count={400} />))
+    await act(async () => show(<List count={400} />))
     expect(height).not.toHaveBeenCalled()
     element.scrollTop = 1800
     await act(async () => element.dispatchEvent(new Event('scroll')))
     expect(Number(element.textContent)).toBeGreaterThan(0)
     // Emulate the browser clamping the offset before it fires a scroll event.
     element.scrollTop = 0
-    await act(async () => root?.render(<List count={80} />))
+    await act(async () => show(<List count={80} />))
     expect(element.textContent).toBe('0')
   })
 
@@ -845,7 +849,7 @@ describe('mounted native interaction boundaries', () => {
     expect(button('Checking follow status…')!.disabled).toBe(true)
     expect(invokeMock.mock.calls.filter(([command]) => command === 'spotify_artist_page')).toHaveLength(1)
 
-    await act(async () => root?.render(<SpotifySearch {...props} navigation={navigationB} />))
+    await act(async () => show(<SpotifySearch {...props} navigation={navigationB} />))
     await waitFor(() => expect(button('✓ Following')).toBeDefined())
     expect(view.textContent).toContain('Artist B')
 
@@ -956,7 +960,7 @@ describe('mounted native interaction boundaries', () => {
     const origin = onPlay.mock.calls[0][2]!
     expect(origin.kind).toBe('spotify')
     expect(origin).toMatchObject({ navigation: [{ kind: 'album', uri: page.uri }] })
-    await act(async () => root?.render(<SpotifySearch key="restored" {...props} restore={{ uri: page.tracks[0].uri, origin }} />))
+    await act(async () => show(<SpotifySearch key="restored" {...props} restore={{ uri: page.tracks[0].uri, origin }} />))
     expect(view.textContent).toContain('Origin Track')
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
     expect(onPlay).toHaveBeenCalledTimes(1)
@@ -1650,10 +1654,10 @@ describe('mounted native interaction boundaries', () => {
       Object.defineProperty(scroll.firstElementChild!, 'offsetHeight', { configurable: true, value: size * 18 + 20 })
       Object.defineProperty(scroll.querySelector('.track-header')!, 'offsetHeight', { configurable: true, value: 20 })
       await act(async () => { scroll.scrollTop = 0; scroll.dispatchEvent(new Event('scroll')) })
-      await act(async () => root?.render(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={tracks} selectedIds={new Set([10])} selectionAnchor={10} />))
+      await act(async () => show(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={tracks} selectedIds={new Set([10])} selectionAnchor={10} />))
       expect(scroll.scrollTop).toBe(0)
       // Main-window prefix search selects a row before its requestAnimationFrame focuses it.
-      await act(async () => root?.render(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={tracks} selectionAnchor={750} />))
+      await act(async () => show(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={tracks} selectionAnchor={750} />))
       expect(view.querySelector<HTMLElement>('[data-track-id="750"]')?.tabIndex).toBe(0)
       expect(scroll.scrollTop).toBeGreaterThan(0)
       await act(async () => { scroll.scrollTop = 0; scroll.dispatchEvent(new Event('scroll')) })
@@ -1661,7 +1665,7 @@ describe('mounted native interaction boundaries', () => {
       expect(view.querySelector('[data-track-id="750"]')).not.toBeNull()
       expect(view.querySelectorAll('[data-track-id]').length).toBeLessThan(100)
     }
-    await act(async () => root?.render(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={[tracks[0]]} />))
+    await act(async () => show(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={[tracks[0]]} />))
     expect(view.querySelector<HTMLElement>('[data-track-id="1"]')?.tabIndex).toBe(0)
   })
 
@@ -4554,7 +4558,7 @@ describe('native Preferences window', () => {
     await waitFor(() => expect(button().disabled).toBe(false))
 
     await act(async () => view.querySelector<HTMLInputElement>('[aria-label="Very High, 320 kbps"]')!.click())
-    await act(async () => root?.render(preferences(320)))
+    await act(async () => show(preferences(320)))
     expect(button().disabled).toBe(true)
     await act(async () => finish(cacheUsage(2, 1.5)))
     expect(view.textContent).toContain('1.5 GB at other qualities')
@@ -4568,7 +4572,7 @@ describe('native Preferences window', () => {
 
     await clickText(view, 'Clear other qualities')
     await act(async () => view.querySelector<HTMLInputElement>('[aria-label="High, 160 kbps"]')!.click())
-    await act(async () => root?.render(preferences(160)))
+    await act(async () => show(preferences(160)))
     expect(measurements()).toBe(before)
     await act(async () => finishClear(cacheUsage(1)))
     expect(measurements()).toBe(before + 1)
@@ -4784,7 +4788,7 @@ describe('Last.fm cross-window recovery', () => {
     await act(async () => view.querySelector<HTMLButtonElement>('#preferences-library-tab')!.click())
     const checkbox = [...view.querySelectorAll('label')].find(label => label.textContent?.includes('Scrobble tracks to Last.fm'))!.querySelector<HTMLInputElement>('input')!
     if (edited) await act(async () => { checkbox.click(); checkbox.click() })
-    await act(async () => root!.render(<Preferences {...props} settings={{ ...defaultSettings, lastfmScrobbling: true }} />))
+    await act(async () => show(<Preferences {...props} settings={{ ...defaultSettings, lastfmScrobbling: true }} />))
     expect(checkbox.checked).toBe(!edited)
     await act(async () => view.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ lastfmScrobbling: !edited }))

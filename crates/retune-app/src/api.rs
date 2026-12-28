@@ -6,7 +6,7 @@ pub use crate::media_keys::MediaKeys;
 pub use crate::{
     artwork::Cover,
     durable_file::atomic_write,
-    handover::{chosen_frontend, data_folder, installed_frontend, start_frontend},
+    handover::{chosen_frontend, data_folder, installed_frontend, saved_language, start_frontend},
     lastfm::{
         connection::{credentials_from, Credentials, LastFmState},
         importer::{

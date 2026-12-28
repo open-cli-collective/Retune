@@ -1,5 +1,6 @@
 //! Explicit Spotify library edits shared by interactive and import hosts.
 use crate::{
+    message::UserMessage,
     persistence::{LibraryOwner, OverlayStore, WritePolicy},
     spotify_browse::{self as provider, saved_album_record, AlbumContentError},
     spotify_session::SpotifySession,
@@ -21,7 +22,7 @@ use std::{
 
 /// Hand the serialization gate to blocking writes so cancellation cannot release it early.
 pub trait ActionGuard: MembershipGuard {
-    type Error: From<String> + Send;
+    type Error: From<String> + From<UserMessage> + Send;
     type Gate: Send + 'static;
     fn edit(
         &mut self,
@@ -46,12 +47,14 @@ pub async fn membership_edit<M: sync::Membership>(
         M::Guard,
         tokio::sync::OwnedRwLockReadGuard<()>,
     ),
-    String,
+    UserMessage,
 > {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
     let (guard, grant) = session
-        .prepare_edit(revision, async { Ok::<_, String>(membership.lock().await) })
+        .prepare_edit(revision, async {
+            Ok::<_, UserMessage>(membership.lock().await)
+        })
         .await?;
     Ok((provider, guard, grant))
 }
@@ -63,7 +66,7 @@ pub async fn mutation_client(
         Arc<SpotifyClient<HttpTransport>>,
         tokio::sync::OwnedRwLockReadGuard<()>,
     ),
-    String,
+    UserMessage,
 > {
     let provider = session.provider()?;
     let grant = session
@@ -77,7 +80,7 @@ pub fn album_id(uri: &str) -> Option<&str> {
 fn track_id(uri: &str) -> Option<&str> {
     spotify_id(uri, "track").ok()
 }
-pub fn validate_spotify_track_uris(uris: &[String]) -> Result<(), String> {
+pub fn validate_spotify_track_uris(uris: &[String]) -> Result<(), UserMessage> {
     if uris.iter().any(|uri| track_id(uri).is_none()) {
         return Err("Expected Spotify track URIs".into());
     }
@@ -193,7 +196,7 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
         Err(AlbumContentError::Spotify(error)) => {
             return Err(cooldown_store.failure(error, None).await)
         }
-        Err(AlbumContentError::Other(message)) => return Err(G::Error::from(message)),
+        Err(AlbumContentError::Other(message)) => return Err(message.into()),
     };
     for track in &mut tracks {
         if track.alb.is_empty() {
@@ -463,7 +466,7 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
         Err(AlbumContentError::Spotify(error)) => {
             return Err(cooldown_store.failure(error, None).await)
         }
-        Err(AlbumContentError::Other(message)) => return Err(G::Error::from(message)),
+        Err(AlbumContentError::Other(message)) => return Err(message.into()),
     };
     let uris = tracks
         .iter()

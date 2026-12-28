@@ -3,7 +3,7 @@
 //! window asks for goes there as lines of JSON, and so do the answers back.
 //! `docs/FRONTENDS.md` describes this.
 use crate::{
-    external_links,
+    external_links, language,
     lastfm_import::commands::build_importer_window,
     main_events::{ImporterPlayback, SpotifyPlayRequest},
 };
@@ -184,6 +184,21 @@ impl Frontend {
         Ok(self.plays(&player))
     }
 
+    /// What the window needs of the settings.
+    async fn appearance(&self) -> Result<Value, Problem> {
+        let settings: Value = self.ask_for("getSettings", json!({})).await?;
+        Ok(json!({ "theme": settings["theme"], "language": settings["language"] }))
+    }
+
+    fn tell_appearance(self: &Arc<Self>, window: &tauri::AppHandle) {
+        let (this, window) = (Arc::clone(self), window.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Ok(appearance) = this.appearance().await {
+                tell(&window, "appearance-changed", appearance);
+            }
+        });
+    }
+
     fn read(self: &Arc<Self>, line: &str, window: &tauri::AppHandle) {
         let Ok(line) = serde_json::from_str::<Line>(line) else {
             return;
@@ -215,9 +230,7 @@ impl Frontend {
                         tell(window, "lastfm-import-apply-finished", data)
                     }
                     Some("lastfmChanged") => tell(window, "lastfm-changed", ()),
-                    Some("settingsChanged") if !data.is_null() => {
-                        tell(window, "appearance-changed", json!({ "theme": data }))
-                    }
+                    Some("settingsChanged") => self.tell_appearance(window),
                     Some("player") => {
                         let player = PlayerStateEvent::deserialize(data).ok();
                         if let Some(playback) = player.and_then(|player| self.plays(&player)) {
@@ -231,6 +244,7 @@ impl Frontend {
             (None, Some("missed")) => {
                 tell(window, "lastfm-import-changed", ());
                 tell(window, "lastfm-changed", ());
+                self.tell_appearance(window);
                 let (this, window) = (Arc::clone(self), window.clone());
                 tauri::async_runtime::spawn(async move {
                     if let Ok(Some(playback)) = this.look_at_player().await {
@@ -373,8 +387,7 @@ async fn answer(
     let json = |value: Value| Ok(value.to_string());
     match command {
         "get_appearance" => {
-            let settings: Value = frontend.ask_for("getSettings", json!({})).await?;
-            return json(json!({ "theme": settings["theme"] }));
+            return json(frontend.appearance().await?);
         }
         "lastfm_import_playback" => {
             frontend.look_at_player().await?;
@@ -440,7 +453,7 @@ pub(crate) fn run(mut context: tauri::Context) {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(move |invoke| handle(&commands, invoke))
         .setup(move |app| {
-            build_importer_window(app.handle())?;
+            build_importer_window(app.handle(), language::passed_on().as_deref())?;
             show(app.handle());
             let app = app.handle().clone();
             std::thread::spawn(move || {

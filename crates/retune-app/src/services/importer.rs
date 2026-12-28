@@ -38,8 +38,12 @@ impl Services {
                 settings: &self.settings,
                 cooldown_store: &self.cooldown_store,
             },
-            || self.provider(),
-            || stored_connection_state(&self.token_store).map(|state| state.connected),
+            || self.provider().map_err(|error| error.message),
+            || {
+                stored_connection_state(&self.token_store)
+                    .map(|state| state.connected)
+                    .map_err(|error| error.message)
+            },
         )
     }
 

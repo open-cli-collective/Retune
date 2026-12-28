@@ -4,6 +4,7 @@
 use crate::{
     spotify_provider::format_resume_time,
     spotify_sync::{LibraryKind, SectionProgress},
+    unix_now,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -47,9 +48,108 @@ pub enum MessageCode {
         resume_at: Option<u64>,
     },
     SyncedWithoutGenres,
+
+    /// There is no Spotify Client ID in the settings.
+    SpotifyClientIdMissing,
+    /// This needs a Spotify account, and none is connected.
+    SpotifyNotConnected,
+    /// The account or Client ID was replaced while this was going on.
+    SpotifyConnectionChanged,
+    SpotifySignInRunning,
+    /// Another program uses the port that the browser answers to.
+    SpotifySignInPortTaken {
+        port: u16,
+    },
+    /// Nobody answered in the browser.
+    SpotifySignInTimedOut,
+    /// The user or Spotify said no in the browser.
+    SpotifySignInDenied,
+    SpotifySignInFailed,
+    /// Spotify no longer accepts the sign-in. Connecting again helps.
+    SpotifySignInExpired,
+    /// Playback was allowed for another account than the connected one.
+    SpotifyAccountMismatch,
+    /// The sign-in is from before Retune needed all of its permissions.
+    /// Connecting again helps.
+    SpotifyPermissionsMissing,
+    BrowserNotOpened,
+    /// The tokens could not be read from or written to where they are kept.
+    SpotifyTokensInaccessible,
+    /// There was no answer, usually because of the network.
+    SpotifyUnreachable,
+    /// Spotify has a problem of its own.
+    SpotifyUnavailable,
+    /// Spotify allows no more requests for now. `resume_at` is in Unix seconds.
+    SpotifyLimited {
+        quota_exhausted: bool,
+        resume_at: Option<u64>,
+    },
+    /// Spotify refused a request, with an HTTP status.
+    SpotifyRefused {
+        status: u16,
+    },
+    /// A change may have reached Spotify or not. Look before trying again.
+    SpotifyChangeUncertain,
+
+    /// Built-in playback needs a permission of its own.
+    PlaybackNotAuthorized,
+    /// Spotify refused built-in playback, which needs Premium.
+    PlaybackRejected,
+    /// The permission was given in the meantime. Trying again works.
+    PlaybackReauthorized,
+    BuiltInPlaybackUnavailable,
+    BuiltInPlaybackRestarting,
+    BuiltInPlaybackStopped,
+    FilePlaybackUnavailable,
+    /// Playback on another device needs Spotify to be open there.
+    NoSpotifyDevice,
+    /// Playback paused because no audio device works.
+    NoAudioDevice,
+    AudiobooksUnsupported,
+    /// Playback goes on with the next track.
+    TrackUnavailable {
+        name: String,
+    },
+    NothingPlaying,
+    NoTrackChosen,
+    /// There is nothing to play in what was chosen.
+    NothingToPlay,
+    /// All of the chosen tracks are disabled.
+    NoEnabledTrack,
+    FileNotInLibrary,
+    /// These changed after they were shown, so a position in them means nothing.
+    QueueChanged,
+    PlaylistChanged,
+    LibraryChanged,
+    PlaylistNotFound,
+    /// What became of a play request that did not start.
+    PlaybackReplaced,
+    PlaybackStopped,
+    SpotifyDisconnected,
+    PlaybackNotStarted,
+    /// The setting is saved, but the player does not follow it yet.
+    VolumeNotApplied {
+        cause: Box<UserMessage>,
+    },
+    RepeatNotApplied {
+        cause: Box<UserMessage>,
+    },
+    /// What the last frontend played does not go on here.
+    PlaybackNotResumed {
+        cause: Box<UserMessage>,
+    },
 }
 
 impl MessageCode {
+    /// With a text that says more than the code does, such as what a server
+    /// answered.
+    pub(crate) fn saying(self, message: impl Into<String>) -> UserMessage {
+        UserMessage {
+            reason: self,
+            message: message.into(),
+        }
+    }
+
     fn english(&self) -> String {
         match self {
             Self::Other => "Something went wrong.",
@@ -62,6 +162,59 @@ impl MessageCode {
                 return partial_sync(progress, *quota_exhausted, *resume_at, chrono::Local::now())
             }
             Self::SyncedWithoutGenres => "Imported without genres (Spotify rate limit) — genres will fill in on a later sync.",
+            Self::SpotifyClientIdMissing => "Spotify Client ID is missing. Add it in Preferences, then try again.",
+            Self::SpotifyNotConnected => "Connect to Spotify first.",
+            Self::SpotifyConnectionChanged => "The Spotify connection changed. Try again.",
+            Self::SpotifySignInRunning => "Spotify authorization is already in progress.",
+            Self::SpotifySignInPortTaken { port } => {
+                return format!("Port {port} is in use, so Spotify cannot answer.")
+            }
+            Self::SpotifySignInTimedOut => "Spotify authorization timed out.",
+            Self::SpotifySignInDenied => "Spotify authorization was denied.",
+            Self::SpotifySignInFailed => "Spotify authorization failed.",
+            Self::SpotifySignInExpired => "The Spotify sign-in has expired. Connect again.",
+            Self::SpotifyAccountMismatch => "Playback authorization used a different Spotify account. Try again with the account connected to Retune.",
+            Self::SpotifyPermissionsMissing => "Reconnect to Spotify to enable playlists (File → Account).",
+            Self::BrowserNotOpened => "The browser could not be opened.",
+            Self::SpotifyTokensInaccessible => "The Spotify sign-in could not be read or saved.",
+            Self::SpotifyUnreachable => "Spotify could not be reached.",
+            Self::SpotifyUnavailable => "Spotify has a problem. Try again later.",
+            Self::SpotifyLimited { .. } => "Spotify allows no more requests for now.",
+            Self::SpotifyRefused { status } => return format!("Spotify refused the request (HTTP {status})."),
+            Self::SpotifyChangeUncertain => "The change may have reached Spotify. Check before trying again.",
+            Self::PlaybackNotAuthorized => "Spotify playback needs one-time authorization before this track can play.",
+            Self::PlaybackRejected => "Spotify rejected playback authorization. Spotify Premium is required; authorize playback again before retrying this track.",
+            Self::PlaybackReauthorized => "Spotify playback was reauthorized. Try again.",
+            Self::BuiltInPlaybackUnavailable => "Local playback is unavailable",
+            Self::BuiltInPlaybackRestarting => "Restarting built-in playback…",
+            Self::BuiltInPlaybackStopped => "Built-in playback stopped unexpectedly.",
+            Self::FilePlaybackUnavailable => "File playback is unavailable",
+            Self::NoSpotifyDevice => "Open Spotify on your desktop",
+            Self::NoAudioDevice => "Playback paused because no audio device can be used.",
+            Self::AudiobooksUnsupported => "Audiobook playback isn't supported yet.",
+            Self::TrackUnavailable { name } => return format!("{name} is unavailable."),
+            Self::NothingPlaying => "Nothing is playing",
+            Self::NoTrackChosen => "Choose a track to play",
+            Self::NothingToPlay => "Playback queue is empty.",
+            Self::NoEnabledTrack => "Choose an enabled track to play.",
+            Self::FileNotInLibrary => "Local playback resource is not in the library.",
+            Self::QueueChanged => "The queue has changed. Try again.",
+            Self::PlaylistChanged => "Playlist changed before playback. Select the track again.",
+            Self::LibraryChanged => "Library changed before playback. Select the track again.",
+            Self::PlaylistNotFound => "Unknown playlist.",
+            Self::PlaybackReplaced => "Something else was played instead.",
+            Self::PlaybackStopped => "Playback was stopped.",
+            Self::SpotifyDisconnected => "Spotify was disconnected.",
+            Self::PlaybackNotStarted => "Playback has not started.",
+            Self::VolumeNotApplied { cause } => {
+                return format!("Volume was saved, but could not be applied: {cause}")
+            }
+            Self::RepeatNotApplied { cause } => {
+                return format!("Repeat mode was saved, but could not be applied: {cause}")
+            }
+            Self::PlaybackNotResumed { cause } => {
+                return format!("Could not go on with what was playing: {cause}")
+            }
         }
         .into()
     }
@@ -97,6 +250,62 @@ impl From<String> for UserMessage {
 impl From<&str> for UserMessage {
     fn from(message: &str) -> Self {
         message.to_owned().into()
+    }
+}
+
+/// Keeps the text, which has details for the log that no code carries.
+impl From<retune_spotify::Error> for UserMessage {
+    fn from(error: retune_spotify::Error) -> Self {
+        Self::from_spotify(&error, unix_now())
+    }
+}
+
+impl UserMessage {
+    /// Says more about the same thing.
+    pub(crate) fn worded(self, words: impl FnOnce(&str) -> String) -> Self {
+        self.reason.saying(words(&self.message))
+    }
+
+    pub(crate) fn from_spotify(error: &retune_spotify::Error, now: u64) -> Self {
+        spotify_failure(error, now).saying(error.to_string())
+    }
+}
+
+fn spotify_failure(error: &retune_spotify::Error, now: u64) -> MessageCode {
+    use retune_spotify::{auth::TOKEN_URL, Error};
+    let limited = |quota_exhausted, wait: Option<u64>| MessageCode::SpotifyLimited {
+        quota_exhausted,
+        resume_at: wait.map(|seconds| now.saturating_add(seconds)),
+    };
+    match error {
+        Error::Callback(_) | Error::StateMismatch => MessageCode::SpotifySignInFailed,
+        Error::Timeout => MessageCode::SpotifySignInTimedOut,
+        Error::AccessDenied(_) => MessageCode::SpotifySignInDenied,
+        Error::TokenRequestTimeout
+        | Error::ClientInitialization { .. }
+        | Error::Transport(_)
+        | Error::TransportSource { .. } => MessageCode::SpotifyUnreachable,
+        Error::Http { status: 401, .. } => MessageCode::SpotifySignInExpired,
+        // Refreshing a sign-in that was revoked.
+        Error::Http {
+            status: 400,
+            endpoint,
+            ..
+        } if endpoint == TOKEN_URL => MessageCode::SpotifySignInExpired,
+        Error::Http { status, .. } => MessageCode::SpotifyRefused { status: *status },
+        Error::RateLimited {
+            retry_after_secs, ..
+        } => limited(false, Some(*retry_after_secs)),
+        Error::QuotaExceeded {
+            retry_after_secs, ..
+        } => limited(true, *retry_after_secs),
+        Error::ServerError { .. } | Error::Json { .. } => MessageCode::SpotifyUnavailable,
+        Error::AmbiguousMutation { .. } => MessageCode::SpotifyChangeUncertain,
+        Error::TokenStore(_) | Error::TokenStoreCorrupt(_) => {
+            MessageCode::SpotifyTokensInaccessible
+        }
+        Error::MissingToken => MessageCode::SpotifyNotConnected,
+        Error::InvalidRequest(_) => MessageCode::Other,
     }
 }
 
@@ -186,6 +395,69 @@ mod tests {
                 "message": "Partial import (podcasts pending) — run File → Sync later to finish.",
             })
         );
+    }
+
+    #[test]
+    fn a_cause_is_a_message_of_its_own() {
+        let cause = Box::new(MessageCode::NoSpotifyDevice.into());
+        let message = UserMessage::from(MessageCode::VolumeNotApplied { cause });
+        assert_eq!(
+            serde_json::to_value(message).unwrap(),
+            json!({
+                "code": "volume-not-applied",
+                "args": { "cause": {
+                    "code": "no-spotify-device",
+                    "message": "Open Spotify on your desktop",
+                } },
+                "message": "Volume was saved, but could not be applied: Open Spotify on your desktop",
+            })
+        );
+    }
+
+    #[test]
+    fn a_spotify_failure_says_what_to_do_and_keeps_its_details() {
+        use retune_spotify::{auth::TOKEN_URL, Error};
+        let http = |endpoint: &str, status| Error::Http {
+            endpoint: endpoint.into(),
+            status,
+            body: "details".into(),
+        };
+        let limited = |quota_exhausted, resume_at| MessageCode::SpotifyLimited {
+            quota_exhausted,
+            resume_at,
+        };
+        let endpoint = || "/me".to_owned();
+        for (error, code) in [
+            (Error::MissingToken, MessageCode::SpotifyNotConnected),
+            (Error::Timeout, MessageCode::SpotifySignInTimedOut),
+            (http(TOKEN_URL, 400), MessageCode::SpotifySignInExpired),
+            (http("/me", 401), MessageCode::SpotifySignInExpired),
+            (
+                http("/me", 400),
+                MessageCode::SpotifyRefused { status: 400 },
+            ),
+            (
+                Error::Transport("offline".into()),
+                MessageCode::SpotifyUnreachable,
+            ),
+            (
+                Error::RateLimited {
+                    endpoint: endpoint(),
+                    retry_after_secs: 20,
+                },
+                limited(false, Some(120)),
+            ),
+            (
+                Error::QuotaExceeded {
+                    endpoint: endpoint(),
+                    retry_after_secs: None,
+                },
+                limited(true, None),
+            ),
+        ] {
+            let text = error.to_string();
+            assert_eq!(UserMessage::from_spotify(&error, 100), code.saying(text));
+        }
     }
 
     #[test]

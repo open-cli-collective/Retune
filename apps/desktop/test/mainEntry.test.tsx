@@ -23,7 +23,7 @@ it.each(['main', 'lastfm-importer', 'preferences'])('loads only the selected %s 
   expect(entry.importer).toHaveBeenCalledTimes(label === 'lastfm-importer' ? 1 : 0)
   expect(entry.preferences).toHaveBeenCalledTimes(label === 'preferences' ? 1 : 0)
   expect(entry.render.mock.calls[0][0].props.role).toBe('status')
-  expect(entry.render.mock.calls.at(-1)![0].props.children.type).toBeTypeOf('function')
+  expect(entry.render.mock.calls.at(-1)![0].props.children.props.children.type).toBeTypeOf('function')
 })
 
 it('replaces loading with an accessible retry when the selected chunk fails', async () => {

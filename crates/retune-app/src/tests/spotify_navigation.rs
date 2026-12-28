@@ -1,5 +1,6 @@
 //! What each step of Spotify browsing costs, without a frontend. Requests are
 //! exact and time is simulated, so a change here is a real regression.
+use crate::message::UserMessage;
 use crate::spotify_browse::{
     ArtistAlbumsPage, ArtistCooldowns, Cooldown, CooldownKind, RecentArtists,
 };
@@ -97,10 +98,10 @@ fn reply(path: &str) -> serde_json::Value {
 
 struct NoCooldown;
 impl ArtistCooldowns for NoCooldown {
-    async fn active(&self, _now: u64) -> Result<Option<Cooldown>, String> {
+    async fn active(&self, _now: u64) -> Result<Option<Cooldown>, UserMessage> {
         Ok(None)
     }
-    async fn record(&self, _: &str, _: CooldownKind, _: u64, _: u64) -> Result<(), String> {
+    async fn record(&self, _: &str, _: CooldownKind, _: u64, _: u64) -> Result<(), UserMessage> {
         Ok(())
     }
 }
@@ -108,8 +109,8 @@ impl ArtistCooldowns for NoCooldown {
 struct Opened {
     header_ms: u128,
     releases_ms: u128,
-    releases: Result<ArtistAlbumsPage, String>,
-    following: Result<bool, String>,
+    releases: Result<ArtistAlbumsPage, UserMessage>,
+    following: Result<bool, UserMessage>,
 }
 
 struct App {
@@ -158,7 +159,7 @@ impl App {
         }
     }
 
-    async fn releases(&self, offset: u32, now: u64) -> Result<ArtistAlbumsPage, String> {
+    async fn releases(&self, offset: u32, now: u64) -> Result<ArtistAlbumsPage, UserMessage> {
         self.recent
             .visit(self.revision, "artist")
             .releases(&self.client, &NoCooldown, "artist", offset, now, |at| {
@@ -167,14 +168,14 @@ impl App {
             .await
     }
 
-    async fn following(&self, now: u64) -> Result<bool, String> {
+    async fn following(&self, now: u64) -> Result<bool, UserMessage> {
         self.recent
             .visit(self.revision, "artist")
             .following(&self.client, "artist", now)
             .await
     }
 
-    async fn follow(&self, follow: bool, now: u64) -> Result<(), String> {
+    async fn follow(&self, follow: bool, now: u64) -> Result<(), UserMessage> {
         self.recent
             .follow(&self.client, self.revision, "artist", follow, now)
             .await

@@ -4,6 +4,7 @@ use super::{
     artist_releases, required_artist_follow_state, search_artist, ArtistAlbumsPage,
     ArtistCooldowns, SearchAlbum, SearchArtist,
 };
+use crate::message::UserMessage;
 use retune_spotify::client::{SpotifyClient, Transport};
 use std::{
     collections::{HashSet, VecDeque},
@@ -68,7 +69,7 @@ impl RecentArtists {
         artist_id: &str,
         follow: bool,
         now: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let followed = self.followed(revision);
         // Held across the write, so neither a cancelled write nor an
         // overlapping read can leave the old list behind.
@@ -98,7 +99,7 @@ impl FollowedArtists {
         &self,
         provider: &SpotifyClient<T>,
         now: u64,
-    ) -> Result<Arc<[SearchArtist]>, String> {
+    ) -> Result<Arc<[SearchArtist]>, UserMessage> {
         let mut followed = self.0.lock().await;
         if let Some(loaded) = followed
             .as_ref()
@@ -110,10 +111,7 @@ impl FollowedArtists {
         let mut after: Option<String> = None;
         let mut visited = HashSet::new();
         loop {
-            let page = provider
-                .followed_artists(after.as_deref())
-                .await
-                .map_err(|error| error.to_string())?;
+            let page = provider.followed_artists(after.as_deref()).await?;
             artists.extend(page.artists.into_iter().map(search_artist));
             let Some(next) = page.after else { break };
             // Pages that lead back to an earlier one would never end.
@@ -162,7 +160,7 @@ impl RecentArtist {
         offset: u32,
         now: u64,
         format_time: impl Fn(u64) -> String,
-    ) -> Result<ArtistAlbumsPage, String> {
+    ) -> Result<ArtistAlbumsPage, UserMessage> {
         let mut releases = self.releases.lock().await;
         let loaded = releases
             .as_mut()
@@ -195,7 +193,7 @@ impl RecentArtist {
         provider: &SpotifyClient<T>,
         artist_id: &str,
         now: u64,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, UserMessage> {
         let mut following = self.following.lock().await;
         if let Some(loaded) = following
             .as_ref()
@@ -215,14 +213,11 @@ impl RecentArtist {
         artist_id: &str,
         follow: bool,
         now: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), UserMessage> {
         let mut following = self.following.lock().await;
         // A failed or cancelled write may still have reached Spotify.
         *following = None;
-        provider
-            .follow_artist(artist_id, follow)
-            .await
-            .map_err(|error| error.to_string())?;
+        provider.follow_artist(artist_id, follow).await?;
         *following = Some(Loaded {
             value: follow,
             at: now,

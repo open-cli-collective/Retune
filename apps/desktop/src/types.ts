@@ -46,7 +46,7 @@ export type AudioCacheUsage = { bytes: number; otherQualityBytes: number }
 
 export type TrackSort = { column: ColumnKey | null; desc: boolean; ignoreLeadingThe: boolean }
 export type SettingsPatch = Partial<Omit<Settings, 'repeat' | 'shuffle' | 'volume'>>
-export type Appearance = Pick<Settings, 'theme'>
+export type Appearance = Pick<Settings, 'theme' | 'language'>
 
 export type ConnectionState = { connected: boolean; needsReauth: boolean; playbackAuthorized: boolean; missingScopes?: string[] }
 export type SpotifySyncStatus = {

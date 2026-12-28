@@ -1,6 +1,7 @@
 //! Source revisions, lazy indexes and bounded search history.
 use crate::{
     library::BrowseSnapshot,
+    message::{MessageCode, UserMessage},
     track_order::{TextRanks, TrackSort},
 };
 use retune_core::{
@@ -173,9 +174,9 @@ impl BrowseSession {
         &self,
         revision: u64,
         snapshot: &BrowseSnapshot,
-    ) -> Result<Arc<OnceLock<Option<BrowseIndex>>>, String> {
+    ) -> Result<Arc<OnceLock<Option<BrowseIndex>>>, UserMessage> {
         if self.catalog_source(revision, snapshot).is_none() {
-            return Err("Library changed before playback. Select the track again.".into());
+            return Err(MessageCode::LibraryChanged.into());
         }
         Ok(Arc::clone(&self.indexes.navigation))
     }

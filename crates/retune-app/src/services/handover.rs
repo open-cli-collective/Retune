@@ -1,6 +1,9 @@
 //! Leaving to another frontend, and going on where one left off.
 use super::Services;
-use crate::{handover, message::UserMessage};
+use crate::{
+    handover,
+    message::{MessageCode, UserMessage},
+};
 use std::sync::Arc;
 
 impl Services {
@@ -63,7 +66,8 @@ impl Services {
             .take_over(|effect| self.handle_playback(effect))
             .await;
         if let Err(error) = done {
-            self.notify_error(format!("Could not go on with what was playing: {error}"));
+            let cause = error.into();
+            self.notify_error(MessageCode::PlaybackNotResumed { cause });
         }
     }
 }
