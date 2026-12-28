@@ -621,27 +621,33 @@ pub(crate) fn emit_main_event<R: tauri::Runtime>(
 }
 
 async fn await_startup(
-    mut ready: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
-) -> Result<(), String> {
+    mut ready: tokio::sync::watch::Receiver<Option<Result<(), UserMessage>>>,
+) -> Result<(), UserMessage> {
     ready
         .wait_for(Option::is_some)
         .await
-        .map_err(|_| "Startup task ended before initialization completed.".to_string())?
+        .map_err(|_| "Startup task ended before initialization completed.")?
         .clone()
         .unwrap()
 }
 
-async fn load_startup_files(app_data_dir: PathBuf) -> Result<StartupFiles, String> {
+/// Answers a command. The text is for a frontend that does not know the code.
+fn not_started(error: UserMessage) -> UserMessage {
+    UserMessage {
+        message: format!("Retune could not start: {error}"),
+        ..error
+    }
+}
+
+async fn load_startup_files(app_data_dir: PathBuf) -> Result<StartupFiles, UserMessage> {
     let first_library = if cfg!(debug_assertions) {
         FirstLibrary::Demo
     } else {
         FirstLibrary::Empty
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        load(&app_data_dir, first_library).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || load(&app_data_dir, first_library))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// Its look is in `tauri.conf.json`, which says not to create it, so that it can
@@ -880,9 +886,7 @@ pub fn run() {
                 return match result {
                     Ok(()) => commands(invoke),
                     Err(error) => {
-                        invoke
-                            .resolver
-                            .reject(format!("Retune could not start: {error}"));
+                        invoke.resolver.reject(not_started(error));
                         true
                     }
                 };
@@ -897,9 +901,7 @@ pub fn run() {
                             resolver.reject("Unknown Retune command");
                         }
                     }
-                    Err(error) => invoke
-                        .resolver
-                        .reject(format!("Retune could not start: {error}")),
+                    Err(error) => invoke.resolver.reject(not_started(error)),
                 }
             });
             true
@@ -928,10 +930,10 @@ pub fn run() {
                         let main_completion = completion.clone();
                         if let Err(error) = handle.run_on_main_thread(move || {
                             let result = finish_startup(&main_handle, files)
-                                .map_err(|error| error.to_string());
+                                .map_err(|error| error.to_string().into());
                             main_completion.send_replace(Some(result));
                         }) {
-                            completion.send_replace(Some(Err(error.to_string())));
+                            completion.send_replace(Some(Err(error.to_string().into())));
                         }
                     }
                     Err(error) => {
@@ -1023,6 +1025,7 @@ pub fn run() {
 mod tests {
     use super::*;
     use crate::spotify_commands::{spotify_item_link, SpotifyOpenTarget};
+    use retune_app::api::MessageCode;
 
     #[tokio::test]
     async fn startup_gate_waits_for_authoritative_success_and_preserves_failure() {
@@ -1035,8 +1038,12 @@ mod tests {
         );
         complete.send_replace(Some(Ok(())));
         assert_eq!(pending.await, Ok(()));
-        complete.send_replace(Some(Err("recovery conflict".into())));
-        assert_eq!(await_startup(ready).await, Err("recovery conflict".into()));
+        let folder = "library".to_owned();
+        let in_use = UserMessage::from(MessageCode::FolderInUse { folder });
+        complete.send_replace(Some(Err(in_use.clone())));
+        let failure = await_startup(ready).await.unwrap_err();
+        assert_eq!(failure, in_use);
+        assert_eq!(not_started(failure).reason, in_use.reason);
         let (_, abandoned) = tokio::sync::watch::channel(None);
         assert!(await_startup(abandoned).await.is_err());
     }
