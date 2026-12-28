@@ -1,4 +1,5 @@
 import { t } from '@lingui/core/macro'
+import { Trans } from '@lingui/react/macro'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useRef, useState } from 'react'
 import { appGateway } from './appGateway.ts'
@@ -21,7 +22,7 @@ export default function PreferencesWindow() {
   const [error, setError] = useState<string>()
   const [saving, setSaving] = useState(false)
   const savePending = useRef(false)
-  const loadError = () => setError('Couldn’t load preferences. Close this window and try again.')
+  const loadError = () => setError(t`Couldn’t load preferences. Close this window and try again.`)
   useTauriInvalidationSnapshot('settings-changed', appGateway.settings, (next) => {
     setSettings(next)
     showLanguage(next.language).catch(loadError)
@@ -38,7 +39,7 @@ export default function PreferencesWindow() {
   }, [theme])
   const close = () => {
     if (savePending.current) return
-    void getCurrentWindow().close().catch(() => setError('Couldn’t close Preferences. Try again.'))
+    void getCurrentWindow().close().catch(() => setError(t`Couldn’t close Preferences. Try again.`))
   }
   const chooseLanguage = (language: string | null) => {
     setError(undefined)
@@ -55,7 +56,7 @@ export default function PreferencesWindow() {
       if (patch.spotifyClientId && patch.spotifyClientId !== settings!.spotifyClientId) await spotifyGateway.startSignIn()
       await getCurrentWindow().close()
     } catch {
-      setError('Couldn’t finish saving preferences. Check your settings and try again.')
+      setError(t`Couldn’t finish saving preferences. Check your settings and try again.`)
     } finally {
       savePending.current = false
       setSaving(false)
@@ -65,7 +66,7 @@ export default function PreferencesWindow() {
     {error && <ErrorNotice onDismiss={() => setError(undefined)}>{error}</ErrorNotice>}
     {settings ? <Preferences settings={{ ...settings, zoom }} lastfm={lastfm} lastfmImport={lastfmImport} saving={saving}
       onZoom={setZoomDraft} onLanguage={chooseLanguage} onCancel={close} onLastfm={setLastfm}
-      onImport={() => { void appGateway.openLastFmImporter().catch(() => setError('Couldn’t open the Last.fm importer. Try again.')) }}
-      onSave={save} /> : <p role="status">Loading preferences…</p>}
+      onImport={() => { void appGateway.openLastFmImporter().catch(() => setError(t`Couldn’t open the Last.fm importer. Try again.`)) }}
+      onSave={save} /> : <p role="status"><Trans>Loading preferences…</Trans></p>}
   </main>
 }

@@ -39,7 +39,7 @@ export type State = {
   playlistRevision: number
   syncPhase?: UserMessage
   syncProgress?: { tracks: number; fraction: number }
-  importStatus?: string
+  importStatus?: 'importing' | ImportSummary
 }
 
 export type Action =
@@ -236,9 +236,9 @@ export function reducer(state: State, action: Action): State {
     case 'syncProgress':
       return { ...state, syncProgress: action.progress.fraction < 1 ? action.progress : undefined }
     case 'importStarted':
-      return { ...state, importStatus: 'Importing local files…' }
+      return { ...state, importStatus: 'importing' }
     case 'importComplete':
-      return { ...state, importStatus: `Imported ${action.summary.added} tracks (${action.summary.duplicates} duplicates skipped, ${action.summary.failureCount} failed)` }
+      return { ...state, importStatus: action.summary }
     case 'importFailed':
       return { ...state, importStatus: undefined }
     case 'clearImportStatus':

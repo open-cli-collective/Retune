@@ -100,8 +100,8 @@ time as its view, and never one that is not in the bundle.
 `language.rs` tells each window the `language` setting and the languages of the
 system in a script that runs before the page, so the first text is right and needs
 no IPC call. `tauri.conf.json` therefore has `create: false` for the main window,
-and setup creates it first of all. The setting is read from `settings.json` for
-that, before the data folder is loaded. The importer of another frontend takes it
+and setup creates it first of all. `api::saved_language` reads the setting
+for that, before the data folder is loaded. The importer of another frontend takes it
 from `RETUNE_LANGUAGE`.
 
 `language.ts` chooses the first of these that has a catalog, else English. A
@@ -112,7 +112,10 @@ of the system if it has the same language, through the cached formatters in
 (`appearance-changed`), load that catalog and draw again without losing their state.
 
 Text that stays on screen is therefore made while drawing, with `useLingui` or
-`<Trans>`, not kept in state. Development builds also offer `en-XA`, which is made
+`<Trans>`, not kept in state. Rows of long lists look up no texts and make no
+formatters: what they say comes from `labels.ts` or another `perLanguage` table,
+which is one object until the language changes, so memoized rows draw again
+exactly then. Development builds also offer `en-XA`, which is made
 from the English catalog: longer, with accents and brackets, it shows what is not
 translated and what gets cut off.
 

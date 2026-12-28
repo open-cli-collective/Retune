@@ -1,5 +1,8 @@
+import { plural, t } from '@lingui/core/macro'
+import { Trans, useLingui } from '@lingui/react/macro'
 import { Children, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef } from 'react'
 import type { ReactElement, ReactNode, RefObject } from 'react'
+import { perLanguage } from './formats.ts'
 import { dialogTabTarget, menuPosition } from './ui.ts'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
@@ -64,14 +67,15 @@ export function ModalDialog({ className, labelledBy, dialogRef, onCancel, onSubm
 }
 
 export function ArtworkLightbox({ artwork, name, onClose }: { artwork: string | null; name: string; onClose: () => void }) {
+  const { t } = useLingui()
   return <ModalDialog className="artwork-lightbox" labelledBy="artwork-lightbox-title" onCancel={onClose} closeOnBackdrop>
-    <h2 id="artwork-lightbox-title" className="visually-hidden">Artwork for {name}</h2>
-    <button type="button" className="artwork-lightbox-close" aria-label="Close artwork" onClick={onClose}>×</button>
-    {artwork ? <img src={artwork} alt={`${name} album artwork`} /> : <span className="artwork-placeholder" aria-hidden="true">♪</span>}
+    <h2 id="artwork-lightbox-title" className="visually-hidden"><Trans>Artwork for {name}</Trans></h2>
+    <button type="button" className="artwork-lightbox-close" aria-label={t`Close artwork`} onClick={onClose}>×</button>
+    {artwork ? <img src={artwork} alt={t`${name} album artwork`} /> : <span className="artwork-placeholder" aria-hidden="true">♪</span>}
   </ModalDialog>
 }
 
-export function ErrorNotice({ children, className, actions, onDismiss, dismissLabel = 'Dismiss error' }: {
+export function ErrorNotice({ children, className, actions, onDismiss, dismissLabel = t`Dismiss error` }: {
   children: ReactNode
   className?: string
   actions?: ReactNode
@@ -145,8 +149,19 @@ export function CheckboxMenu({ x, y, onClose, items, children }: {
 }) {
   return <ContextMenu x={x} y={y} onClose={onClose}>{children}{children && <hr />}{items.map((item) => <button type="button" className="checkbox-menu-item" key={item.key} role="menuitemcheckbox" aria-checked={item.checked} disabled={item.disabled} onClick={() => item.onChange(!item.checked)}>{item.label}</button>)}</ContextMenu>
 }
+
+/** Every row of a list has stars, so their texts are made once. The index is the number of stars. */
+const ratingTexts = perLanguage(() => {
+  const counts = [0, 1, 2, 3, 4, 5]
+  return {
+    buttons: counts.map((stars) => plural(stars, { one: '# star', other: '# stars' })),
+    ratings: counts.map((stars) => stars ? t`${stars} out of 5 stars` : t`Unrated`),
+  }
+})
+
 export function RatingStars({ rating, explicit = false, onRate }: { rating: number | null; explicit?: boolean; onRate?: (stars: number) => void }) {
-  return <span className={`rating-stars ${rating ? explicit ? 'explicit' : 'inherited' : 'empty'} ${onRate ? '' : 'inert'}`} aria-label={rating ? `${rating} out of 5 stars` : 'Unrated'}>
-    {[1, 2, 3, 4, 5].map((star) => <button type="button" key={star} disabled={!onRate} aria-label={`${star} stars`} onClick={(event) => { event.stopPropagation(); onRate?.(star) }}>{star <= (rating ?? 0) ? '★' : '☆'}</button>)}
+  const { buttons, ratings } = ratingTexts()
+  return <span className={`rating-stars ${rating ? explicit ? 'explicit' : 'inherited' : 'empty'} ${onRate ? '' : 'inert'}`} aria-label={ratings[rating ?? 0]}>
+    {[1, 2, 3, 4, 5].map((star) => <button type="button" key={star} disabled={!onRate} aria-label={buttons[star]} onClick={(event) => { event.stopPropagation(); onRate?.(star) }}>{star <= (rating ?? 0) ? '★' : '☆'}</button>)}
   </span>
 }

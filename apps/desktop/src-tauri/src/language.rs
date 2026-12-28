@@ -1,11 +1,8 @@
 //! The language of the menus, dialogs and window titles, whose texts are in
 //! `i18n`, and what a window has to know to choose its own.
 use i18n_embed::{fluent::FluentLanguageLoader, unic_langid::LanguageIdentifier, LanguageLoader};
-use serde::{Deserialize, Serialize};
-use std::{
-    path::Path,
-    sync::{LazyLock, Mutex},
-};
+use serde::Serialize;
+use std::sync::{LazyLock, Mutex};
 use tauri::{Manager, Runtime, WebviewWindowBuilder};
 
 #[derive(rust_embed::RustEmbed)]
@@ -135,16 +132,6 @@ pub(crate) fn tell<'a, R: Runtime, M: Manager<R>>(
     window.initialization_script(Languages { chosen, system }.script())
 }
 
-/// The setting, for the window that opens before the data folder is loaded.
-pub(crate) fn saved(data_folder: &Path) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Settings {
-        language: Option<String>,
-    }
-    let settings = std::fs::read(data_folder.join("settings.json")).ok()?;
-    serde_json::from_slice::<Settings>(&settings).ok()?.language
-}
-
 /// The setting of the frontend that started this program.
 pub(crate) fn passed_on() -> Option<String> {
     std::env::var(LANGUAGE).ok().filter(|tag| !tag.is_empty())
@@ -213,19 +200,5 @@ mod tests {
             languages.script(),
             r#"window.__RETUNE_LANGUAGES__ = {"chosen":"\"</script>","system":["de-AT","en"]}"#
         );
-    }
-
-    #[test]
-    fn the_saved_language_is_optional() {
-        let folder = tempfile::tempdir().unwrap();
-        let read = |settings: &str| {
-            std::fs::write(folder.path().join("settings.json"), settings).unwrap();
-            saved(folder.path())
-        };
-        assert_eq!(read(r#"{"language":"de","zoom":1.0}"#), Some("de".into()));
-        assert_eq!(read(r#"{"language":null}"#), None);
-        assert_eq!(read("{}"), None);
-        assert_eq!(read("not JSON"), None);
-        assert_eq!(saved(&folder.path().join("missing")), None);
     }
 }

@@ -103,14 +103,22 @@ it('a choice in Preferences is saved at once and keeps the unsaved text size', a
 describe('messages of the backend', () => {
   const text = (code: string, args?: unknown) => messageText({ code, args, message: 'from the backend' } satisfies UserMessage)
 
-  it('have words for every code, and keep the text of others', () => {
-    for (const code of ['nothing-to-review', 'import-queue-expired', 'spotify-sync-failed', 'saving-library', 'synced-without-genres']) {
+  it('have words for the codes we know, and keep the text of others', () => {
+    for (const code of ['nothing-to-review', 'import-queue-expired', 'spotify-sync-failed', 'playlist-not-found', 'no-audio-device']) {
       expect(text(code)).not.toBe('from the backend')
     }
     expect(text('syncing-saved', { section: 'albums' })).toBe('Syncing saved albums…')
     expect(text('syncing-saved', { section: 'new' })).toBe('Syncing your Spotify library…')
     expect(text('other')).toBe('from the backend')
     expect(text('newer-code', {})).toBe('from the backend')
+    expect(text('constructor')).toBe('from the backend')
+  })
+
+  it('put a cause that is a message itself into words, too', () => {
+    const cause = { code: 'spotify-limited', args: { quotaExhausted: false, resumeAt: null }, message: 'no' }
+    expect(text('volume-not-applied', { cause })).toBe('Volume was saved, but could not be applied: Spotify allows no more requests for now.')
+    expect(text('repeat-not-applied', { cause: { code: 'newer', message: 'Ask again.' } })).toBe('Repeat mode was saved, but could not be applied: Ask again.')
+    expect(text('spotify-refused', { status: 1403 })).toBe('Spotify refused the request (HTTP 1403).')
   })
 
   it('say how far a partial sync came', () => {

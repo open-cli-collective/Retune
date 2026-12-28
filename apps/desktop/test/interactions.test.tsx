@@ -63,7 +63,8 @@ import PreferencesWindow from '../src/PreferencesWindow.tsx'
 import { filterImportQueue, type ImportQueueItem } from '../src/lastfmImportState.ts'
 import { TrackList } from '../src/libraryViews.tsx'
 import { SpotifySearch } from '../src/spotifyViews.tsx'
-import { labels, routeGlobalShortcut } from '../src/ui.ts'
+import { routeGlobalShortcut } from '../src/ui.ts'
+import { labels } from '../src/labels.ts'
 import { ContextMenu } from '../src/viewShared.tsx'
 import { RemovedTracksManager, RemoveTrackDialog, TrackMergeDialog } from '../src/trackDecisionDialogs.tsx'
 
@@ -1592,7 +1593,7 @@ describe('mounted native interaction boundaries', () => {
     const onSelect = vi.fn()
     const onPlay = vi.fn()
     const props = {
-      label: labels.music,
+      label: labels().music,
       selectedIds: new Set<number>(),
       playing: null,
       columnOrder: ['name'] as const,
@@ -2032,7 +2033,7 @@ describe('mounted native interaction boundaries', () => {
     const row = view.querySelector<HTMLElement>('[data-track-id="2"]')!
     expect(row.getAttribute('aria-posinset')).toBe('2')
     await act(async () => row.click())
-    await act(async () => row.querySelector<HTMLButtonElement>('[aria-label="1 stars"]')!.click())
+    await act(async () => row.querySelector<HTMLButtonElement>('[aria-label="1 star"]')!.click())
     expect(invokeMock).toHaveBeenCalledWith('click_track_star', { id: 2, stars: 1 })
     expect(view.querySelector('[data-track-id]')).toBe(row)
     expect(row.classList.contains('selected')).toBe(true)
@@ -4314,7 +4315,7 @@ describe('library track decisions', () => {
     expect(view.querySelector('[role="alert"]')?.textContent).not.toContain('Write failed')
     await clickText(view, 'Remove from Retune')
     expect(invokeMock).toHaveBeenLastCalledWith('remove_retune_tracks', { ids: [1, 2] })
-    await act(async () => root!.render(<RemovedTracksManager onBack={vi.fn()} onChanged={changed} />))
+    await act(async () => show(<RemovedTracksManager onBack={vi.fn()} onChanged={changed} />))
     expect(view.textContent).toContain('114 plays')
     await clickText(view, 'Add to Retune')
     expect(invokeMock).toHaveBeenLastCalledWith('restore_retune_track', { uri: 'spotify:track:1' })

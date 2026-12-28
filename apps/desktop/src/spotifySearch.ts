@@ -1,3 +1,5 @@
+import { plural, t } from '@lingui/core/macro'
+import { formatNumber } from './formats.ts'
 import type { SearchAlbum, SearchArtist, SearchTrack, SpotifyResultGroupKey, SpotifyResults } from './types.ts'
 
 export type SpotifySearchTab = 'all' | SpotifyResultGroupKey
@@ -21,8 +23,9 @@ export const spotifyMembership = (providerValue: boolean, uri: string, overrides
 export const spotifySearchPendingPageKey = (query: string, offset: number, generation: number) => `${query}:${offset}:${generation}`
 
 const GROUPS: SpotifyResultGroupKey[] = ['artists', 'albums', 'tracks']
-const groupName = (group: SpotifyResultGroupKey) => group
-const title = (group: SpotifyResultGroupKey) => group[0].toUpperCase() + group.slice(1)
+
+export const spotifySearchGroupName = (group: SpotifyResultGroupKey) =>
+  group === 'artists' ? t`Artists` : group === 'albums' ? t`Albums` : t`Tracks`
 
 export const spotifySearchVisibleCounts = (tab: SpotifySearchTab): Record<SpotifyResultGroupKey, number> => ({
   artists: tab === 'artists' ? 10 : 5,
@@ -142,17 +145,20 @@ export const dismissSpotifySearchGroup = (state: SpotifySearchState, group: Spot
 
 export const moreSpotifySearchLabel = (state: SpotifySearchState, group: SpotifyResultGroupKey) => {
   const remaining = state.groups[group].total - Math.min(state.visible[group], state.groups[group].total)
-  return remaining > 0 && state.groups[group].nextOffset !== null
-    ? `View ${Math.min(10, remaining)} more ${groupName(group)}`
-    : undefined
+  if (remaining <= 0 || state.groups[group].nextOffset === null) return undefined
+  const more = Math.min(10, remaining)
+  return group === 'artists' ? plural(more, { one: 'View # more artist', other: 'View # more artists' })
+    : group === 'albums' ? plural(more, { one: 'View # more album', other: 'View # more albums' })
+    : plural(more, { one: 'View # more track', other: 'View # more tracks' })
 }
 
 export const spotifySearchGroupHeader = (state: SpotifySearchState, group: SpotifyResultGroupKey) => {
   const current = state.groups[group]
-  const shown = Math.min(state.visible[group], current.total)
-  return current.nextOffset === null || shown >= current.total
-    ? title(group)
-    : `${title(group)} · ${shown} of ${current.total}`
+  const visible = Math.min(state.visible[group], current.total)
+  if (current.nextOffset === null || visible >= current.total) return spotifySearchGroupName(group)
+  const shown = formatNumber(visible)
+  const total = formatNumber(current.total)
+  return `${spotifySearchGroupName(group)} · ${t`${shown} of ${total}`}`
 }
 
 export const spotifySearchGroupKeys = GROUPS

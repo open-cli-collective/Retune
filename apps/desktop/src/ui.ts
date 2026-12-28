@@ -1,3 +1,4 @@
+import { plural, t } from '@lingui/core/macro'
 import type { BrowseView, ColumnKey, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 
 export const LIBRARY_DEFAULT_COLUMN_ORDER: ColumnKey[] = ['track', 'name', 'artist', 'album', 'time', 'plays', 'rating', 'genre', 'disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
@@ -119,12 +120,6 @@ export const isCurrentTrack = (
   track: { id: number | null; uri: string },
 ) => playing?.uri === track.uri
 
-/** What the library stores as the genre of tracks without one. Only ever shown through `facetLabel`. */
-export const UNCATEGORIZED = 'Uncategorized'
-
-export const facetLabel = (label: SourceLabels, facet: keyof Selection, value: string) =>
-  facet === 'cat' && value === UNCATEGORIZED ? label.uncategorized : value
-
 // Rust sorts playlists. Every row keeps its place in the Spotify order.
 export const playlistRows = <T>(tracks: readonly T[], positions?: readonly number[]) =>
   positions?.map(upstreamIndex => ({ track: tracks[upstreamIndex], upstreamIndex }))
@@ -222,10 +217,6 @@ export const COLUMN_SPECS: Record<ColumnKey, { width: string; numeric?: boolean 
   album: { width: '1.1fr' }, genre: { width: '.9fr' }, rating: { width: '84px' }, plays: { width: '48px', numeric: true }, kind: { width: '140px' },
   bitrate: { width: '64px', numeric: true }, lastPlayed: { width: '88px', numeric: true }, added: { width: '88px', numeric: true }, releaseDate: { width: '88px', numeric: true },
 }
-
-export const trackColumnHeadings = (label: SourceLabels): Record<ColumnKey, string> => ({
-  disc: 'Disc', track: '#', name: label.item[0].toUpperCase() + label.item.slice(1), time: 'Time', artist: label.facets[1], album: label.facets[2], genre: label.facets[0], rating: 'Rating', plays: 'Plays', kind: 'Kind', bitrate: 'Bit Rate', lastPlayed: 'Last Played', added: 'Date Added', releaseDate: 'Release Date',
-})
 
 export const trackGridColumns = (columns: ColumnKey[], widths: Partial<Record<ColumnKey, number>>, leading = '16px') =>
   `${leading} ${columns.map((column) => widths[column] === undefined ? COLUMN_SPECS[column].width : `${widths[column]}px`).join(' ')}`
@@ -334,23 +325,19 @@ export const contiguousRange = (indices: number[]) => {
 
 export const SYNTHETIC_BASE = 2 ** 40
 
-export const playlistSubjectOf = (tracks: readonly { name: string; uri: string; playlistUri?: string }[]): PlaylistSubject => ({
-  kind: 'tracks',
-  label: tracks.length === 1 ? `Track · ${tracks[0].name}` : `${tracks.length} tracks`,
-  uris: tracks.map((track) => track.playlistUri ?? track.uri),
-})
+export function playlistSubjectOf(tracks: readonly { name: string; uri: string; playlistUri?: string }[]): PlaylistSubject {
+  const count = tracks.length
+  const name = tracks[0]?.name
+  return {
+    kind: 'tracks',
+    label: count === 1 ? t`Track · ${name}` : plural(count, { one: '# track', other: '# tracks' }),
+    uris: tracks.map((track) => track.playlistUri ?? track.uri),
+  }
+}
 
 export const hasLocalTracks = (subject: PlaylistSubject) => subject.kind === 'tracks'
   ? subject.uris.some((uri) => uri.startsWith('file:'))
   : subject.albumUri.startsWith('file:')
-
-export const labels = {
-  music: { facets: ['Genre', 'Artist', 'Album'], item: 'song', uncategorized: 'No Genre', icons: '♪', name: 'Music' },
-  podcasts: { facets: ['Category', 'Podcaster', 'Show'], item: 'episode', uncategorized: 'Uncategorized', icons: '🎙', name: 'Podcasts' },
-  audiobooks: { facets: ['Category', 'Author', 'Book'], item: 'chapter', uncategorized: 'Uncategorized', icons: '📖', name: 'Audiobooks' },
-} as const
-
-export type SourceLabels = (typeof labels)[Source]
 
 export function formatTime(seconds: number) {
   const hours = Math.floor(seconds / 3600)

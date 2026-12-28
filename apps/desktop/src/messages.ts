@@ -8,25 +8,106 @@ type Section = 'tracks' | 'albums' | 'shows' | 'episodes' | 'audiobooks'
 type SectionProgress = { section: Section; done: number; total: number | null }
 type PartialSync = { progress: SectionProgress[]; quotaExhausted: boolean; resumeAt: number | null }
 
-/** The codes that have a translation, from `crates/retune-app/src/message.rs`. */
+/** The codes from `crates/retune-app/src/message.rs` that need no values. */
+const plainTexts = {
+  'nothing-to-review': () => t`There is nothing to review.`,
+  'import-queue-expired': () => t`This revision of the review list has expired.`,
+  'spotify-sync-failed': () => t`Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.`,
+  'saving-library': () => t`Saving library…`,
+  'synced-without-genres': () => t`Imported without genres (Spotify rate limit) — genres will fill in on a later sync.`,
+  'spotify-client-id-missing': () => t`Spotify Client ID is missing. Add it in Preferences, then try again.`,
+  'spotify-not-connected': () => t`Connect to Spotify first.`,
+  'spotify-connection-changed': () => t`The Spotify connection changed. Try again.`,
+  'spotify-sign-in-running': () => t`Spotify authorization is already in progress.`,
+  'spotify-sign-in-timed-out': () => t`Spotify authorization timed out.`,
+  'spotify-sign-in-denied': () => t`Spotify authorization was denied.`,
+  'spotify-sign-in-failed': () => t`Spotify authorization failed.`,
+  'spotify-sign-in-expired': () => t`The Spotify sign-in has expired. Connect again.`,
+  'spotify-account-mismatch': () => t`Playback authorization used a different Spotify account. Try again with the account connected to Retune.`,
+  'spotify-permissions-missing': () => t`Some Spotify features need new permissions. Reconnect to allow them.`,
+  'browser-not-opened': () => t`The browser could not be opened.`,
+  'spotify-tokens-inaccessible': () => t`The Spotify sign-in could not be read or saved.`,
+  'spotify-unreachable': () => t`Spotify could not be reached.`,
+  'spotify-unavailable': () => t`Spotify has a problem. Try again later.`,
+  'spotify-change-uncertain': () => t`The change may have reached Spotify. Check before trying again.`,
+  'playback-not-authorized': () => t`Spotify playback needs one-time authorization before this track can play.`,
+  'playback-rejected': () => t`Spotify rejected playback authorization. Spotify Premium is required; authorize playback again before retrying this track.`,
+  'playback-reauthorized': () => t`Spotify playback was reauthorized. Try again.`,
+  'built-in-playback-unavailable': () => t`Local playback is unavailable`,
+  'built-in-playback-restarting': () => t`Restarting built-in playback…`,
+  'built-in-playback-stopped': () => t`Built-in playback stopped unexpectedly.`,
+  'file-playback-unavailable': () => t`File playback is unavailable`,
+  'no-spotify-device': () => t`Open Spotify on your desktop`,
+  'no-audio-device': () => t`Playback paused because no audio device can be used.`,
+  'audiobooks-unsupported': () => t`Audiobook playback isn't supported yet.`,
+  'nothing-playing': () => t`Nothing is playing`,
+  'no-track-chosen': () => t`Choose a track to play`,
+  'nothing-to-play': () => t`Playback queue is empty.`,
+  'no-enabled-track': () => t`Choose an enabled track to play.`,
+  'file-not-in-library': () => t`Local playback resource is not in the library.`,
+  'queue-changed': () => t`The queue has changed. Try again.`,
+  'playlist-changed': () => t`Playlist changed before playback. Select the track again.`,
+  'library-changed': () => t`Library changed before playback. Select the track again.`,
+  'playlist-not-found': () => t`Unknown playlist.`,
+  'playback-replaced': () => t`Something else was played instead.`,
+  'playback-stopped': () => t`Playback was stopped.`,
+  'spotify-disconnected': () => t`Spotify was disconnected.`,
+  'playback-not-started': () => t`Playback has not started.`,
+}
+
 type KnownMessage =
-  | { code: 'nothing-to-review' | 'import-queue-expired' | 'spotify-sync-failed' | 'saving-library' | 'synced-without-genres' }
   | { code: 'syncing-saved'; args: { section: Section } }
   | { code: 'sync-partial'; args: PartialSync }
+  | { code: 'spotify-limited'; args: { quotaExhausted: boolean; resumeAt: number | null } }
+  | { code: 'spotify-sign-in-port-taken'; args: { port: number } }
+  | { code: 'spotify-refused'; args: { status: number } }
+  | { code: 'track-unavailable'; args: { name: string } }
+  | { code: 'volume-not-applied' | 'repeat-not-applied' | 'playback-not-resumed'; args: { cause: UserMessage } }
 
-/** The one place that turns a message of the backend into words. */
+const isPlain = (code: string): code is keyof typeof plainTexts => Object.hasOwn(plainTexts, code)
+
+/** The one place that turns a message of the backend into words. A `cause` is a message itself. */
 export function messageText(message: UserMessage): string {
+  if (isPlain(message.code)) return plainTexts[message.code]()
   const known = message as KnownMessage
   switch (known.code) {
-    case 'nothing-to-review': return t`There is nothing to review.`
-    case 'import-queue-expired': return t`This revision of the review list has expired.`
-    case 'spotify-sync-failed': return t`Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.`
-    case 'saving-library': return t`Saving library…`
-    case 'synced-without-genres': return t`Imported without genres (Spotify rate limit) — genres will fill in on a later sync.`
     case 'syncing-saved': return syncingSaved(known.args.section)
     case 'sync-partial': return partialSync(known.args)
+    case 'spotify-limited': return spotifyLimited(known.args)
+    case 'spotify-sign-in-port-taken': {
+      const port = String(known.args.port)
+      return t`Port ${port} is in use, so Spotify cannot answer.`
+    }
+    case 'spotify-refused': {
+      const status = String(known.args.status)
+      return t`Spotify refused the request (HTTP ${status}).`
+    }
+    case 'track-unavailable': {
+      const { name } = known.args
+      return t`${name} is unavailable.`
+    }
+    case 'volume-not-applied': {
+      const cause = messageText(known.args.cause)
+      return t`Volume was saved, but could not be applied: ${cause}`
+    }
+    case 'repeat-not-applied': {
+      const cause = messageText(known.args.cause)
+      return t`Repeat mode was saved, but could not be applied: ${cause}`
+    }
+    case 'playback-not-resumed': {
+      const cause = messageText(known.args.cause)
+      return t`Could not go on with what was playing: ${cause}`
+    }
     default: return message.message
   }
+}
+
+function spotifyLimited({ quotaExhausted, resumeAt }: { quotaExhausted: boolean; resumeAt: number | null }) {
+  const time = resumeAt !== null && formatUpcoming(resumeAt)
+  if (quotaExhausted) return time
+    ? t`The Spotify Development Mode quota is used up. Try again after ${time}.`
+    : t`The Spotify Development Mode quota is used up. Try again after Spotify resets it.`
+  return time ? t`Spotify allows no more requests until ${time}.` : t`Spotify allows no more requests for now.`
 }
 
 const syncingSaved = (section: Section) => select(section, {
