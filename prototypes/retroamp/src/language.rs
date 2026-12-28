@@ -23,6 +23,7 @@ pub(crate) use t;
 pub enum Language {
     English,
     German,
+    French,
     /// Made from English, with accents and more letters. It shows what has no
     /// translation, and what is cut off. Not in releases.
     Pseudo,
@@ -31,7 +32,12 @@ pub enum Language {
 impl Language {
     /// In the order of their own names, as the menu shows them.
     pub fn all() -> &'static [Self] {
-        const ALL: &[Language] = &[Language::German, Language::English, Language::Pseudo];
+        const ALL: &[Language] = &[
+            Language::German,
+            Language::English,
+            Language::French,
+            Language::Pseudo,
+        ];
         match cfg!(debug_assertions) {
             true => ALL,
             false => &ALL[..ALL.len() - 1],
@@ -46,6 +52,7 @@ impl Language {
         match self {
             Self::English => ("en", "ENGLISH", &[]),
             Self::German => ("de", "DEUTSCH", &[]),
+            Self::French => ("fr", "FRANÇAIS", &[]),
             Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)", &[]),
         }
     }
