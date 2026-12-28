@@ -925,10 +925,7 @@ impl Playback {
         turn.run(move |dir| {
             let known = qualities.known();
             let is_other = |file| known.is_other_quality(file, bitrate);
-            audio_cache::clear(dir, live.as_ref(), |file| {
-                !only_other_qualities || file.is_some_and(is_other)
-            })?;
-            audio_cache::usage(dir, is_other)
+            audio_cache::clear(dir, live.as_ref(), only_other_qualities, is_other)
         })
         .await
         .map(Option::unwrap_or_default)

@@ -181,38 +181,58 @@ pub(super) fn usage(
     Ok(usage)
 }
 
-/// Deletes the cached files that `selected` picks but keeps their directories, so a live session can
-/// still save. Files go through that session's cache when there is one, or its
-/// eviction would keep counting them and log an error for each later save.
+/// A live session may publish files as we clear. Route its deletions through
+/// the same cache and remeasure when done. Without a session the caller holds
+/// the cache turn, so one visit can count the survivors before any new open.
 pub(super) fn clear(
     app_data_dir: &Path,
     live: Option<&Cache>,
-    selected: impl Fn(Option<FileId>) -> bool,
-) -> io::Result<()> {
+    only_other_qualities: bool,
+    is_other_quality: impl Fn(FileId) -> bool,
+) -> io::Result<AudioCacheUsage> {
     let root = app_data_dir.join(DIRECTORY);
     if is_symlink(&root) {
         return Err(io::Error::other(
             "the cache is a symlink, so its target may hold other files",
         ));
     }
+    let mut remaining = AudioCacheUsage::default();
     visit_files(&root, &mut |entry| {
         let path = entry.path();
         let file = file_id(&path);
-        if !selected(file) {
+        if only_other_qualities && !file.is_some_and(&is_other_quality) {
+            if live.is_none() {
+                match entry.metadata() {
+                    Ok(metadata) => remaining.bytes += metadata.len(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+            }
             return Ok(());
         }
         if let (Some(cache), Some(id)) = (live, file) {
-            if cache.file_path(id).as_deref() == Some(path.as_path())
-                && cache.remove_file(id).is_ok()
-            {
-                return Ok(());
+            if cache.file_path(id).as_deref() == Some(path.as_path()) {
+                // A concurrent eviction may already have removed this path.
+                // Retrying outside the cache could delete a newer publication.
+                return match cache.remove_file(id) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind == librespot_core::error::ErrorKind::NotFound => {
+                        Ok(())
+                    }
+                    Err(error) => Err(io::Error::other(error)),
+                };
             }
         }
         match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
-    })
+    })?;
+    if live.is_some() {
+        usage(app_data_dir, is_other_quality)
+    } else {
+        Ok(remaining)
+    }
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -310,7 +330,7 @@ mod tests {
     fn measures_and_clears_only_the_audio_cache() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 0);
-        clear(dir.path(), None, |_| true).unwrap();
+        clear(dir.path(), None, false, |_| false).unwrap();
 
         let cache = open(dir.path(), 1).unwrap();
         save(&cache, 1, 300);
@@ -320,10 +340,47 @@ mod tests {
         fs::write(dir.path().join(DIRECTORY).join("stray"), [0; 10]).unwrap();
         assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 510);
 
-        clear(dir.path(), Some(&cache), |_| true).unwrap();
+        clear(dir.path(), Some(&cache), false, |_| false).unwrap();
 
         assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 0);
         assert_eq!(fs::read(library).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn idle_clear_counts_unidentified_and_current_files_without_a_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = open(dir.path(), 1).unwrap();
+        let removed = save(&cache, 1, 400);
+        save(&cache, 2, 500);
+        drop(cache);
+        fs::write(dir.path().join(DIRECTORY).join("other"), [0; 10]).unwrap();
+        let is_other = |id| id == FileId([1; 20]);
+        let kept = clear(dir.path(), None, true, is_other).unwrap();
+        assert_eq!(kept.bytes, 510);
+        assert_eq!(kept, usage(dir.path(), is_other).unwrap());
+        assert!(!removed.exists());
+        let empty = clear(dir.path(), None, false, is_other).unwrap();
+        assert_eq!(empty, AudioCacheUsage::default());
+        assert_eq!(empty, usage(dir.path(), is_other).unwrap());
+    }
+
+    #[test]
+    fn live_clear_tolerates_an_eviction_before_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = open(dir.path(), 1).unwrap();
+        save(&cache, 1, 400);
+        let remaining = clear(dir.path(), Some(&cache), true, |id| {
+            if id == FileId([1; 20]) {
+                cache.remove_file(id).unwrap();
+                save(&cache, 2, 100);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap();
+        assert_eq!(remaining.bytes, 100);
+        assert_eq!(remaining.other_quality_bytes, 0);
     }
 
     #[test]
@@ -341,7 +398,7 @@ mod tests {
             }
         );
 
-        clear(dir.path(), Some(&cache), |file| file.is_some_and(is_other)).unwrap();
+        clear(dir.path(), Some(&cache), true, is_other).unwrap();
 
         assert!(!other.exists());
         // Fits only if the live session stopped counting the cleared file.
@@ -355,7 +412,7 @@ mod tests {
         let cache = open_with_limit(dir.path(), 1000).unwrap();
         save(&cache, 1, 500);
         save(&cache, 0xab, 500);
-        clear(dir.path(), Some(&cache), |_| true).unwrap();
+        clear(dir.path(), Some(&cache), false, |_| false).unwrap();
 
         let third = save(&cache, 3, 600);
         assert!(third.exists());
@@ -445,7 +502,7 @@ mod tests {
         fs::write(&kept, b"kept").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY)).unwrap();
 
-        assert!(clear(dir.path(), None, |_| true).is_err());
+        assert!(clear(dir.path(), None, false, |_| false).is_err());
         assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 0);
 
         assert!(kept.exists());
@@ -462,7 +519,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY).join("link"))
             .unwrap();
 
-        clear(dir.path(), None, |_| true).unwrap();
+        clear(dir.path(), None, false, |_| false).unwrap();
 
         assert!(kept.exists());
     }
