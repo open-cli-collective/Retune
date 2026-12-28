@@ -126,7 +126,7 @@ export type SearchAlbum = {
   trackCount: number
   inLibrary: boolean
 }
-export type SearchArtist = { id: string; name: string; descriptor: string; imageUrl: string | null }
+export type SearchArtist = { id: string; name: string; genre: string | null; followers: number | null; imageUrl: string | null }
 export type SearchTrack = { uri: string; name: string; artist: string; album: string; durationSecs: number; imageUrl: string | null; albumUri: string | null; inLibrary: boolean }
 export type SpotifyResultGroup<T> = { items: T[]; total: number; nextOffset: number | null }
 export type SpotifyResultGroupKey = 'artists' | 'albums' | 'tracks'
@@ -165,7 +165,8 @@ export type AlbumPageView = {
 export type ArtistPageView = {
   id: string
   name: string
-  descriptor: string
+  genre: string | null
+  followers: number | null
   imageUrl: string | null
 }
 

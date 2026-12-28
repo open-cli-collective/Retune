@@ -1,6 +1,9 @@
 import { Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
+import { i18n } from '@lingui/core'
+import { I18nProvider } from '@lingui/react'
 import App from '../src/App.tsx'
+import { showLanguage } from '../src/language.ts'
 import '../src/index.css'
 import { calls, emit, player } from './native.ts'
 
@@ -91,4 +94,5 @@ button.onclick = async () => {
   }
   results.push(sample); output.textContent = JSON.stringify(results, null, 2); button.disabled = false
 }
-createRoot(document.getElementById('root')!).render(<Profiler id="app" onRender={(_, __, duration) => { if (measuring) renders.push(duration) }}><App /></Profiler>)
+await showLanguage()
+createRoot(document.getElementById('root')!).render(<Profiler id="app" onRender={(_, __, duration) => { if (measuring) renders.push(duration) }}><I18nProvider i18n={i18n}><App /></I18nProvider></Profiler>)

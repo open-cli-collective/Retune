@@ -79,16 +79,67 @@ const plainTexts = {
   'playlist-already-synced': () => t`Your own playlists already sync with Retune.`,
   'shadowing-not-authorized': () => t`Connect to Spotify and allow built-in playback to shadow playlists.`,
   'shadow-of-other-account': () => t`This shadow belongs to another Spotify account.`,
+  'lastfm-not-connected': () => t`Connect Last.fm before importing its history.`,
+  'lastfm-loading': () => t`Retune is still loading Last.fm import state.`,
+  'lastfm-not-configured': () => t`Last.fm is unavailable in this build because its app credentials are not configured.`,
+  'lastfm-app-rejected': () => t`This Retune build cannot use Last.fm because its app identity was rejected.`,
+  'lastfm-session-expired': () => t`Your Last.fm session expired. Reconnect Last.fm to resume scrobbling.`,
+  'lastfm-unavailable': () => t`Last.fm is temporarily unavailable. Try again later.`,
+  'lastfm-pro-required': () => t`Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).`,
+  'lastfm-refused': () => t`Last.fm could not complete that request.`,
+  'lastfm-sign-in-not-started': () => t`Start Last.fm authorization first.`,
+  'lastfm-sign-in-not-allowed': () => t`Allow Retune on Last.fm first.`,
+  'lastfm-sign-in-expired': () => t`That Last.fm sign-in expired. Connect again.`,
+  'lastfm-sign-in-replaced': () => t`That Last.fm sign-in was cancelled or replaced.`,
+  'lastfm-sign-in-failed': () => t`Last.fm authorization failed.`,
+  'import-account-mismatch': () => t`The saved Last.fm import belongs to a different account; it is suspended for safety.`,
+  'import-not-loaded': () => t`Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again.`,
+  'lastfm-storage-failed': () => t`Retune could not read or save its Last.fm data, so Last.fm stays off. Restart Retune to try again.`,
+  'lastfm-data-repaired': () => t`Some saved Last.fm data could not be read. Retune kept the rest.`,
+  'import-batch-unverified': () => t`Retune could not check the original batch. Retry Apply imports only the selected tracks and leaves the others unchanged.`,
+  'import-not-active': () => t`No Last.fm import session is active.`,
+  'import-batch-not-found': () => t`Unknown Last.fm import review batch.`,
+  'import-review-changed': () => t`The Last.fm review batch changed. Refresh before editing.`,
+  'import-batch-busy': () => t`This Last.fm review batch is already queued for application.`,
+  'import-accept-all-running': () => t`Accept All is already applying this Last.fm review.`,
+  'import-choices-frozen': () => t`Apply choices are frozen; retry the failed batch with the same choices.`,
+  'import-play-counts-locked': () => t`This Spotify target's play-count strategy is locked after import.`,
+  'import-options-empty': () => t`Select content or historical play counts before starting the import.`,
+  'import-match-needed': () => t`Every selected source track needs a supported Spotify match before this batch can be accepted. Map it before accepting.`,
+  'import-album-needed': () => t`Choose one supported Spotify album match before importing a collection as a whole album.`,
+  'import-uses-album-matches': () => t`This is unavailable after switching to album matches.`,
+  'import-not-for-this-batch': () => t`This is unavailable for this kind of batch.`,
+  'import-match-unsupported': () => t`That Spotify match is not supported by the source track set.`,
+  'import-name-invalid': () => t`The batch name is invalid.`,
+  'import-too-few-batches': () => t`Choose at least two distinct Last.fm batches to combine.`,
+  'import-options-differ': () => t`Selected batches have different import options; make them match before combining.`,
+  'importer-not-responding': () => t`The importer does not respond. Close its window first.`,
+  'importer-not-opened': () => t`Could not open the importer.`,
+  'player-already-opening': () => t`Another player is already opening.`,
+  'data-not-loaded': () => t`Retune could not read its data.`,
+  'spotify-library-not-loaded': () => t`What was synced from Spotify could not be loaded.`,
+  'backup-not-written': () => t`The backup could not be written.`,
+  'backup-not-read': () => t`The backup could not be read.`,
+  'backup-invalid': () => t`This file is not a Retune backup, or it is damaged.`,
+  'backup-unsupported': () => t`This backup was made by another version of Retune, which this one cannot read.`,
+  'audio-cache-not-measured': () => t`Could not measure the audio cache.`,
+  'audio-cache-not-cleared': () => t`Could not clear the audio cache.`,
+  'streaming-quality-changed': () => t`The streaming quality has changed. Nothing was deleted.`,
 }
 
 type KnownMessage =
   | { code: 'syncing-saved'; args: { section: Section } }
   | { code: 'sync-partial'; args: PartialSync }
-  | { code: 'spotify-limited'; args: { quotaExhausted: boolean; resumeAt: number | null } }
+  | { code: 'spotify-limited'; args: SpotifyLimit }
   | { code: 'spotify-sign-in-port-taken'; args: { port: number } }
   | { code: 'spotify-refused'; args: { status: number } }
   | { code: 'files-not-imported'; args: { count: number } }
   | { code: 'files-not-for-spotify'; args: { count: number; names: string[] } }
+  | { code: 'player-not-installed' | 'player-not-started'; args: { program: string } }
+  | { code: 'folder-in-use'; args: { folder: string } }
+  | { code: 'library-damaged' | 'spotify-sign-in-damaged'; args: { movedTo: string } }
+  | { code: 'spotify-link-invalid'; args: { expected: string } }
+  | { code: 'spotify-link-of-other-kind'; args: { found: string; expected: string } }
   | { code: 'track-unavailable'; args: { name: string } }
   | { code: 'volume-not-applied' | 'repeat-not-applied' | 'playback-not-resumed'; args: { cause: UserMessage } }
 
@@ -112,6 +163,28 @@ export function messageText(message: UserMessage): string {
     }
     case 'files-not-imported': return plural(known.args.count, { one: '# file could not be imported.', other: '# files could not be imported.' })
     case 'files-not-for-spotify': return filesNotForSpotify(known.args)
+    case 'player-not-installed': {
+      const { program } = known.args
+      return t`${program} is not installed next to this program.`
+    }
+    case 'player-not-started': {
+      const { program } = known.args
+      return t`Could not start ${program}.`
+    }
+    case 'folder-in-use': {
+      const { folder } = known.args
+      return t`Another Retune is using ${folder}. Close it and try again.`
+    }
+    case 'library-damaged': {
+      const { movedTo } = known.args
+      return t`Retune could not load your library and started with an empty one. The damaged file is now at ${movedTo}.`
+    }
+    case 'spotify-sign-in-damaged': {
+      const { movedTo } = known.args
+      return t`Retune could not load your Spotify sign-in. Connect Spotify again. The damaged file is now at ${movedTo}.`
+    }
+    case 'spotify-link-invalid': return linkWanted(known.args.expected)
+    case 'spotify-link-of-other-kind': return otherLinkWanted(known.args)
     case 'track-unavailable': {
       const { name } = known.args
       return t`${name} is unavailable.`
@@ -132,6 +205,21 @@ export function messageText(message: UserMessage): string {
   }
 }
 
+const linkWanted = (expected: string) => select(expected, {
+  album: 'Paste a valid Spotify album link or URI.',
+  track: 'Paste a valid Spotify track link or URI.',
+  other: 'Paste a valid Spotify link or URI.',
+})
+
+/** What Spotify links can point to, such as `playlist`, is more than Retune asks for. */
+function otherLinkWanted({ found, expected }: { found: string; expected: string }) {
+  if (expected === 'album' && found === 'track') return t`That Spotify link points to a track, not to an album.`
+  if (expected === 'track' && found === 'album') return t`That Spotify link points to an album, not to a track.`
+  return expected === 'album' ? t`That Spotify link does not point to an album.`
+    : expected === 'track' ? t`That Spotify link does not point to a track.`
+      : t`That Spotify link points to something else.`
+}
+
 /** `names` has only the first of them. */
 function filesNotForSpotify({ count, names }: { count: number; names: string[] }) {
   const more = count - names.length
@@ -139,7 +227,12 @@ function filesNotForSpotify({ count, names }: { count: number; names: string[] }
   return t`${plural(count, { one: '# local file can’t be added to Spotify', other: '# local files can’t be added to Spotify' })}: ${list}. Local files stay local.`
 }
 
-function spotifyLimited({ quotaExhausted, resumeAt }: { quotaExhausted: boolean; resumeAt: number | null }) {
+type SpotifyLimit = { quotaExhausted: boolean; resumeAt: number | null }
+
+/** Set if Spotify refused something because of a limit. */
+export const spotifyLimitOf = (message: UserMessage | null | undefined) => message?.code === 'spotify-limited' ? message.args as SpotifyLimit : null
+
+function spotifyLimited({ quotaExhausted, resumeAt }: SpotifyLimit) {
   const time = resumeAt !== null && formatUpcoming(resumeAt)
   if (quotaExhausted) return time
     ? t`The Spotify Development Mode quota is used up. Try again after ${time}.`

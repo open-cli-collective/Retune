@@ -11,6 +11,13 @@ export function perLanguage<Kept>(make: (language: string) => Kept): () => Kept 
   }
 }
 
+/** Looks up a text with names in it once, so that rows only have to put the names in. */
+export function filledIn(make: (...names: string[]) => string) {
+  const marks = ['\uE000', '\uE001', '\uE002', '\uE003']
+  const parts = make(...marks).split(/([\uE000-\uE003])/).map((part) => marks.includes(part) ? marks.indexOf(part) : part)
+  return (...names: string[]) => parts.map((part) => typeof part === 'number' ? names[part] : part).join('')
+}
+
 const numbers = perLanguage((language) => new Intl.NumberFormat(language))
 const lists = perLanguage((language) => new Intl.ListFormat(language, { type: 'unit', style: 'short' }))
 const times = perLanguage((language) => new Intl.DateTimeFormat(language, { timeStyle: 'short' }))
@@ -18,7 +25,10 @@ const moments = perLanguage((language) => new Intl.DateTimeFormat(language, { mo
 
 const tenths = perLanguage((language) => new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 }))
 const percents = perLanguage((language) => new Intl.NumberFormat(language, { style: 'percent' }))
+const compact = perLanguage((language) => new Intl.NumberFormat(language, { notation: 'compact' }))
+const signed = perLanguage((language) => new Intl.NumberFormat(language, { signDisplay: 'always' }))
 const dates = perLanguage((language) => new Intl.DateTimeFormat(language))
+const months = perLanguage((language) => new Intl.DateTimeFormat(language, { month: 'long', year: 'numeric', timeZone: 'UTC' }))
 const shortTimes = perLanguage((language) => new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short' }))
 const mediumTimes = perLanguage((language) => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }))
 
@@ -31,20 +41,26 @@ export function formatUpcoming(seconds: number, now = new Date()) {
   return (moment.toDateString() === now.toDateString() ? times() : moments()).format(moment)
 }
 
+/** `1.2M`, where the exact number does not matter. */
+export const formatCompact = (value: number) => compact().format(value)
 /** Always with one decimal: `2.0`. */
 export const formatTenths = (value: number) => tenths().format(value)
+/** For a change: `+2`, `-1`, `+0`. */
+export const formatSigned = (value: number) => signed().format(value)
 /** `0.5` as `50%`. */
 export const formatPercent = (value: number) => percents().format(value)
 
 // Moments are in Unix seconds, as the backend sends them.
 export const formatDate = (seconds: number) => dates().format(seconds * 1000)
+/** `July 2025`, in UTC. */
+export const formatMonth = (seconds: number) => months().format(seconds * 1000)
 /** For columns. */
 export const formatShortTime = (seconds: number) => shortTimes().format(seconds * 1000)
 /** For sentences. */
 export const formatMoment = (seconds: number) => mediumTimes().format(seconds * 1000)
 
 // The narrow form is everyday English, but not everyday German: `2 W 2 T`.
-const spans = perLanguage((language) => (['week', 'day', 'hour', 'minute'] as const).map((unit) =>
+const spans = perLanguage((language) => (['week', 'day', 'hour', 'minute', 'second'] as const).map((unit) =>
   new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: language.startsWith('en') ? 'narrow' : 'short' })))
 const SPAN_SECONDS = [604_800, 86_400, 3_600, 60]
 
@@ -58,4 +74,12 @@ export function formatDuration(totalSeconds: number) {
     if (count) parts.push(spans()[index].format(count))
   })
   return parts.slice(0, 3).join(' ') || `<${spans()[3].format(1)}`
+}
+
+/** `1h 1m 1s`, for a time that runs down on the screen. */
+export function formatCountdown(totalSeconds: number) {
+  const [, , hour, minute, second] = spans()
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  return [hours && hour.format(hours), (hours || minutes) && minute.format(minutes), second.format(totalSeconds % 60)].filter(Boolean).join(' ')
 }

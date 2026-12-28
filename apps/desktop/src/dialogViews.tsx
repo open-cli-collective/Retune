@@ -290,7 +290,7 @@ function PreferenceSection({ children }: { children: React.ReactNode }) {
 /** `labelled` marks a line whose only control already carries this name. */
 function PreferenceLine({ label, labelled = false, children }: { label: string; labelled?: boolean; children: React.ReactNode }) {
   return <div className="preference-line" {...(labelled ? {} : { role: 'group', 'aria-label': label })}>
-    <span className="preference-label" aria-hidden="true">{label}:</span>
+    <span className="preference-label" aria-hidden="true"><Trans comment="A label before its control. Some languages have a space before the colon.">{label}:</Trans></span>
     <div className="preference-controls">{children}</div>
   </div>
 }

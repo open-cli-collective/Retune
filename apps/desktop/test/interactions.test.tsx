@@ -769,11 +769,11 @@ describe('mounted native interaction boundaries', () => {
     const settings: Settings = { ...defaultSettings, theme: 'light' }
     const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
     const oldResults: SpotifyResults = {
-      artists: { items: [{ id: 'old-artist', name: 'Old Artist', descriptor: 'Rock', imageUrl: null }], total: 1, nextOffset: null },
+      artists: { items: [{ id: 'old-artist', name: 'Old Artist', genre: 'Rock', followers: null, imageUrl: null }], total: 1, nextOffset: null },
       albums: { items: [], total: 0, nextOffset: null }, tracks: { items: [], total: 0, nextOffset: null },
     }
     const newResults: SpotifyResults = {
-      artists: { items: [{ id: 'new-artist', name: 'New Artist', descriptor: 'Jazz', imageUrl: null }], total: 1, nextOffset: null },
+      artists: { items: [{ id: 'new-artist', name: 'New Artist', genre: 'Jazz', followers: null, imageUrl: null }], total: 1, nextOffset: null },
       albums: { items: [], total: 0, nextOffset: null }, tracks: { items: [], total: 0, nextOffset: null },
     }
     let searchCalls = 0
@@ -825,7 +825,7 @@ describe('mounted native interaction boundaries', () => {
     const names: Record<string, string> = { 'artist-a': 'Artist A', 'artist-b': 'Artist B' }
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'spotify_artist_albums') return { albums: [], nextOffset: null, total: 0 }
-      if (command === 'spotify_artist_page') return { id: args!.artistId, name: names[String(args!.artistId)], descriptor: 'Rock', imageUrl: null }
+      if (command === 'spotify_artist_page') return { id: args!.artistId, name: names[String(args!.artistId)], genre: 'Rock', followers: null, imageUrl: null }
       if (command !== 'spotify_artist_following') return null
       if (args?.artistId === 'artist-b') return true
       artistACalls += 1
@@ -862,7 +862,7 @@ describe('mounted native interaction boundaries', () => {
   it('returns to every loaded release and restores a follow change that failed', async () => {
     const albums = Array.from({ length: 12 }, (_, index) => ({ uri: `spotify:album:${index}`, name: `Release ${index}`, artist: 'Artist A', year: null, imageUrl: null, albumType: 'Album', trackCount: 1, inLibrary: false }))
     invokeMock.mockImplementation(async (command) => {
-      if (command === 'spotify_artist_page') return { id: 'artist-a', name: 'Artist A', descriptor: 'Rock', imageUrl: null }
+      if (command === 'spotify_artist_page') return { id: 'artist-a', name: 'Artist A', genre: 'Rock', followers: null, imageUrl: null }
       if (command === 'spotify_artist_following') return true
       if (command === 'spotify_artist_albums') return { albums, nextOffset: null, total: 12 }
       if (command === 'spotify_follow_artist') throw new Error('refused')
@@ -1027,7 +1027,7 @@ describe('mounted native interaction boundaries', () => {
   })
 
   it('keeps cached Spotify search rows while paging errors can be dismissed and retried', async () => {
-    const artists = Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: 'Rock', imageUrl: null }))
+    const artists = Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, genre: 'Rock', followers: null, imageUrl: null }))
     const initial: SpotifyResults = {
       artists: { items: artists, total: 20, nextOffset: 10 },
       albums: { items: [], total: 0, nextOffset: null },
@@ -1087,7 +1087,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'playlists_list') return []
       if (command === 'resolve_spotify_track_destination') return facet === 'alb' ? { kind: 'album', uri: 'spotify:album:target' } : { kind: 'artist', id: 'target' }
       if (command === 'spotify_album_page') return { uri: 'spotify:album:target', name: 'Target Album', artist: 'Target Artist', artistId: 'target', albumType: 'Album', year: null, imageUrl: null, tracks: [], totalDurationSecs: 0, savedAlbum: false, contentComplete: false, addedAt: null, albumRating: null }
-      if (command === 'spotify_artist_page') return { id: 'target', name: 'Target Artist', descriptor: '', imageUrl: null }
+      if (command === 'spotify_artist_page') return { id: 'target', name: 'Target Artist', genre: null, followers: null, imageUrl: null }
       if (command === 'spotify_artist_following') return false
       if (command === 'spotify_artist_albums') return { albums: [], total: 0, nextOffset: null }
       return null
@@ -2769,7 +2769,7 @@ describe('mounted native interaction boundaries', () => {
     expect(queueRows[0].getAttribute('aria-label')).toContain('Batch 1 of 2')
     expect(queueRows[0].getAttribute('aria-current')).toBe('true')
     expect(queueRows[1].getAttribute('aria-label')).toContain('skipped')
-    expect(queueRows[1].querySelector('.import-queue-copy small')?.textContent).toBe('Artist · 1 tracks · skipped')
+    expect(queueRows[1].querySelector('.import-queue-copy small')?.textContent).toBe('Artist · 1 track · skipped')
     expect(view.querySelectorAll('.import-queue-select input[type="checkbox"]')).toHaveLength(2)
     expect(view.querySelector('.import-status-dot')).toBeNull()
     expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && args.prepareOnly === true)).toBe(true)
@@ -3110,15 +3110,15 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(view.textContent).toContain('Release One'))
     const retryAt = Math.ceil(Date.now() / 1000) + 60
 
-    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, code: 'spotify-rate-limited', message: 'Attendez avant de réessayer.', retryAt })
-    await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('Attendez avant de réessayer.'))
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, problem: { code: 'spotify-limited', args: { quotaExhausted: false, resumeAt: retryAt }, message: 'Attendez avant de réessayer.' } })
+    await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('Spotify allows no more requests until'))
     expect(view.querySelector('.import-limit-reset')).not.toBeNull()
 
-    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, code: 'spotify-quota-exhausted', message: 'La capacité est temporairement épuisée.', retryAt: null })
-    await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('La capacité est temporairement épuisée.'))
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, problem: { code: 'spotify-limited', args: { quotaExhausted: true, resumeAt: null }, message: 'La capacité est temporairement épuisée.' } })
+    await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('quota is used up'))
     expect(view.querySelector('.import-limit-reset')?.textContent).toContain('did not provide a reset time')
 
-    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Spotify rate limited until tomorrow.', retryAt })
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, problem: { code: 'other', message: 'Spotify rate limited until tomorrow.' } })
     await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('Your import queue is unchanged'))
     expect(view.querySelector('.import-limit-reset')).toBeNull()
   })
@@ -3155,9 +3155,9 @@ describe('mounted native interaction boundaries', () => {
     const view = await render(<LastFmImporter />)
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
     queue = fixtures.queue.map((item) => item.page === 1
-      ? { ...item, status: 'failed' as const, error: 'Disk full', errorCode: 'apply-failed', retryAt: null }
+      ? { ...item, status: 'failed' as const, problem: { code: 'other', message: 'Disk full' } }
       : item)
-    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, code: 'apply-failed', message: 'provider response body: secret', retryAt: null })
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, problem: { code: 'other', message: 'provider response body: secret' } })
     await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('Your import queue is unchanged'))
     expect(view.querySelector('[role="alert"]')?.textContent).not.toContain('provider response body: secret')
 
@@ -3170,7 +3170,7 @@ describe('mounted native interaction boundaries', () => {
 
   it('rejects malformed apply events, clears limit metadata, and refreshes the durable queue', async () => {
     const fixtures = importerFixtures()
-    let queue = [{ ...fixtures.queue[0], status: 'failed' as const, error: 'Spotify rate limited legacy prose', errorCode: 'unknown-code', retryAt: Math.ceil(Date.now() / 1000) + 60 }]
+    let queue = [{ ...fixtures.queue[0], status: 'failed' as const, problem: { code: 'unknown-code', message: 'Spotify rate limited legacy prose' } }]
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: queue, total: queue.length, nextCursor: null }
@@ -3186,7 +3186,7 @@ describe('mounted native interaction boundaries', () => {
     const before = queueCalls()
     queue = [{ ...fixtures.queue[0], album: 'Durably Refreshed Release' }]
 
-    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, code: 'spotify-rate-limited', message: 'missing deadline' })
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, problem: 'missing code' })
     await waitFor(() => expect(queueCalls()).toBeGreaterThan(before))
     await waitFor(() => expect(view.textContent).toContain('Durably Refreshed Release'))
     expect(view.querySelector('[role="alert"]')?.textContent).toContain('Retune received an invalid Last.fm import result.')
@@ -4702,7 +4702,7 @@ describe('Last.fm sync footer', () => {
     expect(view.textContent).toContain('Downloaded 2 of 5 pages')
     expect(view.querySelector('progress')?.value).toBe(2)
     state = idleLastFmImport()
-    await act(async () => root!.render(<LastFmSync state={state} />))
+    await act(async () => show(<LastFmSync state={state} />))
     await clickText(view, 'Sync now')
     expect(view.textContent).toContain('Spotify account could not be verified. Reconnect Spotify.')
     expect(view.querySelector('progress')).toBeNull()

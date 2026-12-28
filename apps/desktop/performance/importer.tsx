@@ -1,7 +1,10 @@
 import { Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
+import { i18n } from '@lingui/core'
+import { I18nProvider } from '@lingui/react'
 import LastFmImporter from '../src/LastFmImporter.tsx'
 import { invalidate, queueWire } from './native.ts'
+import { showLanguage } from '../src/language.ts'
 import '../src/index.css'
 import '../src/App.css'
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -24,4 +27,5 @@ button.onclick = async () => {
   results.push({ durationMs: performance.now() - start, queueCalls: queueWire.calls - calls, queueBytes: queueWire.bytes - bytes, renderMs, commits, queueRows: document.querySelectorAll('[data-import-nav="queue"]').length, selectionLabel: document.querySelector('.import-queue-bulk-actions')?.textContent, viewport: [innerWidth,innerHeight] })
   output.textContent = JSON.stringify(results, null, 2); button.disabled = false
 }
-createRoot(document.getElementById('root')!).render(<Profiler id="importer" onRender={(_,__,duration) => { if(measuring) { renderMs += duration; commits++ } }}><LastFmImporter /></Profiler>)
+await showLanguage()
+createRoot(document.getElementById('root')!).render(<Profiler id="importer" onRender={(_,__,duration) => { if(measuring) { renderMs += duration; commits++ } }}><I18nProvider i18n={i18n}><LastFmImporter /></I18nProvider></Profiler>)

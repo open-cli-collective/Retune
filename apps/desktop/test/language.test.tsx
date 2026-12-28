@@ -127,6 +127,12 @@ describe('messages of the backend', () => {
     expect(text('files-not-for-spotify', { count: 5, names: ['One', 'Two', 'Three'] })).toBe('5 local files can’t be added to Spotify: One, Two, Three, 2 more. Local files stay local.')
   })
 
+  it('say which Spotify link is wanted', () => {
+    expect(text('spotify-link-invalid', { expected: 'album' })).toBe('Paste a valid Spotify album link or URI.')
+    expect(text('spotify-link-of-other-kind', { found: 'album', expected: 'track' })).toBe('That Spotify link points to an album, not to a track.')
+    expect(text('spotify-link-of-other-kind', { found: 'playlist', expected: 'album' })).toBe('That Spotify link does not point to an album.')
+  })
+
   it('say how far a partial sync came', () => {
     const progress = [{ section: 'albums', done: 1200, total: 5000 }, { section: 'tracks', done: 0, total: 1 }, { section: 'shows', done: 0, total: null }]
     const partial = (args: object) => text('sync-partial', { progress: [], quotaExhausted: false, resumeAt: null, ...args })

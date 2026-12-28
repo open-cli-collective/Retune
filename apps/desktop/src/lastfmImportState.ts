@@ -1,4 +1,7 @@
+import { plural, t } from '@lingui/core/macro'
+import { formatCountdown, formatMonth, formatNumber, formatPercent, formatSigned } from './formats.ts'
 import { isUserMessage, messageText, type UserMessage } from './messages.ts'
+
 export type ImportSort = 'plays' | 'artist' | 'batch' | 'lastPlayed'
 export type ImportRowSort = 'plays' | 'track' | 'lastPlayed' | 'source'
 export type ImportPhase = 'downloading' | 'aggregating' | 'review' | 'done' | 'suspended'
@@ -9,17 +12,10 @@ export type ImportMatchRelation = 'best-match' | 'same-songs' | 'superset' | nul
 export type ImportNavigationTarget = 'queue' | 'source' | 'match'
 export type ReviewStatus = 'pending' | 'done' | 'skipped' | 'ignored-album' | 'ignored-artist'
 export type QueueStatus = ReviewStatus | 'failed'
-export type ImportApplyErrorCode = 'spotify-rate-limited' | 'spotify-quota-exhausted' | 'apply-failed'
 
 export type ImportApplyResult =
   | { status: 'succeeded'; batchId: number }
-  | { status: 'failed'; batchId: number; code: ImportApplyErrorCode; message: string; retryAt: number | null; problem?: UserMessage }
-
-const importApplyErrorCodes = new Set<ImportApplyErrorCode>(['spotify-rate-limited', 'spotify-quota-exhausted', 'apply-failed'])
-
-export function importApplyErrorCode(value: unknown): ImportApplyErrorCode {
-  return typeof value === 'string' && importApplyErrorCodes.has(value as ImportApplyErrorCode) ? value as ImportApplyErrorCode : 'apply-failed'
-}
+  | { status: 'failed'; batchId: number; problem: UserMessage }
 
 export function parseImportApplyResult(value: unknown): ImportApplyResult | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
@@ -30,12 +26,7 @@ export function parseImportApplyResult(value: unknown): ImportApplyResult | null
       ? { status: 'succeeded', batchId: result.batchId as number }
       : null
   }
-  const { problem, ...rest } = result
-  if (problem !== undefined && !isUserMessage(problem)) return null
-  if (Object.keys(rest).length !== 5 || !['status', 'batchId', 'code', 'message', 'retryAt'].every((key) => Object.hasOwn(rest, key))) return null
-  if (typeof result.code !== 'string' || !importApplyErrorCodes.has(result.code as ImportApplyErrorCode) || typeof result.message !== 'string') return null
-  if (result.retryAt !== null && (!Number.isSafeInteger(result.retryAt) || (result.retryAt as number) < 0)) return null
-  return { status: 'failed', batchId: result.batchId as number, code: result.code as ImportApplyErrorCode, message: result.message, retryAt: result.retryAt as number | null, ...(problem && { problem }) }
+  return isUserMessage(result.problem) ? { status: 'failed', batchId: result.batchId as number, problem: result.problem } : null
 }
 
 export type ImportShortcutContext = {
@@ -117,17 +108,12 @@ export type ImportQueueItem = {
   albumEntities: number
   trackEntities: number
   status?: QueueStatus | null
-  error?: string | null
-  errorCode?: unknown
+  problem?: UserMessage | null
   retryAt?: number | null
 }
 
 export function spotifyLimitCountdown(retryAt: number, now: number): string {
-  const remaining = Math.max(0, Math.ceil(retryAt - now))
-  const hours = Math.floor(remaining / 3600)
-  const minutes = Math.floor((remaining % 3600) / 60)
-  const seconds = remaining % 60
-  return [hours && `${hours}h`, (hours || minutes) && `${minutes}m`, `${seconds}s`].filter(Boolean).join(' ')
+  return formatCountdown(Math.max(0, Math.ceil(retryAt - now)))
 }
 
 export type ImportQueuePage = {
@@ -174,11 +160,11 @@ export function filterImportQueue(items: ImportQueueItem[], query: string, cache
   const flags = terms.some(term => 'true'.includes(term) || 'false'.includes(term))
   return items.filter(item => {
     let searchable = item.sourceSearch
-    if (searchable === undefined || (item.name && item.name !== item.album) || item.status || item.error || item.errorCode) {
+    if (searchable === undefined || (item.name && item.name !== item.album) || item.status || item.problem) {
       searchable = cache?.get(item)
       if (searchable === undefined) {
         const labels = item.sourceSearch ?? `${queueTerm(item.artist)} ${queueTerm(item.album)}`
-        searchable = [labels, queueTerm(item.name ?? ''), queueTerm(item.status ?? ''), queueTerm(item.error ?? ''), queueTerm(String(item.errorCode ?? ''))].join(' ')
+        searchable = [labels, queueTerm(item.name ?? ''), queueTerm(item.status ?? ''), queueTerm(item.problem ? messageText(item.problem) : '')].join(' ')
         cache?.set(item, searchable)
       }
     }
@@ -351,12 +337,17 @@ export function collectionDialogTransition<T extends CollectionAlbumProjection>(
   }
 }
 
-export function collectionAlbumActionLabel(selected: boolean): 'Add to album matches' | 'Remove from album matches' {
-  return selected ? 'Remove from album matches' : 'Add to album matches'
+export function collectionAlbumActionLabel(selected: boolean): string {
+  return selected ? t`Remove from album matches` : t`Add to album matches`
 }
 
 export function collectionCoverageStatus(coverage: { matched: number; ambiguous: number; unresolved: number }): string {
-  return `${coverage.matched} matched · ${coverage.ambiguous} ambiguous · ${coverage.unresolved} unresolved`
+  const { matched, ambiguous, unresolved } = coverage
+  return [
+    t({ message: plural(matched, { one: '# matched', other: '# matched' }), comment: 'How many Last.fm tracks have a match on Spotify' }),
+    t({ message: plural(ambiguous, { one: '# ambiguous', other: '# ambiguous' }), comment: 'How many Last.fm tracks have several possible matches on Spotify' }),
+    t({ message: plural(unresolved, { one: '# unresolved', other: '# unresolved' }), comment: 'How many Last.fm tracks have no match on Spotify yet' }),
+  ].join(' · ')
 }
 
 export function collectionAlbumTrackStatuses(trackUris: string[], statuses: CollectionTrackStatusProjection[]): CollectionTrackMatchStatus[] {
@@ -365,9 +356,17 @@ export function collectionAlbumTrackStatuses(trackUris: string[], statuses: Coll
 }
 
 export function collectionPreviewCoverageCopy(coverage: { selected: boolean; matched: number; uniqueCoverage: number; marginalMatches: number; ambiguityChanges: number }): string {
-  if (coverage.selected) return `${coverage.matched} matches · ${coverage.uniqueCoverage} unique`
-  const signed = (value: number) => `${value >= 0 ? '+' : ''}${value}`
-  return `${signed(coverage.marginalMatches)} marginal matches · ${signed(coverage.ambiguityChanges)} ambiguity change`
+  const { matched, uniqueCoverage, marginalMatches } = coverage
+  if (coverage.selected) return [
+    plural(matched, { one: '# match', other: '# matches' }),
+    t({ message: plural(uniqueCoverage, { one: '# unique', other: '# unique' }), comment: 'How many Last.fm tracks only this album matches' }),
+  ].join(' · ')
+  const change = formatSigned(marginalMatches)
+  const ambiguityChange = formatSigned(coverage.ambiguityChanges)
+  return [
+    t({ message: plural(marginalMatches, { one: `${change} marginal match`, other: `${change} marginal matches` }), comment: 'How many more Last.fm tracks match if this album is added, with a sign: +2' }),
+    t({ message: `${ambiguityChange} ambiguity change`, comment: 'How many more or fewer Last.fm tracks are ambiguous if this album is added, with a sign: -1' }),
+  ].join(' · ')
 }
 
 export function reviewSelection(selectableIds: string[], mappedIds: string[], selection?: ReadonlySet<string>) {
@@ -435,7 +434,9 @@ export function importCountMergePresentation(rows: ImportSourceRow[], mode: Coun
   return {
     sourceNameCount: rows.reduce((total, row) => total + row.variants.length, 0),
     resultCount,
-    resultCopy: mode === 'sum' ? 'summed onto the match' : mode === 'overwrite' ? 'highest count applied to the match' : 'historical plays ignored',
+    resultCopy: mode === 'sum' ? t({ message: 'summed onto the match', comment: 'Below a number of plays: how it was made from the counts of several Last.fm names' })
+      : mode === 'overwrite' ? t({ message: 'highest count applied to the match', comment: 'Below a number of plays: how it was made from the counts of several Last.fm names' })
+        : t({ message: 'historical plays ignored', comment: 'Below a number of plays, which is 0' }),
   }
 }
 
@@ -520,36 +521,38 @@ export function importDownloadPercent(downloadedPages: number, totalPages: numbe
 
 export function importDownloadProgressLabel(processedScrobbles: number, totalScrobbles: number, percent: number): string {
   const total = Math.max(0, totalScrobbles)
-  const processed = Math.min(total, Math.max(0, processedScrobbles))
-  return `${processed.toLocaleString()} of ${total.toLocaleString()} plays downloaded · ${percent}%`
+  const processed = formatNumber(Math.min(total, Math.max(0, processedScrobbles)))
+  return `${plural(total, { one: `${processed} of # play downloaded`, other: `${processed} of # plays downloaded` })} · ${formatPercent(percent / 100)}`
 }
 
-export function formatImportDate(timestamp: number | null, locale?: string): string | null {
+export function formatImportDate(timestamp: number | null): string | null {
   if (!timestamp || !Number.isFinite(timestamp)) return null
-  const date = new Date(timestamp * 1000)
-  if (Number.isNaN(date.getTime())) return null
-  return new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date)
+  if (Number.isNaN(new Date(timestamp * 1000).getTime())) return null
+  return formatMonth(timestamp)
 }
 
 export function importHistoryBreadcrumb(downloadedThrough: number | null, historyTo: number | null): string {
   const reached = formatImportDate(downloadedThrough)
   const historyEnd = formatImportDate(historyTo)
-  const end = historyEnd ? ` · history ends ${historyEnd}` : ''
-  return reached ? `Oldest → newest · reached ${reached}${end}` : `Oldest → newest · starting with the oldest plays${end}`
+  return [
+    t({ message: 'Oldest → newest', comment: 'The order in which Last.fm plays are downloaded' }),
+    reached ? t({ message: `reached ${reached}`, comment: 'How far the download of Last.fm plays is, as a month: “reached July 2025”' }) : t`starting with the oldest plays`,
+    historyEnd && t({ message: `history ends ${historyEnd}`, comment: 'The month of the newest play: “history ends August 2026”' }),
+  ].filter(Boolean).join(' · ')
 }
 
 export function importDownloadCopy(state: ImportDownloadState): { detail: string; progress: string; breadcrumb: string } {
   const detail = state.syncing
-    ? 'Retune is downloading only the new Last.fm plays. Retune-origin scrobbles are deduplicated locally, and the visible review queue stays available while this runs.'
+    ? t`Retune is downloading only the new Last.fm plays. Retune-origin scrobbles are deduplicated locally, and the visible review queue stays available while this runs.`
     : state.syncProblem
       ? messageText(state.syncProblem)
       : state.phase === null
-    ? 'Retune takes a fixed snapshot of your Last.fm plays and moves from oldest to newest. You can review every match before anything is applied.'
+    ? t`Retune takes a fixed snapshot of your Last.fm plays and moves from oldest to newest. You can review every match before anything is applied.`
     : state.phase === 'suspended'
-      ? 'Reconnect the original Last.fm and Spotify accounts and the import continues.'
+      ? t`Reconnect the original Last.fm and Spotify accounts and the import continues.`
       : state.phase === 'aggregating'
-        ? 'All plays are downloaded. Retune is sorting and grouping them before review.'
-        : 'Retune downloads your oldest plays first and moves toward your newest plays.'
+        ? t`All plays are downloaded. Retune is sorting and grouping them before review.`
+        : t`Retune downloads your oldest plays first and moves toward your newest plays.`
   return {
     detail,
     progress: importDownloadProgressLabel(state.processedScrobbles, state.totalScrobbles, importDownloadPercent(state.downloadedPages, state.totalPages)),
@@ -557,17 +560,13 @@ export function importDownloadCopy(state: ImportDownloadState): { detail: string
   }
 }
 
-export function importStatusLabel(status: QueueStatus): string {
-  return status === 'ignored-album' ? 'ignored-album' : status === 'ignored-artist' ? 'ignored-artist' : status
-}
-
-export function importStatusText(phase: ImportPhase | null, username: string | null, problem: string | null = null): string {
-  if (problem) return problem
-  if (phase === 'downloading') return 'Downloading Last.fm plays'
-  if (phase === 'aggregating') return 'Preparing Last.fm review'
-  if (phase === 'suspended') return 'Import paused: different account connected'
-  if (phase === 'done') return 'Import complete'
-  return username ? 'Ready to import' : 'Connect Last.fm to begin'
+export function importStatusText(phase: ImportPhase | null, username: string | null, problem: UserMessage | null = null): string {
+  if (problem) return messageText(problem)
+  if (phase === 'downloading') return t`Downloading Last.fm plays`
+  if (phase === 'aggregating') return t`Preparing Last.fm review`
+  if (phase === 'suspended') return t`Import paused: different account connected`
+  if (phase === 'done') return t`Import complete`
+  return username ? t`Ready to import` : t`Connect Last.fm to begin`
 }
 
 export function showsImportRemaining(phase: ImportPhase | null): boolean {
@@ -575,18 +574,18 @@ export function showsImportRemaining(phase: ImportPhase | null): boolean {
 }
 
 export function downloadAction(phase: ImportPhase | null, retryableError: { retryable: boolean } | null): { label: string; disabled: boolean } {
-  if (phase === null) return { label: 'Start import', disabled: false }
-  if (phase === 'suspended') return { label: 'Check accounts and resume', disabled: false }
-  if (retryableError?.retryable && (phase === 'downloading' || phase === 'aggregating')) return { label: 'Retrying automatically…', disabled: true }
-  if (phase === 'aggregating' && !retryableError) return { label: 'Preparing review…', disabled: true }
-  if (phase === 'downloading' && !retryableError) return { label: 'Downloading…', disabled: true }
-  return { label: 'Resume download', disabled: false }
+  if (phase === null) return { label: t`Start import`, disabled: false }
+  if (phase === 'suspended') return { label: t`Check accounts and resume`, disabled: false }
+  if (retryableError?.retryable && (phase === 'downloading' || phase === 'aggregating')) return { label: t`Retrying automatically…`, disabled: true }
+  if (phase === 'aggregating' && !retryableError) return { label: t`Preparing review…`, disabled: true }
+  if (phase === 'downloading' && !retryableError) return { label: t`Downloading…`, disabled: true }
+  return { label: t`Resume download`, disabled: false }
 }
 
 export function importEmptyPageMessage(phase: ImportPhase | null, pageLoading: boolean): { title: string; detail: string } {
-  if (pageLoading) return { title: 'Matching this review batch…', detail: 'Loading and ranking likely matches.' }
-  if (phase === 'done') return { title: 'Import complete', detail: 'All review batches are complete.' }
-  return { title: 'No review page selected', detail: 'Select an album from the queue.' }
+  if (pageLoading) return { title: t`Matching this review batch…`, detail: t`Loading and ranking likely matches.` }
+  if (phase === 'done') return { title: t`Import complete`, detail: t`All review batches are complete.` }
+  return { title: t`No review page selected`, detail: t`Select an album from the queue.` }
 }
 
 export function isCurrentImportPageResponse(requestGeneration: number, currentGeneration: number): boolean {

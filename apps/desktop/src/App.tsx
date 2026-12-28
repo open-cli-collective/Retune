@@ -2020,7 +2020,6 @@ export function StatusBar({ view, counts = view?.counts, unit, browsePending, sy
   const { t } = useLingui()
   const sourceWork = lastfmImport.phase === 'downloading' || lastfmImport.phase === 'aggregating'
   const lastfmLoading = lastfmImport.syncProblem?.code === 'lastfm-loading'
-  const progress = importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))
   const now = useSyncStatusTime(spotifySyncStatus)
   const cooldown = spotifySyncStatus.cooldown?.deadline ?? 0
   const pausedUntil = cooldown > now ? cooldown : null
@@ -2044,7 +2043,7 @@ export function StatusBar({ view, counts = view?.counts, unit, browsePending, sy
       : <span className="status-spotify"><Trans>Spotify disconnected</Trans></span>
   const plays = lastfmImport.matchedScrobbles ?? 0
   const lastfmSegment = sourceWork
-    ? <span className="status-lastfm">{importStatusText(lastfmImport.phase, lastfmImport.username)} · {progress}</span>
+    ? <span className="status-lastfm">{importStatusText(lastfmImport.phase, lastfmImport.username)} · {importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))}</span>
     : lastfmImport.syncing ? <span className="status-lastfm">⟳ <Trans>Syncing Last.fm plays…</Trans></span>
       : lastfmLoading ? <span className="status-lastfm">⟳ <Trans>Loading Last.fm…</Trans></span>
       : <span className="status-lastfm">{lastfmImport.syncProblem ? '⚠' : '♪'} <Trans><Plural value={plays} one="# play" other="# plays" /> <button type="button" className="status-import-link" onClick={onLastfmImport}>matched</button> from Last.fm</Trans></span>

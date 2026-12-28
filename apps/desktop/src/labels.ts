@@ -1,15 +1,9 @@
 import { plural, t } from '@lingui/core/macro'
-import { formatNumber, perLanguage } from './formats.ts'
+import { filledIn, formatCompact, formatNumber, perLanguage } from './formats.ts'
 import type { ColumnKey, Selection, Source } from './types.ts'
 
 /** What the library stores as the genre of tracks without one. Only ever shown through `facetLabel`. */
 export const UNCATEGORIZED = 'Uncategorized'
-
-/** Looks up a text with names in it once, so that rows only have to put the names in. */
-function filledIn(make: (first: string, second: string) => string) {
-  const parts = make('\uE000', '\uE001').split(/([\uE000\uE001])/)
-  return (first: string, second = '') => parts.map((part) => part === '\uE000' ? first : part === '\uE001' ? second : part).join('')
-}
 
 /** What every row of the track list says, besides its data. */
 const row = perLanguage(() => ({
@@ -68,6 +62,13 @@ export const facetLabel = (label: Pick<SourceLabels, 'uncategorized'>, facet: ke
 export const trackColumnHeadings = (label: SourceLabels): Record<ColumnKey, string> => ({
   disc: t`Disc`, track: '#', name: label.itemName, time: t`Time`, artist: label.facets[1], album: label.facets[2], genre: label.facets[0], rating: t`Rating`, plays: t`Plays`, kind: t`Kind`, bitrate: t`Bit Rate`, lastPlayed: t`Last Played`, added: t`Date Added`, releaseDate: t`Release Date`,
 })
+
+/** What Spotify tells about an artist: `Pop · 1.2M followers`. */
+export function artistFacts({ genre, followers }: { genre: string | null; followers: number | null }) {
+  const count = followers !== null && formatCompact(followers)
+  const facts = [genre, count && t({ message: plural(followers!, { one: `${count} follower`, other: `${count} followers` }), comment: '{count} is short, such as 1.2M' })]
+  return facts.filter(Boolean).join(' · ') || t`Artist`
+}
 
 /** Spotify's word for a release. One that is new to us stays as it is. */
 export const albumTypeName = (type: string) => {

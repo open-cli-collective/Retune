@@ -7,7 +7,7 @@ import { formatDate, formatNumber } from './formats.ts'
 import { beginPlaylistDrag } from './playlistDrag.ts'
 import { roomFor, beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
 import { SpotifyAlbumPresentation, SpotifyArtwork, type SpotifyAlbumPresentationData } from './spotifyAlbum.tsx'
-import { albumFacts, albumTypeName } from './labels.ts'
+import { albumFacts, albumTypeName, artistFacts } from './labels.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -63,7 +63,7 @@ function SpotifyResultActions({ name, meta = '', onPlay, playing = false, adding
 function SpotifyArtistRow({ artist, onOpen }: { artist: SearchArtist; onOpen: () => void }) {
   return <div className="spotify-row spotify-search-row">
     <SpotifyArtwork imageUrl={artist.imageUrl} round />
-    <button type="button" className="spotify-copy spotify-copy-button" onClick={onOpen}><strong>{artist.name}</strong><small>{artist.descriptor}</small></button>
+    <button type="button" className="spotify-copy spotify-copy-button" onClick={onOpen}><strong>{artist.name}</strong><small>{artistFacts(artist)}</small></button>
     <SpotifyResultActions name={artist.name} onOpen={onOpen} />
   </div>
 }
@@ -344,7 +344,7 @@ function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, on
       <div className="spotify-page-copy">
         <div className="spotify-eyebrow"><Trans>ARTIST</Trans></div>
         <h1>{page.name}</h1>
-        <div className="spotify-page-meta">{page.descriptor}{discography.total ? ` · ${plural(discography.total, { one: '# album or single', other: '# albums and singles' })}` : ''}</div>
+        <div className="spotify-page-meta">{artistFacts(page)}{discography.total ? ` · ${plural(discography.total, { one: '# album or single', other: '# albums and singles' })}` : ''}</div>
         <div className="spotify-page-actions">
           {followState.status === 'error'
             ? <button title={t`Couldn’t read whether you follow this artist.`} onClick={loadFollow}><Trans>Retry follow status</Trans></button>
