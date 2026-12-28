@@ -21,7 +21,10 @@
 }
 
 :root { --accent: #3f7fd6; --gold: #e0a53d; --gel-border: #2a63b8; --gel-top: #7db4f2; --gel-bottom: #2f6fd0; }
-html, body { font-family: "Lucida Grande", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+/* Only U+202F, a blank a fifth of the letters wide. French has it in numbers and before "!", English before "PM", and
+ * a Mac shows nothing there in Lucida Grande. Loaded only when a text has one. */
+@font-face { font-family: "Narrow Space"; src: url("./assets/narrow-space.woff2?no-inline") format("woff2"); unicode-range: U+202F; }
+html, body { font-family: "Narrow Space", "Lucida Grande", "Helvetica Neue", Helvetica, Arial, sans-serif; }
 button, input, select, textarea { font: inherit; }
 
 button { color: inherit; }
