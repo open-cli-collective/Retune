@@ -498,7 +498,7 @@ These separate experiments stay outside the fixed interaction totals.
 - With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
 - With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
 
-### Spotify streaming and cache follow-up
+### [#245](https://github.com/open-cli-collective/Retune/pull/245) · Spotify streaming and cache follow-up
 
 Retune `8c5cdd02` → `66853be7`, [librespot 4063529 → 2934cc0](https://github.com/rianjs/librespot/compare/4063529...2934cc0). The [experiment report](audio-cache.md) has the four direct comparisons, profiles, controls, individual commits and tradeoffs. These supplemental measurements overlap the next section and stay outside the fixed totals.
 
@@ -517,7 +517,7 @@ The first five rows use both endpoint builds with a shared loopback bandwidth li
 
 In the first three seconds, 27 of 40 constrained starts on the original fork had at least one short callback (185 total). Immediately before the final refill fix, 29 of 40 did (226 total). The pinned build had zero in 40. The fast control had zero in ten on each revision. The original runs were separate. The latter two alternated. A 360 ms skip on the 180 / 95 ms profile cost one additional request and 8 KiB. The pinned build completed a six-minute track with repeated three-second outages and eight pauses, then replayed from a byte-identical cache without another request.
 
-### Reusing Spotify opens and keeping cache accounting consistent
+### [#245](https://github.com/open-cli-collective/Retune/pull/245) · Reusing Spotify opens and keeping cache accounting consistent
 
 Retune `8c5cdd02` → `a4b617ce` and [librespot 4063529 → 03b49c1](https://github.com/rianjs/librespot/compare/4063529...03b49c1). Exploratory release runs on Apple Silicon, AC power, with other build, VM and indexing activity. These supplemental measurements share work with other rows and stay outside the fixed totals.
 
@@ -553,7 +553,7 @@ The index benchmark used 21 alternating pairs with the extracted eviction struct
 
 Four concurrent publishers raced across four IDs with a 4,000-byte cache limit. In three pairs of 200 trials, stale index totals fell from 376/600 to 0/600. Ordering final renames and removals increased median time for 200 contested trials from 764 to 999 ms. Ordinary operations stayed close in 15 pairs of 128 samples on a sparse 8 MiB download with a separate open reader. Median publication took 112.1 → 113.0 µs, a cache hit 10.17 → 10.27 µs and removal 683.1 → 683.6 µs. The lock excludes payload copies and cache hits.
 
-### Spotify audio cache publication and quality tracking
+### [#245](https://github.com/open-cli-collective/Retune/pull/245) · Spotify audio cache publication and quality tracking
 
 Retune `d530c0c4` → `5146482d` with [librespot e18adbf → 4063529](https://github.com/rianjs/librespot/compare/e18adbf...4063529). These background operations stay outside the fixed interaction totals.
 
