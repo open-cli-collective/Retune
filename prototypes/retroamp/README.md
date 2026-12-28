@@ -127,9 +127,9 @@ app, so Finder, and a Dock icon that is kept while neither runs, show Retune's.
 
 ## Languages
 
-Retroamp speaks English, German and French: the one from the preferences, or else
-the first of the system's languages that it has, or else English. A change shows at
-once.
+Retroamp speaks English, German, French and Spanish: the one from the preferences,
+or else the first of the system's languages that it has, or else English. A change
+shows at once.
 
 The texts are in `i18n/<language>/retroamp.ftl`, in the format of
 [Fluent](https://projectfluent.org), and are part of the program. In the code,

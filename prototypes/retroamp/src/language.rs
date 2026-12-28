@@ -24,6 +24,7 @@ pub enum Language {
     English,
     German,
     French,
+    Spanish,
     /// Made from English, with accents and more letters. It shows what has no
     /// translation, and what is cut off. Not in releases.
     Pseudo,
@@ -35,6 +36,7 @@ impl Language {
         const ALL: &[Language] = &[
             Language::German,
             Language::English,
+            Language::Spanish,
             Language::French,
             Language::Pseudo,
         ];
@@ -53,6 +55,7 @@ impl Language {
             Self::English => ("en", "ENGLISH", &[]),
             Self::German => ("de", "DEUTSCH", &[]),
             Self::French => ("fr", "FRANÇAIS", &[]),
+            Self::Spanish => ("es", "ESPAÑOL", &[]),
             Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)", &[]),
         }
     }
