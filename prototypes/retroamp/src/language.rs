@@ -53,9 +53,9 @@ impl Language {
     }
 
     /// Its tag, as the setting has it, what it calls itself, and the fonts for
-    /// letters that `FONT` does not have, on a Mac and on Linux. Without one the
-    /// system takes any that has them, which can be wrong: Chinese and Japanese
-    /// share letters that look different.
+    /// letters that `FONT` does not have. Without one the system takes any that has
+    /// them, which can be wrong: Chinese and Japanese share letters that look
+    /// different.
     fn about(self) -> (&'static str, &'static str, &'static [&'static str]) {
         match self {
             Self::English => ("en", "ENGLISH", &[]),
@@ -66,12 +66,15 @@ impl Language {
             Self::Japanese => (
                 "ja",
                 "日本語",
-                &["Hiragino Sans", "Noto Sans CJK JP", "IPAGothic"],
+                installed(&["Hiragino Sans"], &["Noto Sans CJK JP", "IPAGothic"]),
             ),
             Self::Korean => (
                 "ko",
                 "한국어",
-                &["Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic"],
+                installed(
+                    &["Apple SD Gothic Neo"],
+                    &["Noto Sans CJK KR", "NanumGothic"],
+                ),
             ),
             Self::Pseudo => ("en-XA", "PSEUDO (EN-XA)", &[]),
         }
@@ -101,6 +104,18 @@ impl Language {
         let all = || Self::all().iter().copied();
         let exactly = all().find(|language| wanted == language.tag());
         exactly.or_else(|| all().find(|language| wanted.language == language.tag()))
+    }
+}
+
+/// The fonts of this system. A Mac must only be asked for those that every Mac has:
+/// it looks for a missing one again with each text, which takes about a second.
+fn installed(
+    mac: &'static [&'static str],
+    others: &'static [&'static str],
+) -> &'static [&'static str] {
+    match cfg!(target_os = "macos") {
+        true => mac,
+        false => others,
     }
 }
 
