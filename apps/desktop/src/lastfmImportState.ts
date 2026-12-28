@@ -381,7 +381,7 @@ export function collectionPreviewCoverageCopy(coverage: { selected: boolean; mat
   const change = formatSigned(marginalMatches)
   const ambiguityChange = formatSigned(coverage.ambiguityChanges)
   return [
-    t({ message: plural(marginalMatches, { one: `${change} marginal match`, other: `${change} marginal matches` }), comment: 'How many more Last.fm tracks match if this album is added, with a sign: +2' }),
+    t({ message: plural(marginalMatches, { one: `${change} additional match`, other: `${change} additional matches` }), comment: 'How many more Last.fm tracks match if this album is added, with a sign: +2' }),
     t({ message: `${ambiguityChange} ambiguity change`, comment: 'How many more or fewer Last.fm tracks are ambiguous if this album is added, with a sign: -1' }),
   ].join(' · ')
 }

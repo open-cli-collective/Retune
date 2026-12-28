@@ -256,7 +256,7 @@ test('Last.fm collection dialog preserves results after preview Add and on failu
     [{ uri: 'spotify:track:a', status: 'matched' }, { uri: 'spotify:track:b', status: 'ambiguous' }],
   ), ['matched', 'ambiguous', 'unmatched'])
   assert.equal(collectionPreviewCoverageCopy({ selected: true, matched: 3, uniqueCoverage: 2, marginalMatches: 0, ambiguityChanges: 0 }), '3 matches · 2 unique')
-  assert.equal(collectionPreviewCoverageCopy({ selected: false, matched: 0, uniqueCoverage: 0, marginalMatches: 2, ambiguityChanges: -1 }), '+2 marginal matches · -1 ambiguity change')
+  assert.equal(collectionPreviewCoverageCopy({ selected: false, matched: 0, uniqueCoverage: 0, marginalMatches: 2, ambiguityChanges: -1 }), '+2 additional matches · -1 ambiguity change')
 
   const results = [{ uri: 'spotify:album:a' }, { uri: 'spotify:album:b' }]
   const cachedSelected = ['spotify:album:b']

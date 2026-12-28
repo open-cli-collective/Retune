@@ -419,8 +419,8 @@ msgstr "{label}:"
 
 #. How many more Last.fm tracks match if this album is added, with a sign: +2
 #: src/lastfmImportState.ts
-msgid "{marginalMatches, plural, one {{change} marginal match} other {{change} marginal matches}}"
-msgstr "{marginalMatches, plural, one {{change} marginal match} other {{change} marginal matches}}"
+msgid "{marginalMatches, plural, one {{change} additional match} other {{change} additional matches}}"
+msgstr "{marginalMatches, plural, one {{change} additional match} other {{change} additional matches}}"
 
 #: src/LastFmImporter.tsx
 #: src/lastfmImportState.ts
