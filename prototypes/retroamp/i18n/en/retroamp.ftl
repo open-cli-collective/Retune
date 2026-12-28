@@ -746,3 +746,38 @@ files-not-added = { $count ->
 }
 # Someone removes a track, but nothing was ever synced.
 sync-before-removing = Sync from Spotify before removing tracks
+
+## What Retune itself reports, about Last.fm, files and starting. As short as those about Spotify
+
+# Last.fm's saved data cannot be read or written. Shown also in the strip, in place of the account.
+lastfm-storage-failed = Last.fm is off. Restart Retroamp to repair it
+# Shown also in the strip. Last.fm does not accept this program any more.
+lastfm-rejected = Last.fm refuses this version of Retroamp
+lastfm-unreachable = Last.fm has a problem. Try again later
+lastfm-refused = Last.fm refused
+# The user took too long to agree in the browser.
+lastfm-sign-in-expired = Last.fm waited too long. Connect again
+lastfm-sign-in-replaced = The Last.fm sign-in was cancelled
+lastfm-sign-in-failed = Connecting to Last.fm failed
+# The window of the Last.fm importer hangs.
+importer-not-responding = Close the window of the importer first
+importer-not-opened = The importer did not open
+# { $program } is the name of a program's file, such as "retune-desktop".
+program-not-installed = Not installed next to Retroamp: { $program }
+program-not-started = Could not start { $program }
+# After Player > Retune was chosen twice.
+player-already-opening = Another player is opening already
+# Printed in a terminal when Retroamp cannot start. { $folder } is a path.
+folder-in-use = Another Retune is using { $folder }
+# Printed in a terminal as well.
+data-not-loaded = The data of Retune could not be read
+# When it starts, in the display of the player only. { $file } is the name of the file that keeps the damaged library.
+library-damaged = The library was damaged and is empty now. The old one is in { $file }
+spotify-sign-in-damaged = The Spotify sign-in was damaged. Connect again
+# Of the library, what was synced from Spotify is missing.
+spotify-library-not-loaded = The music from Spotify could not be loaded
+backup-not-written = The backup could not be written
+backup-not-read = The backup could not be read
+backup-invalid = This file is no backup, or it is damaged
+backup-unsupported = This backup is from another version of Retune
+cache-not-cleared = The audio cache could not be cleared

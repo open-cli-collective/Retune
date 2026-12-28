@@ -127,7 +127,10 @@ impl Player {
         match fm {
             _ if fm.pending => t!("lastfm-allow"),
             _ if fm.reconnect_required => t!("lastfm-signed-out"),
-            _ if !fm.available => t!("lastfm-not-available"),
+            _ if !fm.available => match &fm.problem {
+                Some(problem) => words(problem.clone()).into(),
+                None => t!("lastfm-not-available"),
+            },
             _ if !fm.connected => t!("lastfm-not-connected"),
             _ if self.settings.lastfm_scrobbling => t!("lastfm-scrobbling", name = name),
             _ => t!("lastfm-connected", name = name),

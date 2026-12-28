@@ -90,16 +90,54 @@ pub fn words(message: UserMessage) -> SharedString {
         MessageCode::TrackNotInLibrary => t!("track-not-in-library"),
         MessageCode::ImportRunning => t!("import-running"),
         MessageCode::FilesNotImported { count, paths } => {
-            let first = paths.first().map(Path::new).and_then(Path::file_name);
-            let first = first.unwrap_or_default().to_string_lossy();
-            t!("files-not-added", count = count, file = first.as_ref())
+            let first = paths.first().map_or(String::new(), |path| file_name(path));
+            t!("files-not-added", count = count, file = first)
         }
         MessageCode::SpotifyNotSynced => t!("sync-before-removing"),
+        MessageCode::LastfmLoading => t!("lastfm-loading"),
+        MessageCode::LastfmNotConfigured => t!("lastfm-not-available"),
+        MessageCode::LastfmAppRejected => t!("lastfm-rejected"),
+        MessageCode::LastfmSessionExpired => t!("lastfm-signed-out"),
+        MessageCode::LastfmUnavailable => t!("lastfm-unreachable"),
+        MessageCode::LastfmStorageFailed => t!("lastfm-storage-failed"),
+        MessageCode::LastfmRefused => t!("lastfm-refused"),
+        MessageCode::LastfmSignInNotStarted => t!("says-connect-lastfm-first"),
+        MessageCode::LastfmSignInNotAllowed => t!("lastfm-allow"),
+        MessageCode::LastfmSignInExpired => t!("lastfm-sign-in-expired"),
+        MessageCode::LastfmSignInReplaced => t!("lastfm-sign-in-replaced"),
+        MessageCode::LastfmSignInFailed => t!("lastfm-sign-in-failed"),
+        MessageCode::ImporterNotResponding => t!("importer-not-responding"),
+        MessageCode::ImporterNotOpened => t!("importer-not-opened"),
+        MessageCode::PlayerNotInstalled { program } => {
+            t!("program-not-installed", program = program)
+        }
+        MessageCode::PlayerNotStarted { program } => t!("program-not-started", program = program),
+        MessageCode::PlayerAlreadyOpening => t!("player-already-opening"),
+        MessageCode::FolderInUse { folder } => t!("folder-in-use", folder = folder),
+        MessageCode::DataNotLoaded => t!("data-not-loaded"),
+        MessageCode::LibraryDamaged { moved_to } => {
+            t!("library-damaged", file = file_name(&moved_to))
+        }
+        MessageCode::SpotifySignInDamaged { .. } => t!("spotify-sign-in-damaged"),
+        MessageCode::SpotifyLibraryNotLoaded => t!("spotify-library-not-loaded"),
+        MessageCode::BackupNotWritten => t!("backup-not-written"),
+        MessageCode::BackupNotRead => t!("backup-not-read"),
+        MessageCode::BackupInvalid => t!("backup-invalid"),
+        MessageCode::BackupUnsupported => t!("backup-unsupported"),
+        MessageCode::AudioCacheNotCleared | MessageCode::StreamingQualityChanged => {
+            t!("cache-not-cleared")
+        }
         // Left out on purpose: Retroamp cannot run into the other codes, such as those
-        // about merging tracks or editing playlists. They stay in Retune's English.
+        // about merging tracks, editing playlists or the Last.fm importer. They stay in
+        // Retune's English.
         _ => message.message,
     }
     .into()
+}
+
+fn file_name(path: &str) -> String {
+    let name = Path::new(path).file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 /// When Retune goes on, in words.

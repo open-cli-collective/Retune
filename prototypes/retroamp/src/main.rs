@@ -30,7 +30,7 @@ use layout::Layout;
 use menus::RETUNE;
 use player::Player;
 use retune_app::{
-    api::{self, credentials_from, AppEvent, Background, Host, Services},
+    api::{self, credentials_from, AppEvent, Background, Host, Services, UserMessage},
     tasks,
 };
 use std::{
@@ -117,6 +117,15 @@ fn open_player(
     })
 }
 
+/// Why the services did not open. They could not say the language either.
+fn said(error: Error, data: &Path) -> String {
+    language::choose(api::saved_language(data).as_deref());
+    match error.downcast::<UserMessage>() {
+        Ok(message) => words::words(*message).into(),
+        Err(error) => error.to_string(),
+    }
+}
+
 /// Nobody is left without a player because this one cannot open.
 fn open_retune_instead(error: impl std::fmt::Display, data: &Path) {
     eprintln!("{error}");
@@ -140,7 +149,7 @@ fn main() -> ExitCode {
     let (services, messages) = match open(&data) {
         Ok(opened) => opened,
         Err(error) => {
-            open_retune_instead(error, &data);
+            open_retune_instead(said(error, &data), &data);
             return ExitCode::FAILURE;
         }
     };

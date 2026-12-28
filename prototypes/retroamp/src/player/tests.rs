@@ -4,7 +4,7 @@ use crate::places::tests::{screen, MadeUp};
 use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
 use crate::{language::Language, lastfm::STRIP_HEIGHT};
 use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
-use retune_app::api::{Background, LastFmState, SettingsPatch};
+use retune_app::api::{Background, LastFmState, MessageCode, SettingsPatch};
 use serde_json::json;
 use std::{cell::RefCell, collections::BTreeMap, path::Path, time::Instant};
 
@@ -94,6 +94,12 @@ fn draw(window: &mut Window, cx: &mut gpui::App) {
     window.draw(cx).clear(cx);
 }
 
+fn in_use(error: &crate::Error) -> bool {
+    let message = error.downcast_ref::<UserMessage>();
+    let code = message.map(|message| &message.reason);
+    matches!(code, Some(MessageCode::FolderInUse { .. }))
+}
+
 impl Rig {
     pub fn open() -> Self {
         Self::open_in(tempfile::tempdir().unwrap())
@@ -106,10 +112,7 @@ impl Rig {
         let start = Instant::now();
         let (services, messages) = loop {
             match crate::open(data.path()) {
-                Err(error)
-                    if error.to_string().starts_with("Another Retune")
-                        && start.elapsed() < Duration::from_secs(8) =>
-                {
+                Err(error) if in_use(&error) && start.elapsed() < Duration::from_secs(8) => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 opened => break opened.unwrap(),
@@ -387,7 +390,7 @@ fn the_importer_can_ask_for_the_account() {
     }
     // Without Retune next to it there is no importer, and it says so.
     rig.menu(crate::menus::OpenImporter);
-    rig.wait_to_say("retune-desktop is not installed next to this program.");
+    rig.wait_to_say("Not installed next to Retroamp: retune-desktop");
 }
 
 #[test]
@@ -692,6 +695,20 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
 }
 
 #[test]
+fn a_start_that_fails_says_why() {
+    let rig = Rig::open();
+    let folder = rig._data.path();
+    // It is open already.
+    let error = crate::open(folder).err().unwrap();
+    assert!(in_use(&error));
+    let said = crate::said(error, folder);
+    assert_eq!(
+        said,
+        format!("Another Retune is using {}", folder.display())
+    );
+}
+
+#[test]
 fn long_titles_scroll_around() {
     assert_eq!(scroll("short", 99), "short");
     let long = "東京 a title that is far too long to fit in the window";
@@ -743,7 +760,7 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
 
     // This build has no keys for Last.fm, and says so.
     rig.click(230., HEIGHT + 27.);
-    rig.wait("connect", |p| p.title().contains("Last.fm is unavailable"));
+    rig.wait("connect", |p| p.title() == "Last.fm: not available");
     rig.click(30., HEIGHT + 27.);
     rig.wait("scrobble", |p| p.title() == "Connect Last.fm first");
 
@@ -764,6 +781,11 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
         pending: true,
         ..account.clone()
     };
+    let broken = LastFmState {
+        available: false,
+        problem: Some(MessageCode::LastfmStorageFailed.into()),
+        ..account.clone()
+    };
     let expired = LastFmState {
         reconnect_required: true,
         ..account.clone()
@@ -772,6 +794,11 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
         (account, art::DIM, "Last.fm: not connected"),
         (pending, art::GOLD, "Last.fm: allow Retune in your browser"),
         (expired, art::GOLD, "Last.fm: signed out, connect again"),
+        (
+            broken,
+            art::DIM,
+            "Last.fm is off. Restart Retroamp to repair it",
+        ),
         (connected, art::GREEN, "Last.fm: scrobbling as someone"),
     ] {
         rig.cx
