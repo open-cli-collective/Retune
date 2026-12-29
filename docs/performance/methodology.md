@@ -122,7 +122,7 @@ the first batch needs no Spotify search. There are no Spotify credentials.
 This covers local review and filtering. It excludes provider response time,
 new matching, remote sync and streaming.
 
-Each arm starts a new process with 4,000 tracks, descending play counts, a
+Each arm starts a new process with 4,000 tracks by default, descending play counts, a
 4,100-entry playlist including 100 repeats and a saved version 2 review
 session with 8,000 single-source batches. The OS file cache may be warm.
 These are first opens of the supplied files. The run doesn't accumulate
@@ -142,6 +142,22 @@ application indexes across launches.
   after 300 ms of settling. The probe waits one animation frame after
   observing the expected state and checks it again. Physical display and
   hardware input latency remain outside the measurement.
+
+### Scaling the library to 50,000 tracks
+
+Pass `--tracks 50000` to `native_build.py` with a fresh output directory.
+Repeat the same check, run and report commands. The probe requires a
+50,000-row library and checks that ID 50000 comes first when sorting by
+ascending plays. The library still has 200 distinct artists and 400 distinct
+albums. The playlist contains the first 4,000 URIs followed by the first
+100 again. The query, matching track, media format and review session
+remain the same. The build records the track count and a digest of the
+size-specific probe alongside the binary and fixture digests.
+
+Compare the two revisions within each size. The 4,000 and 50,000 studies
+run separately, so changes between sizes include run-to-run variation.
+The combined wait uses one occurrence of each action per launch and
+excludes the settling intervals. It describes this particular workflow.
 
 ## Long-running process traces
 
