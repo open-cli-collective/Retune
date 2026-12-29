@@ -18,11 +18,11 @@ from run import order
 from report import summarize
 
 
-def read_events(pipe, events):
+def read_events(pipe, events, timed):
     try:
         for line in pipe:
             if line.startswith(b"RETUNE_STUDY "):
-                events.put((time.monotonic_ns(), line.split(b" ", 1)[1]))
+                events.put((time.monotonic_ns() if timed else None, line.split(b" ", 1)[1]))
     finally:
         events.put(None)
 
@@ -40,7 +40,8 @@ def capture(events, start, guard):
                 entry = events.get(timeout=max(0, next_check - time.monotonic()))
                 break
             except Empty:
-                guard.verify()
+                if guard:
+                    guard.verify()
                 next_check = time.monotonic() + 4
         if entry is None:
             raise UnsafeRun(f"App exited before {expected}")
@@ -49,13 +50,15 @@ def capture(events, start, guard):
         if event.get("event") != expected:
             raise UnsafeRun(f"Expected {expected}, got {event}")
         if expected == "ready":
-            durations["startup"] = (stamp - start) / 1e6
+            if guard:
+                durations["startup"] = (stamp - start) / 1e6
             result["main"] = event["viewport"]
         elif expected == "opening":
             opened = stamp
             durations.update(event["durations"])
         elif expected == "review":
-            durations["review"] = (stamp - opened) / 1e6
+            if guard:
+                durations["review"] = (stamp - opened) / 1e6
             result["importer"] = event["viewport"]
         else:
             durations.update(event["durations"])
@@ -67,12 +70,14 @@ def trial(directory, arm, guard):
         data = Path(tmp) / "data"
         shutil.copytree(directory / "com.rianjs.retune.performance", data)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RETUNE_")}
+        if guard:
+            env["RETUNE_STUDY_TIMED"] = "1"
         env["RETUNE_DATA_DIR"] = str(data)
-        conditions = guard.verify(boundary=True)
+        conditions = guard.verify(boundary=True) if guard else None
         events = Queue()
-        start = time.monotonic_ns()
+        start = time.monotonic_ns() if guard else None
         with subprocess.Popen([directory / (arm + ".bin")], env=env, stdout=subprocess.PIPE) as app:
-            reader = Thread(target=read_events, args=(app.stdout, events), daemon=True)
+            reader = Thread(target=read_events, args=(app.stdout, events, bool(guard)), daemon=True)
             reader.start()
             try:
                 result = capture(events, start, guard)
@@ -88,7 +93,7 @@ def trial(directory, arm, guard):
         return dict(result, conditions=conditions)
 
 
-def run(directory, pairs):
+def validate(directory):
     manifest = json.loads((directory / "native.json").read_text())
     if manifest["fixture"] != digest(directory / "com.rianjs.retune.performance") or manifest["probe"] != sha(PROBE):
         raise UnsafeRun("Fixture or probe changed")
@@ -98,6 +103,19 @@ def run(directory, pairs):
     for arm in order(0):
         if sha(directory / (arm + ".bin")) != manifest["builds"][arm]["binary"]:
             raise UnsafeRun(f"Changed {arm} binary")
+    return manifest
+
+
+def check(directory):
+    validate(directory)
+    for arm in order(0):
+        if trial(directory, arm, None)["durations"]:
+            raise UnsafeRun("Unexpected timings in functional check")
+        print(f"{arm} passed both windows", flush=True)
+
+
+def run(directory, pairs):
+    manifest = validate(directory)
     result = dict(manifest, kind="native", schema=1, machine=output("sysctl", "-n", "hw.model").strip(),
                   macOS=platform.mac_ver()[0], pairs=[])
     guard = Guard()
@@ -116,10 +134,16 @@ def run(directory, pairs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("result", type=Path)
+    parser.add_argument("result", type=Path, nargs="?")
+    parser.add_argument("--check", action="store_true", help="Test the journey without taking timings")
     parser.add_argument("--pairs", type=int, default=20)
     args = parser.parse_args()
-    if args.pairs < 2 or args.pairs % 2 or args.result.exists():
+    if args.check:
+        if args.result:
+            parser.error("Functional checks do not write results")
+        check(args.directory.resolve())
+        raise SystemExit(0)
+    if not args.result or args.pairs < 2 or args.pairs % 2 or args.result.exists():
         parser.error("Use an even number of pairs and a new output path")
     try:
         result = run(args.directory.resolve(), args.pairs)

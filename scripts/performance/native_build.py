@@ -14,8 +14,9 @@ HERE = Path(__file__).resolve().parent
 PROBE = HERE / "native.mjs"
 COMMAND = """
 #[tauri::command]
-fn study_record(value: serde_json::Value) {
+fn study_record(value: serde_json::Value) -> bool {
     println!("RETUNE_STUDY {}", value);
+    std::env::var_os("RETUNE_STUDY_TIMED").is_some()
 }
 """
 
@@ -27,7 +28,16 @@ def replace(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def offline(app):
+    # A matching local identity is required to read a persisted review session.
+    api = app / "src-tauri/src/lastfm/api.rs"
+    if not api.exists():
+        api = app.parents[1] / "crates/retune-app/src/lastfm/connection/api.rs"
+    replace(api, "https://ws.audioscrobbler.com/2.0/", "fixture://offline")
+
+
 def instrument(app):
+    offline(app)
     tauri = app / "src-tauri"
     config = tauri / "tauri.conf.json"
     options = json.loads(config.read_text())
@@ -59,6 +69,7 @@ def compile_app(source, target, binary):
     for key in list(env):
         if key.startswith("RETUNE_") or key == "TAURI_CONFIG":
             del env[key]
+    env.update(RETUNE_LASTFM_API_KEY="study", RETUNE_LASTFM_SHARED_SECRET="offline")
     subprocess.run(["node_modules/.bin/vite", "build", "--config", "performance/native.vite.config.mjs"],
                    cwd=app, env=env, check=True)
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "retune-desktop",
@@ -119,7 +130,9 @@ def review_queue(count):
                 downloadedPages=1, totalScrobbles=count*20, includedScrobbles=count*20,
                 skippedNowPlaying=0, skippedUndated=0, phase="review", batches=batches, rows=rows,
                 defaults=dict(importContent=True, includeHistoricalPlayCounts=True, wholeAlbum=False),
-                matches={}, decisions={}, pageOptions={}, countModes={}, searchTerms=False)
+                matches={row["stableId"]: dict(sourceId=row["stableId"], searchTerm=row["track"],
+                                               candidates=[], trackMatches={}) for row in rows},
+                decisions={}, pageOptions={}, countModes={}, searchTerms=False)
 
 
 def seed(fixture):
@@ -130,6 +143,7 @@ def seed(fixture):
     for index, track in enumerate(library["library"]["tracks"]):
         track["play_count"] = 4000 - index
     file.write_text(json.dumps(library))
+    (fixture / "dev-lastfm-session.json").write_text(json.dumps(dict(username="study", key="fixture-only")))
     (fixture / "lastfm-import.json").write_text(json.dumps(review_queue(8000)))
 
 

@@ -1,10 +1,10 @@
 import json
 from queue import Queue
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from native_build import review_queue
-from native_run import capture, UnsafeRun
+from native_run import capture, check, UnsafeRun
 from report import NATIVE, summarize
 from test_report import example
 
@@ -16,6 +16,20 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(len(set(ids)), 8000)
         self.assertEqual(ids, [row["stableId"] for row in fixture["rows"]])
         self.assertEqual(fixture["rows"][-1]["album"], "Batch 8000")
+        self.assertEqual(set(ids), fixture["matches"].keys())
+        self.assertTrue(all(not match["candidates"] for match in fixture["matches"].values()))
+
+    @patch("native_run.validate")
+    @patch("native_run.trial", return_value={"durations": {"search": 1}})
+    def test_untimed_mode_rejects_measurements(self, trial, validate):
+        self.assertRaises(UnsafeRun, check, "study")
+        trial.assert_called_once_with("study", "before", None)
+
+    def test_untimed_mode_needs_no_timestamps(self):
+        events = Queue()
+        for event in ("ready", "opening", "review", "done"):
+            events.put((None, json.dumps(dict(event=event, viewport=[100, 100], durations={}))))
+        self.assertEqual(capture(events, None, None)["durations"], {})
 
     def test_window_timings_use_host_clock(self):
         events = Queue()

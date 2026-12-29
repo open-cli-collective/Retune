@@ -21,20 +21,21 @@ async function presented(key, ready) {
   await frame()
   if (!ready() || document.hidden) throw Error(key + ' unstable or hidden')
 }
+let timed = false
 const durations = {}
 async function measure(key, action, ready) {
   await settle()
   await frame()
   if (ready()) throw Error(key + ' already satisfied')
-  const start = performance.now()
+  const start = timed ? performance.now() : 0
   action()
   await presented(key, ready)
-  durations[key] = performance.now() - start
+  if (timed) durations[key] = performance.now() - start
 }
 
 async function main() {
   await presented('startup', library)
-  await report({event:'ready', viewport:[innerWidth, innerHeight]})
+  timed = await report({event:'ready', viewport:[innerWidth, innerHeight]})
   const search = value => edit($('input.search'), value)
   await measure('search', () => search('Track 03123'),
     () => $('[data-track-id="3124"][aria-setsize="1"]'))
@@ -57,7 +58,7 @@ async function main() {
 
 async function review() {
   await presented('review', () => queue().includes('of 8000'))
-  await report({event:'review', viewport:[innerWidth, innerHeight]})
+  timed = await report({event:'review', viewport:[innerWidth, innerHeight]})
   const filter = value => edit($('input[aria-label="Filter import queue"]'), value)
   await measure('importFilter', () => filter('Batch 8000'), () => queue().includes('of 1: Batch 8000'))
   await measure('importClear', () => filter(''), () => queue().includes('of 8000'))
