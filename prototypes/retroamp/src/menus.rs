@@ -28,6 +28,7 @@ actions!(
         SyncSpotify,
         OpenImporter,
         AddMusic,
+        AddFolder,
         ExportLibrary,
         RestoreLibrary,
         MergeLibrary,
@@ -73,6 +74,7 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
     cx.on_action(|_: &SyncSpotify, cx| on_player(cx, |this, _, cx| this.sync_spotify(cx)));
     cx.on_action(|_: &OpenImporter, cx| on_player(cx, |this, _, cx| this.open_importer(cx)));
     cx.on_action(|_: &AddMusic, cx| on_player(cx, |this, _, cx| this.choose_files(cx)));
+    cx.on_action(|_: &AddFolder, cx| on_player(cx, |this, _, cx| this.choose_folders(cx)));
     cx.on_action(|_: &ExportLibrary, cx| on_player(cx, |this, _, cx| this.export_library(cx)));
     cx.on_action(|_: &RestoreLibrary, cx| {
         on_player(cx, |this, w, cx| this.import_library(true, w, cx))
@@ -99,6 +101,7 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
         KeyBinding::new(keys!("alt-h"), HideOthers, None),
         KeyBinding::new(keys!("q"), Quit, None),
         KeyBinding::new(keys!("o"), AddMusic, None),
+        KeyBinding::new(keys!("shift-o"), AddFolder, None),
         KeyBinding::new(keys!("x"), Cut, None),
         KeyBinding::new(keys!("c"), Copy, None),
         KeyBinding::new(keys!("v"), Paste, None),
@@ -115,7 +118,17 @@ pub fn show(connection: Option<&ConnectionState>, cx: &App) {
     cx.set_menus(menus(connection, api::installed_frontend(RETUNE).is_some()));
 }
 
-fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
+/// Those that Retroamp draws itself. The Edit menu works on the text field in use, and
+/// the player has none.
+pub fn drawn(connection: Option<&ConnectionState>) -> Vec<Menu> {
+    let edits =
+        |item: &MenuItem| matches!(item, MenuItem::Action { os_action, .. } if os_action.is_some());
+    let mut menus = menus(connection, api::installed_frontend(RETUNE).is_some());
+    menus.retain(|menu| !menu.items.iter().all(edits));
+    menus
+}
+
+pub fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
     let mut file = vec![
         MenuItem::action(t!("info-menu"), GetInfo),
         MenuItem::separator(),
@@ -125,26 +138,37 @@ fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
         // It is a window of that program.
         file.push(MenuItem::action(t!("importer-menu"), OpenImporter));
     }
+    file.push(MenuItem::separator());
+    if cfg!(target_os = "macos") {
+        file.push(MenuItem::action(t!("add-files-menu"), AddMusic));
+    } else {
+        // Elsewhere the system asks for either files or folders.
+        file.push(MenuItem::action(t!("add-only-files-menu"), AddMusic));
+        file.push(MenuItem::action(t!("add-folder-menu"), AddFolder));
+    }
     file.extend([
-        MenuItem::separator(),
-        MenuItem::action(t!("add-files-menu"), AddMusic),
         MenuItem::separator(),
         MenuItem::action(t!("export-menu"), ExportLibrary),
         MenuItem::action(t!("restore-menu"), RestoreLibrary),
         MenuItem::action(t!("merge-menu"), MergeLibrary),
     ]);
-    let mut menus = vec![
-        Menu::new("Retroamp").items([
-            MenuItem::action(t!("about-menu"), About),
-            MenuItem::separator(),
-            MenuItem::action(t!("preferences-menu"), ShowPreferences),
-            MenuItem::separator(),
+    let mut app = vec![
+        MenuItem::action(t!("about-menu"), About),
+        MenuItem::separator(),
+        MenuItem::action(t!("preferences-menu"), ShowPreferences),
+        MenuItem::separator(),
+    ];
+    if cfg!(target_os = "macos") {
+        app.extend([
             MenuItem::action(t!("hide-menu"), Hide),
             MenuItem::action(t!("hide-others-menu"), HideOthers),
             MenuItem::action(t!("show-all-menu"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action(t!("quit-menu"), Quit),
-        ]),
+        ]);
+    }
+    app.push(MenuItem::action(t!("quit-menu"), Quit));
+    let mut menus = vec![
+        Menu::new("Retroamp").items(app),
         Menu::new(t!("file-menu")).items(file),
         Menu::new(t!("edit-menu")).items([
             MenuItem::os_action(t!("cut-menu"), Cut, OsAction::Cut),

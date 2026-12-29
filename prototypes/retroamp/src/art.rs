@@ -40,6 +40,8 @@ pub const STAR: &[&str] = &[
     "...#...", "...#...", "#######", ".#####.", "..###..", ".##.##.", ".#...#.",
 ];
 pub const DOWN: &[&str] = &["#####", ".###.", "..#.."];
+/// Opens the menus.
+pub const MENU: &[&str] = &["#######", ".......", "#######", ".......", "#######"];
 pub const MINIMIZE: &[&str] = &[".....", ".....", ".....", ".....", "#####"];
 /// Where a window is held to resize it.
 pub const GRIP: &[&str] = &[
@@ -58,6 +60,11 @@ pub fn dot(window: &mut Window, at: Point<Pixels>, x: f32, y: f32, w: f32, h: f3
         Bounds::new(origin, size(px(w * SCALE), px(h * SCALE))),
         rgb(color),
     ));
+}
+
+/// Linux can make a window larger than what is in it.
+pub fn behind<T: Styled>(window: T) -> T {
+    window.bg(rgb(PANEL))
 }
 
 /// A raised or sunken panel. Fills its parent.

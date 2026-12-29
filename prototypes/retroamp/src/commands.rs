@@ -78,9 +78,12 @@ impl Player {
         let folder = documents.unwrap_or(home);
         let chosen = cx.prompt_for_new_path(&folder, Some(&t!("export-file-name")));
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(file))) = chosen.await {
-                let _ = this.update(cx, |this, cx| this.export_to(file, cx));
-            }
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(file))) => this.export_to(file, cx),
+                Ok(Err(error)) => this.say(error.to_string(), cx),
+                _ => {}
+            });
         })
         .detach();
     }
@@ -109,8 +112,13 @@ impl Player {
             }),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(files))) = chosen.await else {
-                return;
+            let files = match chosen.await {
+                Ok(Ok(Some(files))) => files,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |this, cx| this.say(error.to_string(), cx));
+                    return;
+                }
+                _ => return,
             };
             let Some(file) = files.into_iter().next() else {
                 return;

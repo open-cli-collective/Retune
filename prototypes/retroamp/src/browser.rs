@@ -873,6 +873,7 @@ impl Render for Browser {
         let stripes = 161. + self.extra.width - half;
         div()
             .id("browser")
+            .when(!cfg!(target_os = "macos"), art::behind)
             .font(letters())
             .size_full()
             .relative()

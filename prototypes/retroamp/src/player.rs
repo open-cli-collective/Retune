@@ -13,6 +13,7 @@ use crate::{
     language::{self, t},
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
+    main_menu::{self, BUTTON},
     menus,
     places::{self, Back, Keeper, Next, Windows},
     playlist::{rows_on, Playlist},
@@ -110,6 +111,8 @@ pub struct Player {
     /// Shown instead of the title for a few seconds.
     pub message: Option<SharedString>,
     show_remaining: bool,
+    /// Which of the menus is open, where Retroamp draws them.
+    pub menu: Option<usize>,
     /// The slider being dragged, and where it is, from 0 to 1.
     drag: Option<(Slider, f32)>,
     /// The newest volume that has not been sent yet.
@@ -123,6 +126,11 @@ pub struct Player {
 
 fn height(playlist: &Playlist, lastfm: bool) -> f32 {
     HEIGHT + playlist.height() + if lastfm { STRIP_HEIGHT } else { 0. }
+}
+
+/// Without anything open below it.
+pub fn smallest() -> Size<Pixels> {
+    size(px(WIDTH * SCALE), px(HEIGHT * SCALE))
 }
 
 /// How large the player opens, with what was open below it.
@@ -215,6 +223,7 @@ impl Player {
             quality: None,
             message: None,
             show_remaining: false,
+            menu: None,
             drag: None,
             next_volume: None,
             sending_volume: false,
@@ -410,6 +419,7 @@ impl Player {
         };
         let mut options = crate::window_options("Retune", place);
         options.display_id = self.display_id();
+        options.window_min_size = options.window_min_size.map(|_| browser::least());
         // Where it is dragged by us, the system must not drag it as well.
         options.is_movable = self.native.is_none();
         options.focus = focus;
@@ -880,17 +890,29 @@ impl Player {
         self.start(add, cx);
     }
 
+    /// Also folders, where the system can ask for both at once.
     pub fn choose_files(&mut self, cx: &mut Context<Self>) {
+        self.choose(true, cx.can_select_mixed_files_and_dirs(), cx);
+    }
+
+    pub fn choose_folders(&mut self, cx: &mut Context<Self>) {
+        self.choose(false, true, cx);
+    }
+
+    fn choose(&mut self, files: bool, directories: bool, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
+            files,
+            directories,
             multiple: true,
             prompt: Some(t!("add-files-button").into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await {
-                let _ = this.update(cx, |this, cx| this.add(paths, cx));
-            }
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(paths))) => this.add(paths, cx),
+                Ok(Err(error)) => this.say(error.to_string(), cx),
+                _ => {}
+            });
         })
         .detach();
     }
@@ -924,6 +946,12 @@ impl Player {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if self.menu.is_some() {
+            if key == "escape" {
+                self.open_menu(None, cx);
+            }
+            return;
+        }
         if self.playlist_key(key, cx) {
             return;
         }
@@ -1102,9 +1130,11 @@ impl Render for Player {
             RepeatMode::One => t!("repeat-one-switch"),
         };
         let volume = f32::from(self.settings.volume) / 100.;
+        let stripes = if main_menu::DRAWN { 2. } else { 7. };
 
         div()
             .id("player")
+            .when(!cfg!(target_os = "macos"), art::behind)
             .font(language::letters())
             .size_full()
             .relative()
@@ -1132,12 +1162,18 @@ impl Render for Player {
             .child(place((0., 0., WIDTH, HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(
                 // Not behind the buttons, which would move the window too.
-                place((0., 0., 241., 15.))
-                    .child(place((7., 5., 104., 6.)).child(art::stripes()))
-                    .child(text((114., 1., 37., 13.), 7., 0xe8eaf5, "RETROAMP"))
-                    .child(place((151., 5., 87., 6.)).child(art::stripes()))
+                place((BUTTON, 0., 241. - BUTTON, 15.))
+                    .child(place((stripes, 5., 111. - BUTTON - stripes, 6.)).child(art::stripes()))
+                    .child(text(
+                        (114. - BUTTON, 1., 37., 13.),
+                        7.,
+                        0xe8eaf5,
+                        "RETROAMP",
+                    ))
+                    .child(place((151. - BUTTON, 5., 87., 6.)).child(art::stripes()))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
+            .children(main_menu::DRAWN.then(|| self.menu_button(cx)))
             .child(
                 button("minimize", (243., 3., 11., 10.))
                     .child(art::icon(art::MINIMIZE, art::BRIGHT))
@@ -1247,6 +1283,7 @@ impl Render for Player {
             .when(self.playlist.held.is_some(), |player| {
                 player.child(self.follow_edge(cx))
             })
+            .children(self.menu_panel(window, cx))
     }
 }
 

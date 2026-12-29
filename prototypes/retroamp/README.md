@@ -70,7 +70,9 @@ before, they keep their distance to its nearest corner, and all of them is shown
 This is in `retroamp.json` in the data folder. The list of followed artists costs a Spotify
 request, so it is read when the Spotify tab is seen, not when the library opens.
 
-The menus have what is not on the player:
+The menus have what is not on the player. Only a Mac has a menu bar for them, so
+elsewhere the button on the left of the title bar opens the same ones over the player.
+There, files and folders are two items, because the system asks for one or the other:
 
 - **Preferences…** (Command-comma), which macOS calls Settings…: sound quality, where Spotify plays, the same
   volume for all tracks, gaps, what counts as played, the audio cache, how names

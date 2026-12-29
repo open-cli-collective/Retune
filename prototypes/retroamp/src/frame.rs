@@ -91,6 +91,7 @@ pub fn frame(
     let left = ((wide - name) / 2.).floor();
     gpui::div()
         .id("window")
+        .when(!cfg!(target_os = "macos"), art::behind)
         .font(letters())
         .size_full()
         .relative()
