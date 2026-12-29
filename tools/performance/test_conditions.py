@@ -9,7 +9,7 @@ class ConditionsTest(unittest.TestCase):
         self.responses = {
             "pmset": "Now drawing from 'AC Power'",
             "ps": "/usr/bin/login",
-            "tart": "local mac-relay-abcdef012345 100 GB running ",
+            "tart": '[{"Source":"local","Name":"mac-relay-abcdef012345","Running":true}]',
             "gh": '{"runners":[{"name":"mac-relay-abcdef012345","status":"online","busy":false}]}',
         }
         self.now = 100
@@ -48,3 +48,14 @@ class ConditionsTest(unittest.TestCase):
         for key in ("tart", "gh"):
             self.responses[key] = self.responses[key].replace("abc", "bbb")
         self.assertRaises(c.UnsafeRun, guard.verify, boundary=True)
+
+    def test_paused_requires_confirmed_vm_shutdown(self):
+        self.status.read_text.return_value = "Paused"
+        self.assertRaises(c.UnsafeRun, c.check)
+        self.responses["tart"] = "[]"
+        self.assertRaises(c.UnsafeRun, c.check)
+        self.responses["tart"] = '[{"Source":"local","Name":"mac-relay-base","Running":false}]'
+        guard = c.Guard()
+        self.assertIsNone(guard.first["runner"])
+        self.status.read_text.return_value = "Ready · macOS 15 arm64"
+        self.assertRaises(c.UnsafeRun, guard.verify)

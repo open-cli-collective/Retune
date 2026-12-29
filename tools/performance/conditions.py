@@ -1,7 +1,6 @@
 """Fail closed for controlled runs on a macOS Mac Relay host."""
 import json
 import platform
-import re
 import subprocess
 import sys
 import time
@@ -33,19 +32,32 @@ def local():
         age = time.time() - STATUS.stat().st_mtime
     except OSError as exc:
         raise UnsafeRun("Mac Relay status unavailable") from exc
-    if not status.startswith("Ready ·") or not 0 <= age <= 30:
+    paused = status == "Paused"
+    if not paused and (not status.startswith("Ready ·") or not 0 <= age <= 30):
         raise UnsafeRun("Mac Relay busy, offline or stale")
     commands = output("ps", "-axo", "comm=").splitlines()
     active = BUILDERS.intersection(Path(s.strip()).name for s in commands)
     if active:
         raise UnsafeRun("Background work detected: " + ", ".join(sorted(active)))
+    if paused:
+        return {"power": "AC", "relay": "paused"}
     return {"power": "AC", "relay": "ready", "heartbeatAgeSeconds": round(age, 2)}
 
 
 def check():
-    local()
-    names = re.findall(r"^local\s+(mac-relay-[a-f0-9]{12})\s+.*\srunning\s*$",
-                       output("tart", "list"), re.M)
+    state = local()
+    try:
+        inventory = json.loads(output("tart", "list", "--format", "json"))
+        if not isinstance(inventory, list) or not inventory:
+            raise UnsafeRun("Cannot confirm VM inventory")
+        names = [vm["Name"] for vm in inventory if vm["Source"] == "local"
+                 and vm["Name"].startswith("mac-relay-") and vm["Running"] is not False]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise UnsafeRun("Invalid Tart inventory") from exc
+    if state["relay"] == "paused":
+        if names or local()["relay"] != "paused":
+            raise UnsafeRun("Mac Relay has not fully stopped")
+        return dict(state, runner=None, checkedAt=time.time())
     if len(names) != 1:
         raise UnsafeRun("Expected one running local Mac Relay VM")
     try:
@@ -55,7 +67,10 @@ def check():
             raise UnsafeRun("GitHub cannot confirm that the local runner is idle")
     except (ValueError, TypeError, KeyError) as exc:
         raise UnsafeRun("Malformed GitHub runner status") from exc
-    return dict(local(), runner=names[0], checkedAt=time.time())
+    state = local()
+    if state["relay"] != "ready":
+        raise UnsafeRun("Mac Relay changed state")
+    return dict(state, runner=names[0], checkedAt=time.time())
 
 
 class Guard:
@@ -78,6 +93,8 @@ class Guard:
             self.remote = now
         else:
             state = local()
+            if state["relay"] != self.first["relay"]:
+                raise UnsafeRun("Mac Relay changed state")
         self.previous = now
         self.checks += 1
         return state
