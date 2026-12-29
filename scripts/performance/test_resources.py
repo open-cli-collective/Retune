@@ -19,6 +19,18 @@ class ResourcesTest(unittest.TestCase):
         self.assertEqual(result["diskReadBytes"], 0)
         self.assertEqual(result["diskWriteBytes"], 6)
 
+    def test_extended_counters_are_optional_and_consistent(self):
+        self.assertNotIn("energyNj", interval(self.old, self.new, 1))
+        for sample in self.old.values():
+            sample.update(energyNj=100, instructions=40)
+        self.assertRaises(UnsafeRun, interval, self.old, self.new, 1)
+        for sample in self.new.values():
+            sample.update(energyNj=175, instructions=70)
+        result = interval(self.old, self.new, 1)
+        self.assertEqual((result["energyNj"], result["instructions"]), (150, 60))
+        self.new[7]["energyNj"] = 99
+        self.assertRaises(UnsafeRun, interval, self.old, self.new, 1)
+
     def test_process_reuse_or_reset(self):
         for key in ("startEpochMs", "pid", "cpuNs"):
             with self.subTest(key=key):

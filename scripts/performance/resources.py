@@ -13,13 +13,19 @@ def interval(previous, current, elapsed):
     if elapsed <= 0 or previous.keys() != current.keys():
         raise UnsafeRun("Invalid sampling interval or process set")
     totals = dict.fromkeys(COUNTERS, 0)
+    for key in ("energyNj", "instructions"):
+        available = [key in sample for readings in (previous, current) for sample in readings.values()]
+        if all(available):
+            totals[key] = 0
+        elif any(available):
+            raise UnsafeRun(f"Inconsistent {key} availability")
     footprint = 0
     for pid, sample in current.items():
         old = previous[pid]
         if sample["startEpochMs"] != old["startEpochMs"] or sample["pid"] != pid:
             raise UnsafeRun(f"Process {pid} changed identity")
         footprint += sample["physicalFootprintBytes"]
-        for key in COUNTERS:
+        for key in totals:
             delta = sample[key] - old[key]
             if delta < 0:
                 raise UnsafeRun(f"{key} regressed for process {pid}")
