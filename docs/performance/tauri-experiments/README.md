@@ -413,7 +413,8 @@ rtk proxy python3 performance/native-sample.py /tmp/native-process /tmp/native-c
 ```
 
 Seed only a fresh isolated `com.rianjs.retune.performance` data directory using
-`performance/native_fixture.py`; it refuses an existing Library. Launch each
+`performance/native_fixture.py`. Use a media directory inside a `.noindex`
+folder on macOS. The generator refuses an existing Library. Launch each
 saved bundle through Computer Use, use the probe controls, and read its JSON
 textarea through accessibility. For startup, subtract the main process's
 `startEpochMs` from `navigationTimeOrigin + readyMs`. Preserve each sample before

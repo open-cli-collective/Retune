@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from prepare import BASE, ROOT, git, digest
+from prepare import BASE, ROOT, git, digest, require_noindex
 
 HERE = Path(__file__).resolve().parent
 PROBE = HERE / "native.mjs"
@@ -90,7 +90,8 @@ def sha(path):
 
 
 def prepare(directory, refs, count):
-    directory.mkdir()
+    require_noindex(directory)
+    directory.mkdir(mode=0o700)
     seed(directory / "com.rianjs.retune.performance", count)
     commits = {}
     for arm, ref in refs.items():
@@ -145,6 +146,7 @@ def review_queue(count):
 
 
 def seed(fixture, count):
+    require_noindex(fixture)
     subprocess.run([sys.executable, ROOT / "apps/desktop/performance/native_fixture.py",
                     "--count", str(count), "--data-dir", fixture, "--media-dir", fixture.parent / "media"], check=True)
     file = fixture / "library.json"

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from prepare import digest
+from prepare import digest, require_noindex
 from run import run, order, UnsafeRun
 
 
@@ -19,6 +19,13 @@ class RunTest(unittest.TestCase):
             self.builds[arm] = {"bundle": digest(root), "fixture": "same"}
         self.manifest = self.folder / "builds.json"
         self.manifest.write_text(json.dumps(self.builds))
+
+    def test_noindex_requires_real_ancestor(self):
+        require_noindex(self.folder / "study.noindex" / "media")
+        self.assertRaises(ValueError, require_noindex, self.folder / "study.noindex-old")
+        link = self.folder / "alias.noindex"
+        link.symlink_to(self.folder, target_is_directory=True)
+        self.assertRaises(ValueError, require_noindex, link / "media")
 
     def test_alternate(self):
         self.assertEqual(order(0), ("before", "after"))

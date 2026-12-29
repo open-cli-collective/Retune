@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "a0cc4e6bf636235fc38f40bee50588c1837f4205"
 
 
+def require_noindex(directory):
+    if not any(part.endswith(".noindex") for part in directory.resolve().parts):
+        raise ValueError("Use a study directory in a .noindex folder to avoid Spotlight indexing")
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
 
@@ -25,7 +30,7 @@ def digest(directory):
 
 def build(ref, destination):
     sha = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         archive = git("archive", sha, "apps/desktop/src", "apps/desktop/performance",
                       "apps/desktop/package.json", "apps/desktop/package-lock.json")
         subprocess.run(["tar", "-xf", "-"], cwd=tmp, input=archive, check=True)
@@ -57,7 +62,8 @@ if __name__ == "__main__":
     parser.add_argument("--after", default="HEAD")
     args = parser.parse_args()
     directory = args.directory.resolve()
-    directory.mkdir()
+    require_noindex(directory)
+    directory.mkdir(mode=0o700)
     builds = {key: build(ref, directory / key) for key, ref in
               (("before", args.before), ("after", args.after))}
     (directory / "builds.json").write_text(json.dumps(builds, indent=2) + "\n")

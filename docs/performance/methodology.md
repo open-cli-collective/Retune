@@ -39,6 +39,12 @@ python3 scripts/performance/conditions.py
   use stable power and thermal conditions, and record the display configuration
   for visible window tests. The scripts never pause the runner or change power settings.
 
+Keep all study directories under a folder ending in `.noindex`. This requests
+Spotlight exclusion for the temporary sources, builds and media. The native
+fixture creates one hard link per track. Verify background load before
+timing even when using this suffix. Copy results out before deleting the
+study directory.
+
 ## WebKit search and clearing
 
 Build both versions before timing. The preparation script uses Git archives,
@@ -48,7 +54,7 @@ Playwright Core installation with its matching WebKit or install the test tools
 outside the app workspace.
 
 ```sh
-study=$(mktemp -d)
+study=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="retune-", suffix=".noindex"))')
 npm install --prefix "$study/driver" --no-audit --no-fund playwright-core@1.58.2
 export PLAYWRIGHT_CORE="$study/driver/node_modules/playwright-core"
 node "$PLAYWRIGHT_CORE/cli.js" install webkit
@@ -97,7 +103,7 @@ forward. Keep the same screen, scale and refresh rate. Avoid interacting with
 the test windows. The generated WAV contains silence.
 
 ```sh
-study=$(mktemp -d)
+study=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="retune-", suffix=".noindex"))')
 python3 scripts/performance/native_build.py "$study/native" --after 3e2692a7
 python3 scripts/performance/native_run.py "$study/native" --check
 python3 scripts/performance/conditions.py

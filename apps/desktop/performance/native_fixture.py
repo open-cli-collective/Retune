@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sys
 import wave
 
 parser = argparse.ArgumentParser()
@@ -10,6 +11,8 @@ parser.add_argument('--data-dir', type=Path, required=True)
 parser.add_argument('--media-dir', type=Path, required=True)
 parser.add_argument('--count', type=int, default=4000)
 args = parser.parse_args()
+if sys.platform == "darwin" and not any(part.endswith(".noindex") for part in args.media_dir.resolve().parts):
+    parser.error("Choose a --media-dir inside a .noindex folder to avoid Spotlight indexing")
 assert args.data_dir.name == 'com.rianjs.retune.performance'
 assert args.count > 0
 args.data_dir.mkdir(parents=True, exist_ok=True)
