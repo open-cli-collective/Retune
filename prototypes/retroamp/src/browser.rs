@@ -11,6 +11,7 @@ use crate::{
         Pair,
     },
     field::FieldEvent,
+    frame,
     info::About,
     label::{fit, in_a_row, labelled, lit, width_of, width_of_lit, GAP},
     language::{letters, t},
@@ -214,6 +215,10 @@ pub struct Browser {
     pub spotify: Spotify,
     scrolling: Option<Pane>,
     extra: Extra,
+    /// How large it is when the system does not decide.
+    size: Size<Pixels>,
+    /// It fills the screen or a side of it.
+    filled: bool,
     resizing: Option<Stretch>,
     /// This window and the player, where they can stick together.
     pub pair: Option<Rc<Pair>>,
@@ -275,6 +280,16 @@ impl Browser {
         // The system moves it onto the screen when the windows come back from the Dock.
         cx.observe_window_bounds(window, |this, window, cx| {
             this.fit(window.viewport_size());
+            if frame::restored(&mut this.filled, window) {
+                let before = this.size;
+                // Not during the call that tells the size, which would miss the new one.
+                cx.spawn_in(window, async move |this, cx| {
+                    let _ = this.update_in(cx, |_, window, _| window.resize(before));
+                })
+                .detach();
+            } else if !this.filled {
+                this.size = window.bounds().size;
+            }
             // Which edges can be held depends on where the player is.
             cx.notify();
             if let Some(pair) = this.pair.clone() {
@@ -297,6 +312,8 @@ impl Browser {
             spotify,
             scrolling: None,
             extra: Extra::default(),
+            size: window.bounds().size,
+            filled: frame::fills(window),
             resizing: None,
             pair,
             choosing: false,
@@ -353,6 +370,7 @@ impl Browser {
                     cx.spawn(async move |_, _| pair.stretch(to)).detach();
                 }
             }
+            None if frame::fills(window) => {}
             None => window.resize(to(mouse).size),
         }
     }

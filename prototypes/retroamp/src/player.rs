@@ -7,7 +7,7 @@ use crate::{
         native::{self, Native},
         Dock, Pair,
     },
-    frame::Side,
+    frame::{self, Side},
     info::Info,
     label::{letters_in, lit, room_of, switch},
     language::{self, t},
@@ -89,6 +89,8 @@ pub struct Player {
     folder: PathBuf,
     /// Where this window is, to open the other next to it.
     bounds: Bounds<Pixels>,
+    /// It fills the screen or a side of it.
+    filled: bool,
     display: Option<Rc<dyn PlatformDisplay>>,
     /// To move the other window along, where the platform can.
     native: Option<Native>,
@@ -170,6 +172,13 @@ impl Player {
             let resized = before.size != this.bounds.size;
             this.with_pair(if resized { Pair::fit } else { Pair::settle }, cx);
             this.moved(cx);
+            if frame::restored(&mut this.filled, window) {
+                // Not during the call that tells the size, which would miss the new one.
+                cx.spawn_in(window, async move |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| this.fit(window, cx));
+                })
+                .detach();
+            }
         })
         .detach();
         let this = cx.weak_entity();
@@ -208,6 +217,7 @@ impl Player {
             playlist_rows: layout.playlist_rows,
             folder,
             bounds: window.bounds(),
+            filled: frame::fills(window),
             display,
             native,
             keeper,
@@ -602,6 +612,10 @@ impl Player {
 
     /// Makes room for the parts that are open.
     pub fn fit(&self, window: &mut Window, cx: &mut App) {
+        // There is room already, and once it is restored this comes again.
+        if frame::fills(window) {
+            return;
+        }
         let height = px(self.height() * SCALE);
         window.resize(size(px(WIDTH * SCALE), height));
         let Some(player) = self.native.clone() else {

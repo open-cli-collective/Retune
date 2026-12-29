@@ -9,8 +9,8 @@ use crate::{
     player::{button, place, text, Player, SCALE},
 };
 use gpui::{
-    prelude::*, px, size, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, MouseButton,
-    Pixels, SharedString, Size, Stateful, Task, Window, WindowHandle,
+    prelude::*, px, size, App, Bounds, Context, Decorations, Div, FocusHandle, KeyDownEvent,
+    MouseButton, Pixels, SharedString, Size, Stateful, Task, Window, WindowHandle,
 };
 
 pub struct Side<T> {
@@ -25,6 +25,23 @@ impl<T> Default for Side<T> {
             opening: None,
         }
     }
+}
+
+/// Whether the window fills the screen or a side of it, so that the system
+/// decides how large it is. On macOS that is never asked.
+pub fn fills(window: &Window) -> bool {
+    let tiled = || match window.window_decorations() {
+        Decorations::Client { tiling } => tiling.is_tiled(),
+        Decorations::Server => false,
+    };
+    !cfg!(target_os = "macos") && (window.is_maximized() || window.is_fullscreen() || tiled())
+}
+
+/// Whether the window filled the screen until now. Wayland then gives it the size
+/// that it opened with, and not the one that it chose since.
+pub fn restored(filled: &mut bool, window: &Window) -> bool {
+    let fills = fills(window);
+    std::mem::replace(filled, fills) && !fills
 }
 
 impl Player {
