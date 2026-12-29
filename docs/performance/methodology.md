@@ -167,6 +167,17 @@ run separately, so changes between sizes include run-to-run variation.
 The combined wait uses one occurrence of each action per launch and
 excludes the settling intervals. It describes this particular workflow.
 
+Use the [controlled 50,000-track comparison](native-50k-v1.md) for the
+scorecard. Harness `46cfc000` reused the two release binaries from the
+provisional run. The regenerated fixture matched the original after
+normalizing its temporary path. Relative symlinks replaced hard links to
+the silent WAV. All 101 checks passed with AC connected, an unlocked
+desktop, the same idle runner, and the original combined CPU cutoff.
+The [samples](native-50k-v1.json) use `worker-1` for the temporary VM name.
+The original build had two clusters of startup times, roughly 484–524 ms
+and 619–667 ms. This variation makes the launch median particularly
+sensitive to the mix of trials.
+
 The first [50,000-track comparison](native-50k-provisional.md) is provisional
 and excluded from scorecard totals. Harness `8e1f66e6` ran with a temporary
 change to the CPU guard. VM CPU had to stay under 75% of a core and Spotlight

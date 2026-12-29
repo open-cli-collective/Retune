@@ -17,6 +17,10 @@ Use the linked PRs for sample counts, methodology and original measurements. Eac
 
 ## Controlled native comparison
 
+With 50,000 tracks, median combined wait fell **48.6%**, from **1,773.6 to 911.7 ms** across 20 alternating pairs of `a0cc4e6b` and `3e2692a7`. The combined p95 fell from 1,888.1 to 945.6 ms. Summing only the ten actions after launch within each trial gives medians of 1,221.4 and 546.5 ms, a 55.3% reduction. The playlist and review queue stayed at 4,100 entries and 8,000 batches. See the [50,000-track results](native-50k-v1.md), [samples](native-50k-v1.json) and [controls](methodology.md#scaling-the-library-to-50000-tracks).
+
+### 4,000-track baseline
+
 From `a0cc4e6b` to `3e2692a7`, the median combined wait for 11 actions fell from **1,395.9 to 857.8 ms (38.5%)** across 20 alternating pairs. Each launch contributes one sum of the 11 measured intervals, excluding settling delays. This gives each action one occurrence, so the result depends on this particular mix. It stays separate from historical totals.
 
 Library search fell from 120.5 to 52 ms and Last.fm filtering from 131 to 34 ms. Playlist opening was flat, with a median paired difference of zero and p95 of 50 ms on both revisions. Playback ends at the Pause control. See the [native results](native-v1.md), [samples](native-v1.json) and [methodology](methodology.md#native-desktop-comparison).
