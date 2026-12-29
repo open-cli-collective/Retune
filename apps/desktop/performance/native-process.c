@@ -18,9 +18,12 @@ int main(int argc, char **argv) {
     if (mach_timebase_info(&timebase) != KERN_SUCCESS) return 1;
     if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)
         || proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&usage)) return 1;
-    printf("{\"pid\":%d,\"startEpochMs\":%.3f,\"cpuNs\":%llu,\"physicalFootprintBytes\":%llu}\n",
+    printf("{\"pid\":%d,\"startEpochMs\":%.3f,\"cpuNs\":%llu,\"physicalFootprintBytes\":%llu,"
+        "\"interruptWakeups\":%llu,\"diskReadBytes\":%llu,\"diskWriteBytes\":%llu}\n",
         pid, info.pbi_start_tvsec * 1000.0 + info.pbi_start_tvusec / 1000.0,
         (unsigned long long)((usage.ri_user_time + usage.ri_system_time) * timebase.numer / timebase.denom),
-        (unsigned long long)usage.ri_phys_footprint);
+        (unsigned long long)usage.ri_phys_footprint,
+        (unsigned long long)usage.ri_interrupt_wkups, (unsigned long long)usage.ri_diskio_bytesread,
+        (unsigned long long)usage.ri_diskio_byteswritten);
     return 0;
 }
