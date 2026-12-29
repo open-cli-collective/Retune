@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sys
 import wave
 
 parser = argparse.ArgumentParser()
@@ -10,6 +11,8 @@ parser.add_argument('--data-dir', type=Path, required=True)
 parser.add_argument('--media-dir', type=Path, required=True)
 parser.add_argument('--count', type=int, default=4000)
 args = parser.parse_args()
+if sys.platform == "darwin" and not any(part.endswith(".noindex") for part in args.media_dir.resolve().parts):
+    parser.error("Choose a --media-dir inside a .noindex folder to avoid Spotlight indexing")
 assert args.data_dir.name == 'com.rianjs.retune.performance'
 assert args.count > 0
 args.data_dir.mkdir(parents=True, exist_ok=True)
@@ -20,12 +23,18 @@ with wave.open(str(audio), 'wb') as output:
     output.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
     for _ in range(3600):
         output.writeframes(b'\0' * 16000)
+# macOS mds can stay busy processing hard links even inside .noindex.
+# Resolve only the directory so every track retains a distinct file URI.
+media_dir = args.media_dir.resolve()
 tracks = []
 for index in range(args.count):
-    media = args.media_dir / f'{index:05}.wav'
+    media = media_dir / f'{index:05}.wav'
     if not media.exists():
-        os.link(audio, media)
-    tracks.append(dict(id=index + 1, uri=media.resolve().as_uri(), source='music',
+        if sys.platform == 'darwin':
+            media.symlink_to(audio.name)
+        else:
+            os.link(audio, media)
+    tracks.append(dict(id=index + 1, uri=media.as_uri(), source='music',
                        cat='Soundtrack', art=f'Artist {index % 200:03}', alb=f'Album {index % 400:03}',
                        name=f'Track {index:05} — long playback title for native marquee measurement',
                        duration=dict(secs=3600, nanos=0), track_no=index % 12 + 1, disc_no=1,

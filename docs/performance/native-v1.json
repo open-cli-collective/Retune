@@ -1,0 +1,1371 @@
+{
+  "builds": {
+    "before": {
+      "commit": "a0cc4e6bf636235fc38f40bee50588c1837f4205",
+      "binary": "69697f38dae60e1aa2272d8c5e3a8e261d10d563cacb55e2fcf72c96a1f8bf44",
+      "lock": "2e22ca7f26a4025be3dd61d6692d64054bbae6cb1740d113b867579cf456e00c",
+      "npm": "2ff817eaccdd3270b44d5395be0c81de67c52ad5073c9c9850b3e74234d9e13a"
+    },
+    "after": {
+      "commit": "3e2692a742e2cc131924e72a032f7163e9c6a427",
+      "binary": "2541ef5d5fef43f849e4ba6349c403453d13250d40f0e069f1e740fc5749e0d7",
+      "lock": "7af0336bdc3b1c1e243ffd763d56a2555ff6eb51da3b6d3aeb026689e1118bf6",
+      "npm": "08e506993c4bfffcc45c858c07519237a29fd11d895b11121af2f6bee42177ff"
+    }
+  },
+  "fixture": "a224ae2e289c061f661cd778790efec37e25b24aea99539b5fdd450d37237443",
+  "audio": "ff1425b8b04a15bffb4ce1438a5abcb8540eec6f6dd06cdd540bacc5d218da83",
+  "probe": "4a1d8893cdaf2649298aaea93e88d056758f9793f3798996c9ce12aa2312edf3",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "kind": "native",
+  "schema": 1,
+  "machine": "Mac16,7",
+  "macOS": "27.3.1",
+  "pairs": [
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 495.046625,
+          "clear": 116,
+          "library": 66,
+          "play": 49,
+          "playlist": 49,
+          "reverse": 48,
+          "search": 121,
+          "sort": 57,
+          "review": 189.17725,
+          "importClear": 133,
+          "importFilter": 129
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.27,
+          "runner": "worker-1",
+          "checkedAt": 1798581329.8326
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 392.195125,
+          "clear": 32,
+          "library": 57,
+          "play": 31,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 47,
+          "sort": 41,
+          "review": 157.109417,
+          "importClear": 32,
+          "importFilter": 37
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.87,
+          "runner": "worker-1",
+          "checkedAt": 1798581335.426112
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 351.449084,
+          "clear": 40,
+          "library": 56,
+          "play": 34,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 52,
+          "sort": 31,
+          "review": 162.877916,
+          "importClear": 32,
+          "importFilter": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.83,
+          "runner": "worker-1",
+          "checkedAt": 1798581340.9355142
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 436.425292,
+          "clear": 133,
+          "library": 64,
+          "play": 35,
+          "playlist": 49,
+          "reverse": 49,
+          "search": 126,
+          "sort": 56,
+          "review": 190.130708,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.9,
+          "runner": "worker-1",
+          "checkedAt": 1798581346.011125
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 444.8565,
+          "clear": 132,
+          "library": 65,
+          "play": 34,
+          "playlist": 48,
+          "reverse": 48,
+          "search": 125,
+          "sort": 56,
+          "review": 189.972708,
+          "importClear": 134,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.42,
+          "runner": "worker-1",
+          "checkedAt": 1798581352.291863
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 392.34425,
+          "clear": 33,
+          "library": 57,
+          "play": 32,
+          "playlist": 32,
+          "reverse": 33,
+          "search": 38,
+          "sort": 39,
+          "review": 155.219667,
+          "importClear": 32,
+          "importFilter": 36
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.94,
+          "runner": "worker-1",
+          "checkedAt": 1798581357.809945
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 337.349917,
+          "clear": 33,
+          "library": 49,
+          "play": 32,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 46,
+          "sort": 32,
+          "review": 164.424291,
+          "importClear": 32,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.19,
+          "runner": "worker-1",
+          "checkedAt": 1798581363.465649
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 431.76225,
+          "clear": 115,
+          "library": 66,
+          "play": 34,
+          "playlist": 50,
+          "reverse": 48,
+          "search": 124,
+          "sort": 58,
+          "review": 204.075041,
+          "importClear": 132,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.0,
+          "runner": "worker-1",
+          "checkedAt": 1798581368.275566
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 422.806708,
+          "clear": 115,
+          "library": 66,
+          "play": 35,
+          "playlist": 50,
+          "reverse": 48,
+          "search": 117,
+          "sort": 49,
+          "review": 189.50025,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.49,
+          "runner": "worker-1",
+          "checkedAt": 1798581374.500195
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 378.650959,
+          "clear": 32,
+          "library": 49,
+          "play": 34,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 54,
+          "sort": 32,
+          "review": 157.433875,
+          "importClear": 33,
+          "importFilter": 37
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.78,
+          "runner": "worker-1",
+          "checkedAt": 1798581379.782929
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 344.900542,
+          "clear": 40,
+          "library": 57,
+          "play": 33,
+          "playlist": 33,
+          "reverse": 32,
+          "search": 51,
+          "sort": 40,
+          "review": 154.451042,
+          "importClear": 32,
+          "importFilter": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.6,
+          "runner": "worker-1",
+          "checkedAt": 1798581385.3686762
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 434.92525,
+          "clear": 116,
+          "library": 66,
+          "play": 32,
+          "playlist": 49,
+          "reverse": 48,
+          "search": 125,
+          "sort": 57,
+          "review": 189.528542,
+          "importClear": 132,
+          "importFilter": 130
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.61,
+          "runner": "worker-1",
+          "checkedAt": 1798581390.37973
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 431.207959,
+          "clear": 132,
+          "library": 65,
+          "play": 42,
+          "playlist": 49,
+          "reverse": 48,
+          "search": 124,
+          "sort": 57,
+          "review": 197.68825,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.12,
+          "runner": "worker-1",
+          "checkedAt": 1798581396.272301
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 343.0765,
+          "clear": 32,
+          "library": 57,
+          "play": 32,
+          "playlist": 50,
+          "reverse": 32,
+          "search": 60,
+          "sort": 40,
+          "review": 158.27275,
+          "importClear": 32,
+          "importFilter": 29
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.48,
+          "runner": "worker-1",
+          "checkedAt": 1798581401.624607
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 347.456667,
+          "clear": 32,
+          "library": 57,
+          "play": 35,
+          "playlist": 48,
+          "reverse": 33,
+          "search": 56,
+          "sort": 40,
+          "review": 159.261208,
+          "importClear": 33,
+          "importFilter": 36
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.27,
+          "runner": "worker-1",
+          "checkedAt": 1798581407.170743
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 439.555792,
+          "clear": 132,
+          "library": 65,
+          "play": 48,
+          "playlist": 48,
+          "reverse": 49,
+          "search": 126,
+          "sort": 57,
+          "review": 188.3685,
+          "importClear": 133,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.29,
+          "runner": "worker-1",
+          "checkedAt": 1798581412.182963
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 440.5,
+          "clear": 116,
+          "library": 65,
+          "play": 33,
+          "playlist": 50,
+          "reverse": 48,
+          "search": 119,
+          "sort": 57,
+          "review": 180.348459,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.67,
+          "runner": "worker-1",
+          "checkedAt": 1798581418.072366
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 347.850167,
+          "clear": 33,
+          "library": 59,
+          "play": 32,
+          "playlist": 48,
+          "reverse": 32,
+          "search": 49,
+          "sort": 32,
+          "review": 158.858917,
+          "importClear": 33,
+          "importFilter": 35
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.96,
+          "runner": "worker-1",
+          "checkedAt": 1798581423.367842
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 338.306667,
+          "clear": 32,
+          "library": 49,
+          "play": 32,
+          "playlist": 50,
+          "reverse": 33,
+          "search": 51,
+          "sort": 39,
+          "review": 159.065,
+          "importClear": 33,
+          "importFilter": 36
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.17,
+          "runner": "worker-1",
+          "checkedAt": 1798581428.929492
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 461.6245,
+          "clear": 131,
+          "library": 57,
+          "play": 37,
+          "playlist": 48,
+          "reverse": 49,
+          "search": 121,
+          "sort": 49,
+          "review": 181.966833,
+          "importClear": 131,
+          "importFilter": 130
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.02,
+          "runner": "worker-1",
+          "checkedAt": 1798581433.778741
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 421.883708,
+          "clear": 132,
+          "library": 65,
+          "play": 41,
+          "playlist": 48,
+          "reverse": 49,
+          "search": 118,
+          "sort": 65,
+          "review": 188.664334,
+          "importClear": 133,
+          "importFilter": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.19,
+          "runner": "worker-1",
+          "checkedAt": 1798581439.6759129
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 342.543167,
+          "clear": 33,
+          "library": 56,
+          "play": 32,
+          "playlist": 32,
+          "reverse": 32,
+          "search": 51,
+          "sort": 40,
+          "review": 154.272792,
+          "importClear": 31,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.46,
+          "runner": "worker-1",
+          "checkedAt": 1798581444.95086
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 338.326291,
+          "clear": 32,
+          "library": 58,
+          "play": 33,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 52,
+          "sort": 40,
+          "review": 157.717458,
+          "importClear": 31,
+          "importFilter": 36
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.18,
+          "runner": "worker-1",
+          "checkedAt": 1798581450.454008
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 428.893083,
+          "clear": 115,
+          "library": 65,
+          "play": 48,
+          "playlist": 48,
+          "reverse": 48,
+          "search": 109,
+          "sort": 56,
+          "review": 190.579375,
+          "importClear": 133,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.97,
+          "runner": "worker-1",
+          "checkedAt": 1798581455.2394938
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 461.357792,
+          "clear": 132,
+          "library": 65,
+          "play": 41,
+          "playlist": 48,
+          "reverse": 49,
+          "search": 120,
+          "sort": 57,
+          "review": 189.942,
+          "importClear": 133,
+          "importFilter": 130
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.5,
+          "runner": "worker-1",
+          "checkedAt": 1798581461.041746
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 333.184291,
+          "clear": 32,
+          "library": 57,
+          "play": 32,
+          "playlist": 32,
+          "reverse": 33,
+          "search": 59,
+          "sort": 39,
+          "review": 172.436791,
+          "importClear": 32,
+          "importFilter": 32
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.07,
+          "runner": "worker-1",
+          "checkedAt": 1798581466.605643
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 352.477792,
+          "clear": 33,
+          "library": 57,
+          "play": 32,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 55,
+          "sort": 40,
+          "review": 153.108625,
+          "importClear": 32,
+          "importFilter": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.0,
+          "runner": "worker-1",
+          "checkedAt": 1798581472.0458171
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 423.055834,
+          "clear": 115,
+          "library": 65,
+          "play": 33,
+          "playlist": 48,
+          "reverse": 49,
+          "search": 118,
+          "sort": 57,
+          "review": 188.74825,
+          "importClear": 133,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.05,
+          "runner": "worker-1",
+          "checkedAt": 1798581477.0952818
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 436.790083,
+          "clear": 131,
+          "library": 65,
+          "play": 48,
+          "playlist": 48,
+          "reverse": 48,
+          "search": 120,
+          "sort": 56,
+          "review": 189.664167,
+          "importClear": 131,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.29,
+          "runner": "worker-1",
+          "checkedAt": 1798581483.095627
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 344.23525,
+          "clear": 33,
+          "library": 49,
+          "play": 33,
+          "playlist": 48,
+          "reverse": 32,
+          "search": 54,
+          "sort": 32,
+          "review": 158.509416,
+          "importClear": 33,
+          "importFilter": 29
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.8,
+          "runner": "worker-1",
+          "checkedAt": 1798581488.612292
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 315.4875,
+          "clear": 32,
+          "library": 50,
+          "play": 35,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 54,
+          "sort": 40,
+          "review": 162.607083,
+          "importClear": 32,
+          "importFilter": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.0,
+          "runner": "worker-1",
+          "checkedAt": 1798581494.120982
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 438.234625,
+          "clear": 115,
+          "library": 65,
+          "play": 42,
+          "playlist": 49,
+          "reverse": 49,
+          "search": 118,
+          "sort": 57,
+          "review": 197.3115,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.0,
+          "runner": "worker-1",
+          "checkedAt": 1798581499.1180701
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 419.011667,
+          "clear": 131,
+          "library": 65,
+          "play": 48,
+          "playlist": 49,
+          "reverse": 48,
+          "search": 126,
+          "sort": 57,
+          "review": 197.723458,
+          "importClear": 131,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.3,
+          "runner": "worker-1",
+          "checkedAt": 1798581505.0202298
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 333.460041,
+          "clear": 32,
+          "library": 57,
+          "play": 32,
+          "playlist": 48,
+          "reverse": 32,
+          "search": 53,
+          "sort": 40,
+          "review": 164.076791,
+          "importClear": 32,
+          "importFilter": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.68,
+          "runner": "worker-1",
+          "checkedAt": 1798581510.403774
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 324.301208,
+          "clear": 33,
+          "library": 56,
+          "play": 34,
+          "playlist": 49,
+          "reverse": 33,
+          "search": 52,
+          "sort": 40,
+          "review": 163.476542,
+          "importClear": 32,
+          "importFilter": 38
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.46,
+          "runner": "worker-1",
+          "checkedAt": 1798581515.705591
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 430.077875,
+          "clear": 131,
+          "library": 65,
+          "play": 47,
+          "playlist": 48,
+          "reverse": 48,
+          "search": 117,
+          "sort": 57,
+          "review": 189.141041,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.26,
+          "runner": "worker-1",
+          "checkedAt": 1798581520.484141
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 415.236208,
+          "clear": 117,
+          "library": 65,
+          "play": 38,
+          "playlist": 48,
+          "reverse": 48,
+          "search": 116,
+          "sort": 55,
+          "review": 189.7635,
+          "importClear": 133,
+          "importFilter": 130
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.93,
+          "runner": "worker-1",
+          "checkedAt": 1798581526.2837892
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 345.891375,
+          "clear": 40,
+          "library": 61,
+          "play": 32,
+          "playlist": 38,
+          "reverse": 32,
+          "search": 52,
+          "sort": 40,
+          "review": 162.023125,
+          "importClear": 32,
+          "importFilter": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.23,
+          "runner": "worker-1",
+          "checkedAt": 1798581531.5756302
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 319.3435,
+          "clear": 33,
+          "library": 56,
+          "play": 34,
+          "playlist": 49,
+          "reverse": 33,
+          "search": 52,
+          "sort": 39,
+          "review": 164.258667,
+          "importClear": 33,
+          "importFilter": 39
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.08,
+          "runner": "worker-1",
+          "checkedAt": 1798581536.942585
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 427.248917,
+          "clear": 132,
+          "library": 66,
+          "play": 48,
+          "playlist": 49,
+          "reverse": 48,
+          "search": 125,
+          "sort": 65,
+          "review": 189.072666,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.94,
+          "runner": "worker-1",
+          "checkedAt": 1798581541.7958322
+        }
+      }
+    }
+  ],
+  "start": {
+    "power": "AC",
+    "relay": "ready",
+    "heartbeatAgeSeconds": 0.53,
+    "runner": "worker-1",
+    "checkedAt": 1798581329.0920022
+  },
+  "end": {
+    "power": "AC",
+    "relay": "ready",
+    "heartbeatAgeSeconds": 1.64,
+    "runner": "worker-1",
+    "checkedAt": 1798581547.122676
+  },
+  "viewports": {
+    "main": [
+      1120,
+      688
+    ],
+    "importer": [
+      1320,
+      808
+    ]
+  },
+  "checks": 101
+}

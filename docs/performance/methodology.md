@@ -1,0 +1,213 @@
+# Controlled performance comparisons
+
+Use the [historical scorecard](scorecard.md) to look up individual optimizations. Use
+[the study tools](../../scripts/performance) to compare two revisions on one host.
+Start at `a0cc4e6`, the parent of the first responsiveness change. The initial
+current endpoint is `3e2692a7`. Record the exact deployed revision separately when
+comparing a release.
+
+The [first comparison](webkit-search-v1.md) used harness `7ec9a7c2` and
+20 alternating pairs. All 61 checks passed on AC with the same idle runner.
+The [sample file](webkit-search-v1.json) replaces the temporary VM name with
+`worker-1`. Regenerate the table with
+`python3 scripts/performance/report.py docs/performance/webkit-search-v1.json`.
+
+## Conditions for a valid run
+
+These controls target the Apple Silicon Mac Relay workstation. Install Python
+3.11+, Git, Node and npm, Tart and GitHub CLI. The host needs read access to the
+organization's Actions runner status while the relay is online. Run from the
+repository root. Only build trusted revisions.
+
+```sh
+python3 -m unittest discover -s scripts/performance
+python3 scripts/performance/conditions.py
+```
+
+- AC must be connected. A ready relay needs a recent local heartbeat, a running
+  Tart VM and a matching GitHub runner that is online with `busy=false`. A paused
+  relay must have no running relay VM. Unknown or transitional states fail closed.
+- The guard rejects detected compiler and runner processes. For native trials
+  it also rejects combined Apple VM and Spotlight activity at or above 75% of
+  one CPU core. This additional check now applies to browser runs as well.
+  During long trials the guard waits up to five seconds between local checks.
+  It rechecks the runner at trial boundaries and on the first check after
+  30 seconds. Monitoring gaps above 20 seconds or a change of VM invalidate
+  the run.
+- These are sampled checks. They can miss brief events or unrelated work. For
+  publishable comparisons also keep other agents, indexing and heavy apps idle,
+  use stable power and thermal conditions, and record the display configuration
+  for visible window tests. The scripts never pause the runner or change power settings.
+
+Keep all study directories under a folder ending in `.noindex`. This requests
+Spotlight exclusion for the temporary sources, builds and media. The native
+fixture uses relative symbolic links on macOS. The paths stay distinct in
+the library while all tracks play the same silent WAV. Generating 50,000
+hard links kept `mds` busy even under `.noindex` on the test Mac. Verify
+background load before timing even when using this suffix. Copy results
+out before deleting the study directory.
+
+## WebKit search and clearing
+
+Build both versions before timing. The preparation script uses Git archives,
+each revision's npm lockfile and Vite production builds in isolated directories.
+No installed Retune data or credentials are required. Use an existing
+Playwright Core installation with its matching WebKit or install the test tools
+outside the app workspace.
+
+```sh
+study=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="retune-", suffix=".noindex"))')
+npm install --prefix "$study/driver" --no-audit --no-fund playwright-core@1.58.2
+export PLAYWRIGHT_CORE="$study/driver/node_modules/playwright-core"
+node "$PLAYWRIGHT_CORE/cli.js" install webkit
+python3 scripts/performance/prepare.py "$study/builds" --after 3e2692a7
+python3 scripts/performance/run.py "$study/builds" "$study/results.json" --pairs 20
+python3 scripts/performance/report.py "$study/results.json" > "$study/report.md"
+```
+
+For an untimed functional check, run `node scripts/performance/browser.mjs "$study/builds" before`
+and repeat with `after`. Both should return empty duration maps. Timing uses
+`run.py`, which checks the matching fixture source and bundle hashes. A failed
+trial discards the whole comparison. Choose a fresh output path for each run.
+
+Each pair runs the same headless WebKit build, alternating which revision goes
+first. Each arm starts a fresh browser with separate en-US pages at 1280 × 800.
+The runner serves only local assets. Both pages use simulated IPC. After the
+expected starting rows appear and settle for 300 ms, the driver dispatches
+one synthetic input per action.
+
+| View | Filter | Required result | After clearing |
+| --- | --- | --- | --- |
+| 4,000 library tracks | Track 3123 | Track ID 3124, one match | Track ID 1, 4,000 total |
+| 8,000 review batches | Batch 8000 | Batch 8000, one match | 8,000 total |
+
+The end point is one animation frame after observing the expected rows, with
+the result checked again. This approximates presentation. It excludes physical
+input, native IPC and display scanout. Artist sorting requires a native order
+response on newer revisions and is excluded until a comparable harness exists.
+The report gives medians and nearest-rank p95 for at least 20 pairs. Preserve
+the raw JSON and the harness revision alongside the report. Keep these figures
+outside the scorecard's fixed interaction totals.
+
+## Native desktop comparison
+
+The [first native run](native-v1.md) used harness `64cb8e95`. All 101 checks
+passed across 20 alternating pairs on AC with the same idle runner. Main and
+importer viewports were 1120 × 688 and 1320 × 808. The [samples](native-v1.json)
+replace the temporary runner name with `worker-1`. Reproduce the table with
+`python3 scripts/performance/report.py docs/performance/native-v1.json`.
+
+Use a macOS desktop session with English UI, a working audio device and the
+[desktop build prerequisites](../DEVELOPMENT.md). Allow the test windows to
+stay visible and the session unlocked. The timed runner checks the active
+console session before launching and throughout the trial. Each launch brings the main window and then the Last.fm window
+forward. Keep the same screen, scale and refresh rate. Avoid interacting with
+the test windows. The generated WAV contains silence.
+
+```sh
+study=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="retune-", suffix=".noindex"))')
+python3 scripts/performance/native_build.py "$study/native" --after 3e2692a7
+python3 scripts/performance/native_run.py "$study/native" --check
+python3 scripts/performance/conditions.py
+python3 scripts/performance/native_run.py "$study/native" "$study/native.json" --pairs 20
+python3 scripts/performance/report.py "$study/native.json" > "$study/native.md"
+```
+
+Builds use each Git archive's locked npm and Cargo dependencies, Vite's
+native probe entry and the release desktop executable with Tauri's custom
+protocol and development credential store. The script only instruments the
+archives. It isolates the app identifier, adds a command for reporting
+observations over stdout and teaches the original build to honor the same
+`RETUNE_DATA_DIR` override as the current build. Both use real application
+commands, Rust services and a fresh copy of the same persisted files per
+launch. The untimed `--check` exercises both windows without recording
+durations. Use the guarded runner for all timed comparisons.
+
+Both builds have a synthetic Last.fm session matching the queue owner. The
+archived Last.fm API endpoint uses an unsupported URL scheme to prevent
+outbound requests. Each source has a saved empty match result so opening
+the first batch needs no Spotify search. There are no Spotify credentials.
+This covers local review and filtering. It excludes provider response time,
+new matching, remote sync and streaming.
+
+Each arm starts a new process with 4,000 tracks by default, descending play counts, a
+4,100-entry playlist including 100 repeats and a saved version 2 review
+session with 8,000 single-source batches. The OS file cache may be warm.
+These are first opens of the supplied files. The run doesn't accumulate
+application indexes across launches.
+
+- Launch spans the host's call to start the executable through receipt of
+  the first library row with the correct total. It excludes Launch Services.
+- The main window searches for `Track 03123`, verifies the unique result
+  (ID 3124), clears, sorts by plays in both directions, opens the playlist,
+  returns to the library and double-clicks the first track. Playback ends
+  timing at the Pause control. This does not establish first audible output.
+- Opening the importer spans a host marker immediately before the open
+  command through receipt of the queue count in the second window. Both
+  cross-window and launch figures include the reporting overhead.
+- The importer filters for `Batch 8000`, checks for a single matching batch
+  and clears the filter. Within-window actions use synthetic DOM events
+  after 300 ms of settling. The probe waits one animation frame after
+  observing the expected state and checks it again. Physical display and
+  hardware input latency remain outside the measurement.
+
+### Scaling the library to 50,000 tracks
+
+Pass `--tracks 50000` to `native_build.py` with a fresh output directory.
+Repeat the same check, run and report commands. The probe requires a
+50,000-row library and checks that ID 50000 comes first when sorting by
+ascending plays. The library still has 200 distinct artists and 400 distinct
+albums. The playlist contains the first 4,000 URIs followed by the first
+100 again. The query, matching track, media format and review session
+remain the same. The build records the track count and a digest of the
+size-specific probe alongside the binary and fixture digests.
+
+Compare the two revisions within each size. The 4,000 and 50,000 studies
+run separately, so changes between sizes include run-to-run variation.
+The combined wait uses one occurrence of each action per launch and
+excludes the settling intervals. It describes this particular workflow.
+
+Use the [controlled 50,000-track comparison](native-50k-v1.md) for the
+scorecard. Harness `46cfc000` reused the two release binaries from the
+provisional run. The regenerated fixture matched the original after
+normalizing its temporary path. Relative symlinks replaced hard links to
+the silent WAV. All 101 checks passed with AC connected, an unlocked
+desktop, the same idle runner, and the original combined CPU cutoff.
+The [samples](native-50k-v1.json) use `worker-1` for the temporary VM name.
+The original build had two clusters of startup times, roughly 484–524 ms
+and 619–667 ms. This variation makes the launch median particularly
+sensitive to the mix of trials.
+
+The first [50,000-track comparison](native-50k-provisional.md) is provisional
+and excluded from scorecard totals. Harness `8e1f66e6` ran with a temporary
+change to the CPU guard. VM CPU had to stay under 75% of a core and Spotlight
+under 200%, in place of the usual combined 75% limit. Across 163 local
+readings including preflight, median Spotlight activity was 88.9% of a core
+and median VM activity was 1.0%. The [samples](native-50k-provisional.json)
+include those readings and use `worker-1` for the temporary VM name.
+All 101 guard checks passed under these conditions. The standard runner
+retains its original limit.
+
+## Long-running process traces
+
+Build the existing read-only macOS probe before sampling. Supply only PIDs
+positively attributed to the test instance, including relevant helpers.
+Use a new trace per workload and keep the process set constant.
+
+```sh
+clang -Wall -Wextra -Werror apps/desktop/performance/native-process.c -o "$study/probe"
+python3 scripts/performance/resources.py "$study/probe" "$study/idle.jsonl" \
+  --scenario foreground-idle --revision "$revision" --interval 15 --samples 120 "$pid"
+```
+
+A complete trace has one start record, an initial reading, the requested number
+of intervals and a final `complete` record. Discard interrupted traces. Exit,
+PID reuse, counter regression or lost preflight invalidates the series. Keep
+foreground, minimized, playback, importer cycling and post-warmup idle separate.
+Compare the same workload with the same attribution and sampling cadence.
+A helper restart requires a new run. New helpers are not discovered automatically.
+
+CPU is percent of one logical core. Footprint sums the supplied processes'
+physical footprints. Keep each process's samples to inspect retention and
+avoid interpreting the sum as unique allocations. Wakeups and disk bytes
+are counter differences. These metrics cannot establish watts or battery life.

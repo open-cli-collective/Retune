@@ -282,3 +282,7 @@ requires an unavailable event, and verifies that a fresh session decodes the sam
 track past one second without advancing the queue. It uses muted native output,
 a temporary audio cache, and an in-memory token store; no library or listening
 history callbacks are installed. Network and an audio device are required.
+
+## Performance studies
+
+See [controlled comparisons and resource traces](performance/methodology.md) for the guarded WebKit harness and macOS process sampler.
