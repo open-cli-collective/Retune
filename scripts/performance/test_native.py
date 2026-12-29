@@ -85,4 +85,6 @@ class NativeTest(unittest.TestCase):
                 sample.update(viewports=data["viewports"], durations=durations)
         report = summarize(data)
         self.assertIn("50,000 tracks", report)
+        data["provisional"] = {"reason": "Indexer active."}
+        self.assertIn("**Provisional.** Indexer active.", summarize(data))
         self.assertIn("Combined wait | 111.0 | 111.0", report)

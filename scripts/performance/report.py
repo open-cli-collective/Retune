@@ -75,6 +75,8 @@ def summarize(data):
              f"{platform} · {data['machine']} · macOS {data['macOS']}", "", note, "",
              "| Action | Before p50 | After p50 | Saved | Before p95 | After p95 |",
              "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    if "provisional" in data:
+        lines[2:2] = [f"**Provisional.** {data['provisional']['reason']}", ""]
     for key, name in actions.items():
         def value(sample):
             durations = sample["durations"]
