@@ -1,4 +1,4 @@
-"""Render a verified, balanced WebKit comparison as Markdown."""
+"""Render a verified, balanced desktop or WebKit comparison as Markdown."""
 import json
 import math
 from pathlib import Path
@@ -11,7 +11,18 @@ ACTIONS = {"search": "Library search", "clear": "Clear library search",
            "importFilter": "Filter review queue", "importClear": "Clear review filter"}
 
 
+NATIVE = {
+    "startup": "Launch to library", "search": "Library search", "clear": "Clear library search",
+    "sort": "Sort by plays", "reverse": "Reverse plays order", "playlist": "Open playlist",
+    "library": "Return to library", "play": "Double-click to Pause control",
+    "review": "Open Last.fm queue", "importFilter": "Filter review queue",
+    "importClear": "Clear review filter",
+}
+
+
 def summarize(data):
+    native = data.get("kind") == "native"
+    actions = NATIVE if native else ACTIONS
     pairs = data["pairs"]
     if data["schema"] != 1 or not pairs or len(pairs) % 2:
         raise ValueError("Expected an even number of complete pairs")
@@ -33,23 +44,35 @@ def summarize(data):
             raise ValueError("Missing arm or wrong trial order")
         for sample in pair.values():
             verify(sample["conditions"])
-            if (sample["webkit"] != data["webkit"] or sample["playwright"] != data["playwright"]
-                    or sample["durations"].keys() != ACTIONS.keys()):
+            if native:
+                if sample["viewports"] != data["viewports"]:
+                    raise ValueError("Changed window size")
+            elif sample["webkit"] != data["webkit"] or sample["playwright"] != data["playwright"]:
+                raise ValueError("Changed browser")
+            if sample["durations"].keys() != actions.keys():
                 raise ValueError("Changed browser or workload")
             if not all(math.isfinite(v) and v > 0 for v in sample["durations"].values()):
                 raise ValueError("Invalid duration")
 
     before, after = (data["builds"][arm] for arm in order(0))
-    if before["fixture"] != after["fixture"]:
+    if native:
+        title = "Retune native comparison"
+        platform = "Tauri"
+        note = ("Release builds with real IPC and isolated fixtures. Timings in ms include "
+                "a frame after the expected UI state. Playback measures the control change.")
+    elif before["fixture"] != after["fixture"]:
         raise ValueError("Fixture mismatch")
-    lines = ["# Retune WebKit comparison", "",
+    else:
+        title = "Retune WebKit comparison"
+        platform = f"WebKit {data['webkit']}"
+        note = ("Synthetic input to the animation frame after the expected rows appeared, in ms. "
+                "The browser uses simulated IPC. Negative savings indicate slower responses.")
+    lines = [f"# {title}", "",
              f"`{before['commit'][:8]}` → `{after['commit'][:8]}` · {len(pairs)} alternating pairs · "
-             f"WebKit {data['webkit']} · {data['machine']} · macOS {data['macOS']}", "",
-             "Synthetic input to the animation frame after the expected rows appeared, in ms. "
-             "The browser uses simulated IPC. Negative savings indicate slower responses.", "",
+             f"{platform} · {data['machine']} · macOS {data['macOS']}", "", note, "",
              "| Action | Before p50 | After p50 | Saved | Before p95 | After p95 |",
              "| --- | ---: | ---: | ---: | ---: | ---: |"]
-    for key, name in ACTIONS.items():
+    for key, name in actions.items():
         arms = [sorted(p[arm]["durations"][key] for p in pairs) for arm in order(0)]
         a, b = map(median, arms)
         tails = [f"{v[math.ceil(.95 * len(v)) - 1]:.1f}" if len(v) >= 20 else "—" for v in arms]

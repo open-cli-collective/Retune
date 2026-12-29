@@ -1,0 +1,43 @@
+import json
+from queue import Queue
+import unittest
+from unittest.mock import Mock
+
+from native_build import review_queue
+from native_run import capture, UnsafeRun
+from report import NATIVE, summarize
+from test_report import example
+
+
+class NativeTest(unittest.TestCase):
+    def test_batches_reference_unique_sources(self):
+        fixture = review_queue(8000)
+        ids = [b["sourceIds"][0] for b in fixture["batches"]]
+        self.assertEqual(len(set(ids)), 8000)
+        self.assertEqual(ids, [row["stableId"] for row in fixture["rows"]])
+        self.assertEqual(fixture["rows"][-1]["album"], "Batch 8000")
+
+    def test_window_timings_use_host_clock(self):
+        events = Queue()
+        for ms, event in [(500, "ready"), (4000, "opening"), (4300, "review"), (5200, "done")]:
+            events.put((ms * 1000000, json.dumps(dict(event=event, viewport=[100, 100], durations={}))))
+        result = capture(events, 100000000, Mock())
+        self.assertEqual(result["durations"], {"startup": 400, "review": 300})
+
+    def test_bad_sequence(self):
+        for message in [None, (1, '{"event":"done"}'), (1, '{"event":"error"}')]:
+            events = Queue()
+            events.put(message)
+            self.assertRaises(UnsafeRun, capture, events, 0, Mock())
+
+    def test_report_requires_same_windows_and_actions(self):
+        data = dict(example(2), kind="native", viewports={"main": [1120,720], "importer": [1320,840]})
+        for pair in data["pairs"]:
+            for sample in pair.values():
+                sample.update(viewports=data["viewports"], durations=dict.fromkeys(NATIVE, 10))
+        self.assertIn("Open Last.fm queue", summarize(data))
+        sample["viewports"] = {}
+        self.assertRaises(ValueError, summarize, data)
+        sample["viewports"] = data["viewports"]
+        sample["durations"].pop("play")
+        self.assertRaises(ValueError, summarize, data)
