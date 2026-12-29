@@ -159,6 +159,16 @@ run separately, so changes between sizes include run-to-run variation.
 The combined wait uses one occurrence of each action per launch and
 excludes the settling intervals. It describes this particular workflow.
 
+The first [50,000-track comparison](native-50k-provisional.md) is provisional
+and excluded from scorecard totals. Harness `8e1f66e6` ran with a temporary
+change to the CPU guard. VM CPU had to stay under 75% of a core and Spotlight
+under 200%, in place of the usual combined 75% limit. Across 163 local
+readings including preflight, median Spotlight activity was 88.9% of a core
+and median VM activity was 1.0%. The [samples](native-50k-provisional.json)
+include those readings and use `worker-1` for the temporary VM name.
+All 101 guard checks passed under these conditions. The standard runner
+retains its original limit.
+
 ## Long-running process traces
 
 Build the existing read-only macOS probe before sampling. Supply only PIDs

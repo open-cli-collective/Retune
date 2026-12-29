@@ -1,0 +1,2197 @@
+{
+  "builds": {
+    "before": {
+      "commit": "a0cc4e6bf636235fc38f40bee50588c1837f4205",
+      "binary": "4ff9f1aa9ab5948967795f9c28134df35e794eb2a17d95b2bf921df59c4613a5",
+      "lock": "2e22ca7f26a4025be3dd61d6692d64054bbae6cb1740d113b867579cf456e00c",
+      "npm": "2ff817eaccdd3270b44d5395be0c81de67c52ad5073c9c9850b3e74234d9e13a"
+    },
+    "after": {
+      "commit": "3e2692a742e2cc131924e72a032f7163e9c6a427",
+      "binary": "e51bf6d246197892f365ab49cee0f2ab3f276c0e51db7b52b02a3d83c8079fdc",
+      "lock": "7af0336bdc3b1c1e243ffd763d56a2555ff6eb51da3b6d3aeb026689e1118bf6",
+      "npm": "08e506993c4bfffcc45c858c07519237a29fd11d895b11121af2f6bee42177ff"
+    }
+  },
+  "fixture": "d5fe5ab81cf4e12f338d21672348ba643d48a65864f4db58d236b0ec1b1b4ce4",
+  "audio": "ff1425b8b04a15bffb4ce1438a5abcb8540eec6f6dd06cdd540bacc5d218da83",
+  "tracks": 50000,
+  "probe": "be94f9df1adc7e1483478de74c14275ae2d15d76a0655f6f77d001d034e74926",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "kind": "native",
+  "schema": 1,
+  "machine": "Mac16,7",
+  "macOS": "27.3.1",
+  "pairs": [
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 541.343792,
+          "clear": 187,
+          "library": 65,
+          "play": 100,
+          "playlist": 54,
+          "reverse": 70,
+          "search": 153,
+          "sort": 100,
+          "review": 173.603375,
+          "importClear": 131,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 10.2,
+          "runner": "worker-1",
+          "checkedAt": 1798583469.684302
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 356.199458,
+          "clear": 32,
+          "library": 57,
+          "play": 33,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 56,
+          "sort": 49,
+          "review": 150.810167,
+          "importClear": 32,
+          "importFilter": 29
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.4,
+          "runner": "worker-1",
+          "checkedAt": 1798583475.3996
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 361.528125,
+          "clear": 33,
+          "library": 57,
+          "play": 35,
+          "playlist": 48,
+          "reverse": 49,
+          "search": 45,
+          "sort": 57,
+          "review": 162.557666,
+          "importClear": 32,
+          "importFilter": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 11.03,
+          "runner": "worker-1",
+          "checkedAt": 1798583481.032722
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 494.187292,
+          "clear": 180,
+          "library": 58,
+          "play": 98,
+          "playlist": 62,
+          "reverse": 86,
+          "search": 163,
+          "sort": 98,
+          "review": 189.331292,
+          "importClear": 132,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 4.67,
+          "runner": "worker-1",
+          "checkedAt": 1798583485.950704
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 535.918916,
+          "clear": 198,
+          "library": 50,
+          "play": 107,
+          "playlist": 62,
+          "reverse": 93,
+          "search": 167,
+          "sort": 98,
+          "review": 157.304375,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.25,
+          "runner": "worker-1",
+          "checkedAt": 1798583492.213651
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 346.912958,
+          "clear": 31,
+          "library": 53,
+          "play": 35,
+          "playlist": 37,
+          "reverse": 31,
+          "search": 47,
+          "sort": 49,
+          "review": 158.57275,
+          "importClear": 32,
+          "importFilter": 37
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.89,
+          "runner": "worker-1",
+          "checkedAt": 1798583497.840893
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 353.989334,
+          "clear": 40,
+          "library": 57,
+          "play": 36,
+          "playlist": 49,
+          "reverse": 48,
+          "search": 68,
+          "sort": 57,
+          "review": 162.748958,
+          "importClear": 32,
+          "importFilter": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.72,
+          "runner": "worker-1",
+          "checkedAt": 1798583503.4036531
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 494.72475,
+          "clear": 199,
+          "library": 74,
+          "play": 98,
+          "playlist": 64,
+          "reverse": 92,
+          "search": 155,
+          "sort": 98,
+          "review": 181.012041,
+          "importClear": 132,
+          "importFilter": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.83,
+          "runner": "worker-1",
+          "checkedAt": 1798583508.516447
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 491.110542,
+          "clear": 188,
+          "library": 74,
+          "play": 98,
+          "playlist": 64,
+          "reverse": 91,
+          "search": 152,
+          "sort": 101,
+          "review": 197.822459,
+          "importClear": 132,
+          "importFilter": 130
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.94,
+          "runner": "worker-1",
+          "checkedAt": 1798583514.918752
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 359.621791,
+          "clear": 32,
+          "library": 57,
+          "play": 33,
+          "playlist": 48,
+          "reverse": 32,
+          "search": 55,
+          "sort": 33,
+          "review": 156.100167,
+          "importClear": 32,
+          "importFilter": 39
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.63,
+          "runner": "worker-1",
+          "checkedAt": 1798583520.607601
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 354.130333,
+          "clear": 32,
+          "library": 58,
+          "play": 33,
+          "playlist": 48,
+          "reverse": 32,
+          "search": 62,
+          "sort": 56,
+          "review": 148.356,
+          "importClear": 32,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.54,
+          "runner": "worker-1",
+          "checkedAt": 1798583526.1211252
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 496.062041,
+          "clear": 185,
+          "library": 73,
+          "play": 98,
+          "playlist": 65,
+          "reverse": 93,
+          "search": 154,
+          "sort": 76,
+          "review": 189.939583,
+          "importClear": 133,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.35,
+          "runner": "worker-1",
+          "checkedAt": 1798583530.928425
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 637.719875,
+          "clear": 199,
+          "library": 73,
+          "play": 99,
+          "playlist": 63,
+          "reverse": 91,
+          "search": 153,
+          "sort": 98,
+          "review": 157.424916,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.99,
+          "runner": "worker-1",
+          "checkedAt": 1798583537.048147
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 356.821875,
+          "clear": 32,
+          "library": 49,
+          "play": 32,
+          "playlist": 48,
+          "reverse": 31,
+          "search": 72,
+          "sort": 40,
+          "review": 164.515375,
+          "importClear": 33,
+          "importFilter": 39
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.74,
+          "runner": "worker-1",
+          "checkedAt": 1798583542.7794812
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 352.983708,
+          "clear": 32,
+          "library": 56,
+          "play": 36,
+          "playlist": 33,
+          "reverse": 32,
+          "search": 71,
+          "sort": 57,
+          "review": 164.711166,
+          "importClear": 32,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.02,
+          "runner": "worker-1",
+          "checkedAt": 1798583548.108331
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 621.595458,
+          "clear": 199,
+          "library": 73,
+          "play": 99,
+          "playlist": 67,
+          "reverse": 97,
+          "search": 159,
+          "sort": 99,
+          "review": 165.544417,
+          "importClear": 132,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.9,
+          "runner": "worker-1",
+          "checkedAt": 1798583552.988457
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 490.15825,
+          "clear": 199,
+          "library": 57,
+          "play": 99,
+          "playlist": 63,
+          "reverse": 91,
+          "search": 164,
+          "sort": 98,
+          "review": 187.12925,
+          "importClear": 132,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.67,
+          "runner": "worker-1",
+          "checkedAt": 1798583559.275051
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 374.504041,
+          "clear": 33,
+          "library": 49,
+          "play": 36,
+          "playlist": 48,
+          "reverse": 34,
+          "search": 67,
+          "sort": 56,
+          "review": 164.116958,
+          "importClear": 33,
+          "importFilter": 38
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.32,
+          "runner": "worker-1",
+          "checkedAt": 1798583564.926798
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 351.181375,
+          "clear": 32,
+          "library": 57,
+          "play": 34,
+          "playlist": 50,
+          "reverse": 32,
+          "search": 65,
+          "sort": 57,
+          "review": 165.008208,
+          "importClear": 31,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 3.39,
+          "runner": "worker-1",
+          "checkedAt": 1798583570.537299
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 628.500541,
+          "clear": 200,
+          "library": 66,
+          "play": 98,
+          "playlist": 56,
+          "reverse": 93,
+          "search": 154,
+          "sort": 97,
+          "review": 164.920083,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.24,
+          "runner": "worker-1",
+          "checkedAt": 1798583575.387072
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 502.87175,
+          "clear": 198,
+          "library": 118,
+          "play": 121,
+          "playlist": 64,
+          "reverse": 90,
+          "search": 160,
+          "sort": 100,
+          "review": 178.032458,
+          "importClear": 132,
+          "importFilter": 129
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 3.44,
+          "runner": "worker-1",
+          "checkedAt": 1798583581.636506
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 379.201416,
+          "clear": 40,
+          "library": 41,
+          "play": 37,
+          "playlist": 49,
+          "reverse": 31,
+          "search": 68,
+          "sort": 57,
+          "review": 180.882958,
+          "importClear": 32,
+          "importFilter": 30
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 9.2,
+          "runner": "worker-1",
+          "checkedAt": 1798583587.39028
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 363.2825,
+          "clear": 33,
+          "library": 56,
+          "play": 34,
+          "playlist": 33,
+          "reverse": 48,
+          "search": 68,
+          "sort": 56,
+          "review": 163.538292,
+          "importClear": 30,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 4.25,
+          "runner": "worker-1",
+          "checkedAt": 1798583593.033819
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 492.539792,
+          "clear": 200,
+          "library": 65,
+          "play": 98,
+          "playlist": 69,
+          "reverse": 91,
+          "search": 167,
+          "sort": 101,
+          "review": 182.283625,
+          "importClear": 131,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 9.46,
+          "runner": "worker-1",
+          "checkedAt": 1798583598.248193
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 637.098417,
+          "clear": 199,
+          "library": 49,
+          "play": 107,
+          "playlist": 62,
+          "reverse": 94,
+          "search": 156,
+          "sort": 99,
+          "review": 165.848666,
+          "importClear": 131,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.46,
+          "runner": "worker-1",
+          "checkedAt": 1798583604.7812119
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 361.174125,
+          "clear": 32,
+          "library": 57,
+          "play": 32,
+          "playlist": 49,
+          "reverse": 33,
+          "search": 64,
+          "sort": 32,
+          "review": 151.02575,
+          "importClear": 33,
+          "importFilter": 37
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 11.39,
+          "runner": "worker-1",
+          "checkedAt": 1798583610.705919
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 375.740916,
+          "clear": 40,
+          "library": 58,
+          "play": 35,
+          "playlist": 48,
+          "reverse": 31,
+          "search": 71,
+          "sort": 57,
+          "review": 157.982792,
+          "importClear": 33,
+          "importFilter": 38
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.31,
+          "runner": "worker-1",
+          "checkedAt": 1798583616.204152
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 495.061,
+          "clear": 199,
+          "library": 74,
+          "play": 98,
+          "playlist": 64,
+          "reverse": 92,
+          "search": 162,
+          "sort": 98,
+          "review": 173.324792,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 10.41,
+          "runner": "worker-1",
+          "checkedAt": 1798583621.301155
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 483.058,
+          "clear": 185,
+          "library": 66,
+          "play": 98,
+          "playlist": 69,
+          "reverse": 94,
+          "search": 148,
+          "sort": 97,
+          "review": 189.782958,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.1,
+          "runner": "worker-1",
+          "checkedAt": 1798583627.50666
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 353.204583,
+          "clear": 32,
+          "library": 57,
+          "play": 36,
+          "playlist": 32,
+          "reverse": 33,
+          "search": 70,
+          "sort": 47,
+          "review": 155.588833,
+          "importClear": 31,
+          "importFilter": 31
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.19,
+          "runner": "worker-1",
+          "checkedAt": 1798583633.3125088
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 346.842291,
+          "clear": 33,
+          "library": 57,
+          "play": 35,
+          "playlist": 50,
+          "reverse": 33,
+          "search": 75,
+          "sort": 40,
+          "review": 162.705042,
+          "importClear": 32,
+          "importFilter": 32
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.85,
+          "runner": "worker-1",
+          "checkedAt": 1798583638.976834
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 496.007834,
+          "clear": 199,
+          "library": 73,
+          "play": 98,
+          "playlist": 67,
+          "reverse": 87,
+          "search": 166,
+          "sort": 100,
+          "review": 181.368416,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.57,
+          "runner": "worker-1",
+          "checkedAt": 1798583644.0087428
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 630.2405,
+          "clear": 198,
+          "library": 49,
+          "play": 100,
+          "playlist": 54,
+          "reverse": 92,
+          "search": 156,
+          "sort": 98,
+          "review": 158.434792,
+          "importClear": 131,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.98,
+          "runner": "worker-1",
+          "checkedAt": 1798583650.415424
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 359.389083,
+          "clear": 33,
+          "library": 41,
+          "play": 33,
+          "playlist": 32,
+          "reverse": 32,
+          "search": 62,
+          "sort": 57,
+          "review": 164.516292,
+          "importClear": 31,
+          "importFilter": 30
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.0,
+          "runner": "worker-1",
+          "checkedAt": 1798583656.200717
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 356.172375,
+          "clear": 33,
+          "library": 57,
+          "play": 36,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 72,
+          "sort": 56,
+          "review": 157.781625,
+          "importClear": 31,
+          "importFilter": 38
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.56,
+          "runner": "worker-1",
+          "checkedAt": 1798583661.7663722
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 491.839167,
+          "clear": 187,
+          "library": 50,
+          "play": 91,
+          "playlist": 63,
+          "reverse": 93,
+          "search": 168,
+          "sort": 111,
+          "review": 189.363708,
+          "importClear": 132,
+          "importFilter": 131
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.82,
+          "runner": "worker-1",
+          "checkedAt": 1798583666.8748548
+        }
+      }
+    },
+    {
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 493.678625,
+          "clear": 199,
+          "library": 66,
+          "play": 99,
+          "playlist": 59,
+          "reverse": 94,
+          "search": 152,
+          "sort": 101,
+          "review": 174.747583,
+          "importClear": 132,
+          "importFilter": 130
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.2,
+          "runner": "worker-1",
+          "checkedAt": 1798583673.258316
+        }
+      },
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 376.95925,
+          "clear": 32,
+          "library": 57,
+          "play": 37,
+          "playlist": 49,
+          "reverse": 47,
+          "search": 54,
+          "sort": 40,
+          "review": 158.113458,
+          "importClear": 32,
+          "importFilter": 29
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.28,
+          "runner": "worker-1",
+          "checkedAt": 1798583678.895595
+        }
+      }
+    },
+    {
+      "after": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 366.125458,
+          "clear": 32,
+          "library": 57,
+          "play": 37,
+          "playlist": 49,
+          "reverse": 32,
+          "search": 63,
+          "sort": 57,
+          "review": 162.688875,
+          "importClear": 32,
+          "importFilter": 32
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.88,
+          "runner": "worker-1",
+          "checkedAt": 1798583684.5028749
+        }
+      },
+      "before": {
+        "viewports": {
+          "main": [
+            1120,
+            688
+          ],
+          "importer": [
+            1320,
+            808
+          ]
+        },
+        "durations": {
+          "startup": 496.190834,
+          "clear": 199,
+          "library": 66,
+          "play": 98,
+          "playlist": 57,
+          "reverse": 89,
+          "search": 168,
+          "sort": 101,
+          "review": 187.77725,
+          "importClear": 133,
+          "importFilter": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.45,
+          "runner": "worker-1",
+          "checkedAt": 1798583689.614275
+        }
+      }
+    }
+  ],
+  "start": {
+    "power": "AC",
+    "relay": "ready",
+    "heartbeatAgeSeconds": 9.67,
+    "runner": "worker-1",
+    "checkedAt": 1798583469.144657
+  },
+  "end": {
+    "power": "AC",
+    "relay": "ready",
+    "heartbeatAgeSeconds": 8.11,
+    "runner": "worker-1",
+    "checkedAt": 1798583695.257982
+  },
+  "viewports": {
+    "main": [
+      1120,
+      688
+    ],
+    "importer": [
+      1320,
+      808
+    ]
+  },
+  "checks": 101,
+  "provisional": {
+    "reason": "Spotlight exceeded the standard combined CPU cutoff. This run used separate VM and Spotlight limits of 75 and 200 percent of one core respectively. AC, idle GitHub runner, compiler and unlocked desktop checks remained active.",
+    "columns": [
+      "epochSeconds",
+      "vmCpuPercent",
+      "spotlightCpuPercent"
+    ],
+    "samples": [
+      [
+        1798583468.287103,
+        0.6,
+        91.9
+      ],
+      [
+        1798583468.489511,
+        0.8,
+        90.6
+      ],
+      [
+        1798583469.144542,
+        5.2,
+        88.5
+      ],
+      [
+        1798583469.2185988,
+        3.3,
+        87.6
+      ],
+      [
+        1798583469.684185,
+        1.2,
+        88.0
+      ],
+      [
+        1798583473.784178,
+        0.8,
+        89.7
+      ],
+      [
+        1798583474.8717089,
+        0.8,
+        74.6
+      ],
+      [
+        1798583475.399478,
+        1.3,
+        88.0
+      ],
+      [
+        1798583479.495876,
+        1.1,
+        90.7
+      ],
+      [
+        1798583479.772841,
+        0.6,
+        89.5
+      ],
+      [
+        1798583480.448954,
+        0.9,
+        85.2
+      ],
+      [
+        1798583480.524443,
+        1.1,
+        86.9
+      ],
+      [
+        1798583481.032589,
+        0.6,
+        92.1
+      ],
+      [
+        1798583485.128928,
+        1.1,
+        91.9
+      ],
+      [
+        1798583485.456884,
+        1.0,
+        70.9
+      ],
+      [
+        1798583485.95062,
+        1.0,
+        89.1
+      ],
+      [
+        1798583490.048522,
+        0.7,
+        89.6
+      ],
+      [
+        1798583491.153162,
+        0.9,
+        67.0
+      ],
+      [
+        1798583491.615826,
+        1.0,
+        82.8
+      ],
+      [
+        1798583491.6896179,
+        1.0,
+        82.8
+      ],
+      [
+        1798583492.21353,
+        0.7,
+        87.9
+      ],
+      [
+        1798583496.316921,
+        1.3,
+        86.8
+      ],
+      [
+        1798583497.414764,
+        1.2,
+        82.3
+      ],
+      [
+        1798583497.840821,
+        0.5,
+        89.5
+      ],
+      [
+        1798583501.940172,
+        1.1,
+        94.1
+      ],
+      [
+        1798583502.210288,
+        0.8,
+        93.7
+      ],
+      [
+        1798583502.8693051,
+        2.0,
+        86.6
+      ],
+      [
+        1798583502.9404092,
+        2.0,
+        86.6
+      ],
+      [
+        1798583503.403525,
+        2.3,
+        88.9
+      ],
+      [
+        1798583507.497429,
+        0.6,
+        92.8
+      ],
+      [
+        1798583507.865526,
+        2.0,
+        69.6
+      ],
+      [
+        1798583508.516311,
+        0.8,
+        86.3
+      ],
+      [
+        1798583512.614621,
+        0.7,
+        89.0
+      ],
+      [
+        1798583513.742411,
+        0.8,
+        56.1
+      ],
+      [
+        1798583514.4073331,
+        2.0,
+        89.8
+      ],
+      [
+        1798583514.48029,
+        2.0,
+        92.8
+      ],
+      [
+        1798583514.918633,
+        0.8,
+        94.5
+      ],
+      [
+        1798583519.018958,
+        0.9,
+        83.6
+      ],
+      [
+        1798583520.10778,
+        0.7,
+        60.8
+      ],
+      [
+        1798583520.6075158,
+        3.0,
+        88.1
+      ],
+      [
+        1798583524.711309,
+        1.0,
+        90.9
+      ],
+      [
+        1798583524.932241,
+        0.6,
+        90.7
+      ],
+      [
+        1798583525.604992,
+        1.5,
+        90.1
+      ],
+      [
+        1798583525.677831,
+        2.5,
+        90.1
+      ],
+      [
+        1798583526.1210299,
+        1.0,
+        90.9
+      ],
+      [
+        1798583530.2219038,
+        11.5,
+        93.1
+      ],
+      [
+        1798583530.484158,
+        5.7,
+        69.2
+      ],
+      [
+        1798583530.928324,
+        6.6,
+        86.69999999999999
+      ],
+      [
+        1798583535.023735,
+        1.1,
+        89.4
+      ],
+      [
+        1798583536.075876,
+        1.6,
+        88.4
+      ],
+      [
+        1798583536.544184,
+        1.8,
+        88.0
+      ],
+      [
+        1798583536.6158879,
+        1.8,
+        90.8
+      ],
+      [
+        1798583537.048021,
+        0.8,
+        94.9
+      ],
+      [
+        1798583541.152216,
+        1.0,
+        90.4
+      ],
+      [
+        1798583542.3409731,
+        1.4,
+        91.3
+      ],
+      [
+        1798583542.779387,
+        0.8,
+        87.0
+      ],
+      [
+        1798583546.879315,
+        1.8,
+        92.1
+      ],
+      [
+        1798583547.136018,
+        2.2,
+        74.9
+      ],
+      [
+        1798583547.571368,
+        0.8,
+        86.3
+      ],
+      [
+        1798583547.646231,
+        0.8,
+        89.0
+      ],
+      [
+        1798583548.108186,
+        1.1,
+        91.5
+      ],
+      [
+        1798583552.1984499,
+        1.8,
+        94.3
+      ],
+      [
+        1798583552.5276318,
+        1.0,
+        71.4
+      ],
+      [
+        1798583552.9883368,
+        0.8,
+        87.3
+      ],
+      [
+        1798583557.0935218,
+        0.9,
+        89.7
+      ],
+      [
+        1798583558.2940958,
+        1.2,
+        75.1
+      ],
+      [
+        1798583558.7249181,
+        0.6,
+        87.6
+      ],
+      [
+        1798583558.798319,
+        13.3,
+        90.8
+      ],
+      [
+        1798583559.27491,
+        3.9,
+        91.0
+      ],
+      [
+        1798583563.3815858,
+        1.6,
+        89.9
+      ],
+      [
+        1798583564.464258,
+        1.1,
+        84.5
+      ],
+      [
+        1798583564.926701,
+        0.7,
+        88.39999999999999
+      ],
+      [
+        1798583569.018283,
+        0.8,
+        92.6
+      ],
+      [
+        1798583569.4097788,
+        0.9,
+        59.3
+      ],
+      [
+        1798583569.8650339,
+        0.9,
+        83.39999999999999
+      ],
+      [
+        1798583569.938014,
+        1.0,
+        86.0
+      ],
+      [
+        1798583570.537229,
+        0.8,
+        91.1
+      ],
+      [
+        1798583574.634685,
+        1.2,
+        93.4
+      ],
+      [
+        1798583574.944957,
+        0.7,
+        82.0
+      ],
+      [
+        1798583575.387004,
+        0.8,
+        90.0
+      ],
+      [
+        1798583579.49278,
+        1.3,
+        87.9
+      ],
+      [
+        1798583580.673995,
+        2.1,
+        67.2
+      ],
+      [
+        1798583581.1147141,
+        0.9,
+        87.3
+      ],
+      [
+        1798583581.1909928,
+        0.7,
+        90.0
+      ],
+      [
+        1798583581.636399,
+        1.0,
+        94.6
+      ],
+      [
+        1798583585.7412539,
+        1.1,
+        86.5
+      ],
+      [
+        1798583586.926294,
+        1.9,
+        65.8
+      ],
+      [
+        1798583587.390187,
+        1.1,
+        86.8
+      ],
+      [
+        1798583591.478133,
+        1.2,
+        93.3
+      ],
+      [
+        1798583591.8139362,
+        2.5,
+        76.2
+      ],
+      [
+        1798583592.488218,
+        47.6,
+        86.2
+      ],
+      [
+        1798583592.5637271,
+        30.0,
+        86.8
+      ],
+      [
+        1798583593.033731,
+        8.0,
+        92.3
+      ],
+      [
+        1798583597.125953,
+        1.1,
+        93.6
+      ],
+      [
+        1798583597.46944,
+        0.8,
+        82.7
+      ],
+      [
+        1798583598.248099,
+        1.5,
+        88.8
+      ],
+      [
+        1798583602.355225,
+        1.6,
+        88.3
+      ],
+      [
+        1798583603.420553,
+        1.4,
+        69.1
+      ],
+      [
+        1798583604.059998,
+        0.5,
+        91.8
+      ],
+      [
+        1798583604.133047,
+        0.5,
+        91.8
+      ],
+      [
+        1798583604.7810829,
+        0.9,
+        92.7
+      ],
+      [
+        1798583608.88891,
+        0.7,
+        86.8
+      ],
+      [
+        1798583610.086116,
+        0.7,
+        73.9
+      ],
+      [
+        1798583610.7057831,
+        0.9,
+        88.8
+      ],
+      [
+        1798583614.817154,
+        0.7,
+        93.4
+      ],
+      [
+        1798583615.026541,
+        1.1,
+        93.6
+      ],
+      [
+        1798583615.486822,
+        0.8,
+        86.19999999999999
+      ],
+      [
+        1798583615.562338,
+        0.8,
+        89.69999999999999
+      ],
+      [
+        1798583616.204055,
+        0.9,
+        91.0
+      ],
+      [
+        1798583620.29819,
+        0.7,
+        93.6
+      ],
+      [
+        1798583620.660955,
+        0.7,
+        92.7
+      ],
+      [
+        1798583621.301035,
+        0.7,
+        91.4
+      ],
+      [
+        1798583625.403022,
+        1.5,
+        87.6
+      ],
+      [
+        1798583626.481363,
+        1.7,
+        78.8
+      ],
+      [
+        1798583626.974249,
+        0.6,
+        86.69999999999999
+      ],
+      [
+        1798583627.046941,
+        0.6,
+        90.0
+      ],
+      [
+        1798583627.5065532,
+        1.1,
+        94.0
+      ],
+      [
+        1798583631.594916,
+        0.8,
+        86.6
+      ],
+      [
+        1798583632.662258,
+        0.9,
+        90.1
+      ],
+      [
+        1798583633.312429,
+        1.4,
+        87.6
+      ],
+      [
+        1798583637.41061,
+        6.5,
+        90.6
+      ],
+      [
+        1798583637.778229,
+        2.0,
+        76.3
+      ],
+      [
+        1798583638.464997,
+        0.8,
+        88.9
+      ],
+      [
+        1798583638.5376482,
+        0.8,
+        88.9
+      ],
+      [
+        1798583638.976707,
+        0.8,
+        94.8
+      ],
+      [
+        1798583643.077441,
+        0.8,
+        91.2
+      ],
+      [
+        1798583643.385855,
+        3.0,
+        85.3
+      ],
+      [
+        1798583644.0086331,
+        0.8,
+        90.7
+      ],
+      [
+        1798583648.11854,
+        1.0,
+        84.1
+      ],
+      [
+        1798583649.197386,
+        3.4,
+        63.7
+      ],
+      [
+        1798583649.873479,
+        1.8,
+        86.9
+      ],
+      [
+        1798583649.9474602,
+        1.8,
+        89.5
+      ],
+      [
+        1798583650.4152992,
+        1.2,
+        91.5
+      ],
+      [
+        1798583654.524423,
+        2.2,
+        88.3
+      ],
+      [
+        1798583655.702992,
+        1.3,
+        65.3
+      ],
+      [
+        1798583656.200604,
+        0.8,
+        89.7
+      ],
+      [
+        1798583660.2763898,
+        0.9,
+        94.6
+      ],
+      [
+        1798583660.579742,
+        0.8,
+        75.6
+      ],
+      [
+        1798583661.0406022,
+        1.2,
+        88.5
+      ],
+      [
+        1798583661.114709,
+        1.2,
+        88.6
+      ],
+      [
+        1798583661.766218,
+        1.1,
+        89.2
+      ],
+      [
+        1798583665.8630989,
+        1.2,
+        94.2
+      ],
+      [
+        1798583666.189374,
+        1.2,
+        94.3
+      ],
+      [
+        1798583666.874718,
+        1.0,
+        89.7
+      ],
+      [
+        1798583670.981437,
+        0.9,
+        88.2
+      ],
+      [
+        1798583672.056448,
+        1.6,
+        88.5
+      ],
+      [
+        1798583672.714289,
+        1.0,
+        92.1
+      ],
+      [
+        1798583672.78861,
+        0.9,
+        92.1
+      ],
+      [
+        1798583673.258207,
+        1.6,
+        93.3
+      ],
+      [
+        1798583677.353875,
+        1.8,
+        90.7
+      ],
+      [
+        1798583678.487509,
+        1.1,
+        64.2
+      ],
+      [
+        1798583678.895489,
+        7.6,
+        87.89999999999999
+      ],
+      [
+        1798583682.989016,
+        1.1,
+        92.0
+      ],
+      [
+        1798583683.309796,
+        1.1,
+        95.1
+      ],
+      [
+        1798583683.765633,
+        0.6,
+        89.3
+      ],
+      [
+        1798583683.8379111,
+        0.6,
+        90.5
+      ],
+      [
+        1798583684.50275,
+        1.0,
+        92.2
+      ],
+      [
+        1798583688.597856,
+        0.8,
+        93.3
+      ],
+      [
+        1798583688.947349,
+        0.7,
+        94.3
+      ],
+      [
+        1798583689.6141398,
+        0.7,
+        88.9
+      ],
+      [
+        1798583693.7250729,
+        1.1,
+        87.6
+      ],
+      [
+        1798583694.802291,
+        0.9,
+        82.3
+      ],
+      [
+        1798583695.2579079,
+        0.6,
+        88.69999999999999
+      ]
+    ]
+  }
+}
