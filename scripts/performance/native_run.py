@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 from queue import Queue, Empty
 import shutil
 import subprocess
@@ -16,6 +17,27 @@ from native_build import PROBE, sha
 from prepare import digest
 from run import order
 from report import summarize
+
+
+def require_desktop():
+    try:
+        registry = plistlib.loads(output("ioreg", "-a", "-n", "Root", "-d1").encode())
+        sessions = [s for s in registry["IOConsoleUsers"] if s.get("kCGSSessionOnConsoleKey")]
+    except (ValueError, TypeError, AttributeError, KeyError, plistlib.InvalidFileException) as error:
+        raise UnsafeRun("Cannot verify console session") from error
+    if (len(sessions) != 1 or not sessions[0].get("kCGSessionLoginDoneKey")
+            or sessions[0].get("CGSSessionScreenIsLocked")):
+        raise UnsafeRun("Native study needs an unlocked desktop")
+
+
+class NativeGuard(Guard):
+    def __init__(self):
+        require_desktop()
+        super().__init__()
+
+    def verify(self, *, boundary=False):
+        require_desktop()
+        return super().verify(boundary=boundary)
 
 
 def read_events(pipe, events, timed):
@@ -118,7 +140,7 @@ def run(directory, pairs):
     manifest = validate(directory)
     result = dict(manifest, kind="native", schema=1, machine=output("sysctl", "-n", "hw.model").strip(),
                   macOS=platform.mac_ver()[0], pairs=[])
-    guard = Guard()
+    guard = NativeGuard()
     result["start"] = guard.first
     for index in range(pairs):
         pair = {arm: trial(directory, arm, guard) for arm in order(index)}

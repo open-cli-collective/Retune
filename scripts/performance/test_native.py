@@ -1,10 +1,11 @@
 import json
+import plistlib
 from queue import Queue
 import unittest
 from unittest.mock import Mock, patch
 
 from native_build import review_queue
-from native_run import capture, check, UnsafeRun
+from native_run import capture, check, require_desktop, UnsafeRun
 from report import NATIVE, summarize
 from test_report import example
 
@@ -55,3 +56,14 @@ class NativeTest(unittest.TestCase):
         sample["viewports"] = data["viewports"]
         sample["durations"].pop("play")
         self.assertRaises(ValueError, summarize, data)
+
+    @patch("native_run.output")
+    def test_requires_visible_session(self, output):
+        session = {"kCGSSessionOnConsoleKey": True, "kCGSessionLoginDoneKey": True}
+        output.return_value = plistlib.dumps({"IOConsoleUsers": [session]}).decode()
+        require_desktop()
+        session["CGSSessionScreenIsLocked"] = True
+        output.return_value = plistlib.dumps({"IOConsoleUsers": [session]}).decode()
+        self.assertRaises(UnsafeRun, require_desktop)
+        output.return_value = plistlib.dumps({"IOConsoleUsers": []}).decode()
+        self.assertRaises(UnsafeRun, require_desktop)

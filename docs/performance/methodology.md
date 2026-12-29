@@ -85,7 +85,8 @@ outside the scorecard's fixed interaction totals.
 
 Use a macOS desktop session with English UI, a working audio device and the
 [desktop build prerequisites](../DEVELOPMENT.md). Allow the test windows to
-stay visible. Each launch brings the main window and then the Last.fm window
+stay visible and the session unlocked. The timed runner checks the active
+console session before launching and throughout the trial. Each launch brings the main window and then the Last.fm window
 forward. Keep the same screen, scale and refresh rate. Avoid interacting with
 the test windows. The generated WAV contains silence.
 
