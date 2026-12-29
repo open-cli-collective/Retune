@@ -30,10 +30,10 @@ python3 scripts/performance/conditions.py
 - The guard rejects detected compiler and runner processes. For native trials
   it also rejects combined Apple VM and Spotlight activity at or above 75% of
   one CPU core. This additional check now applies to browser runs as well.
-  It checks local
-  conditions at most five seconds apart during long trials, rechecks the runner
-  at trial boundaries and every 30 seconds during extended sampling, and rejects
-  monitoring gaps above 20 seconds. A different VM invalidates a run.
+  During long trials the guard waits up to five seconds between local checks.
+  It rechecks the runner at trial boundaries and on the first check after
+  30 seconds. Monitoring gaps above 20 seconds or a change of VM invalidate
+  the run.
 - These are sampled checks. They can miss brief events or unrelated work. For
   publishable comparisons also keep other agents, indexing and heavy apps idle,
   use stable power and thermal conditions, and record the display configuration

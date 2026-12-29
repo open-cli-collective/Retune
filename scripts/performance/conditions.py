@@ -63,8 +63,14 @@ def check():
         inventory = json.loads(output("tart", "list", "--format", "json"))
         if not isinstance(inventory, list) or not inventory:
             raise UnsafeRun("Cannot confirm VM inventory")
-        names = [vm["Name"] for vm in inventory if vm["Source"] == "local"
-                 and vm["Name"].startswith("mac-relay-") and vm["Running"] is not False]
+        names = []
+        for vm in inventory:
+            if vm["Source"] != "local" or not vm["Name"].startswith("mac-relay-"):
+                continue
+            if not isinstance(vm["Running"], bool):
+                raise UnsafeRun("Unknown relay VM state")
+            if vm["Running"]:
+                names.append(vm["Name"])
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise UnsafeRun("Invalid Tart inventory") from exc
     if state["relay"] == "paused":

@@ -28,6 +28,12 @@ class ConditionsTest(unittest.TestCase):
             with self.subTest(response=response), patch.dict(self.responses, gh=response):
                 self.assertRaises(c.UnsafeRun, c.check)
 
+    def test_unknown_relay_vm_state(self):
+        for value in ("null", '"false"', "1"):
+            inventory = self.responses["tart"].replace("true", value)
+            with self.subTest(value=value), patch.dict(self.responses, tart=inventory):
+                self.assertRaises(c.UnsafeRun, c.check)
+
     def test_power_or_build_change_during_run(self):
         guard = c.Guard()
         for key, value in [("pmset", "Battery Power"), ("ps", "0.0 /bin/rustc"), ("ps", "0.0 Runner.Worker")]:
