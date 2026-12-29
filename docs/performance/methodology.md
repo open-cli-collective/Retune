@@ -41,9 +41,11 @@ python3 scripts/performance/conditions.py
 
 Keep all study directories under a folder ending in `.noindex`. This requests
 Spotlight exclusion for the temporary sources, builds and media. The native
-fixture creates one hard link per track. Verify background load before
-timing even when using this suffix. Copy results out before deleting the
-study directory.
+fixture uses relative symbolic links on macOS. The paths stay distinct in
+the library while all tracks play the same silent WAV. Generating 50,000
+hard links kept `mds` busy even under `.noindex` on the test Mac. Verify
+background load before timing even when using this suffix. Copy results
+out before deleting the study directory.
 
 ## WebKit search and clearing
 

@@ -1,16 +1,36 @@
 import json
 import plistlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from queue import Queue
 import unittest
 from unittest.mock import Mock, patch
 
-from native_build import probe_source, review_queue
+from native_build import ROOT, probe_source, review_queue
 from native_run import capture, check, require_desktop, UnsafeRun
 from report import NATIVE, summarize
 from test_report import example
 
 
 class NativeTest(unittest.TestCase):
+    def test_silent_tracks_keep_distinct_uris(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(suffix=".noindex")))
+        media = root / "media"
+        data = root / "com.rianjs.retune.performance"
+        subprocess.run([sys.executable, ROOT / "apps/desktop/performance/native_fixture.py",
+                        "--count", "2", "--media-dir", media, "--data-dir", data],
+                       stdout=subprocess.DEVNULL, check=True)
+        tracks = json.loads((data / "library.json").read_text())["library"]["tracks"]
+        self.assertEqual(len(tracks), 2)
+        for i, track in enumerate(tracks):
+            path = media.resolve() / f"{i:05}.wav"
+            self.assertEqual(path.as_uri(), track["uri"])
+            self.assertTrue(path.samefile(media / "silence.wav"))
+            if sys.platform == "darwin":
+                self.assertEqual(path.readlink(), Path("silence.wav"))
+
     def test_library_size_changes_only_expected_count(self):
         small = probe_source(4000)
         large = probe_source(50000)
