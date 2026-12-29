@@ -6,6 +6,12 @@ Start at `a0cc4e6`, the parent of the first responsiveness change. The initial
 current endpoint is `3e2692a7`. Record the exact deployed revision separately when
 comparing a release.
 
+The [first comparison](webkit-search-v1.md) used harness `7ec9a7c2` and
+20 alternating pairs. All 61 checks passed on AC with the same idle runner.
+The [sample file](webkit-search-v1.json) replaces the temporary VM name with
+`worker-1`. Regenerate the table with
+`python3 scripts/performance/report.py docs/performance/webkit-search-v1.json`.
+
 ## Conditions for a valid run
 
 These controls target the Apple Silicon Mac Relay workstation. Install Python

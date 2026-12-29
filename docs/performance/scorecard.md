@@ -15,6 +15,10 @@ Each total counts **one of each action** in its section's first table. These are
 
 Use the linked PRs for sample counts, methodology and original measurements. Each row starts with its earliest comparable baseline. Later measurements replace earlier endpoints only for the same operation. The totals exclude component costs, alternate configurations and repeated measurements below the action tables. Percent saved is `100 × (before − after) / before`.
 
+## Controlled WebKit comparison
+
+Across 20 alternating pairs from `a0cc4e6b` to `3e2692a7`, median library search fell from **116 to 34 ms** and Last.fm review filtering fell from **132 to 32 ms**. These synthetic tests use simulated IPC and are excluded from the historical totals. See the [four actions and p95 results](webkit-search-v1.md), [samples](webkit-search-v1.json) and [methodology](methodology.md).
+
 ## Music player
 
 | Action | Before (ms) | After (ms) | Time saved (ms) | Reduction | Evidence |

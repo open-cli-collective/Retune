@@ -1,0 +1,760 @@
+{
+  "schema": 1,
+  "workload": "105780ce19e45dabe01c0617a3c5dfda70ff13799cd5e71c22f708e43e0f4433",
+  "builds": {
+    "before": {
+      "commit": "a0cc4e6bf636235fc38f40bee50588c1837f4205",
+      "bundle": "9f9da269c14f6a7f01d151dd0051ad56779ddd6fde38175bae33338bc3411a42",
+      "fixture": "0c48650cad86c01981cb59f9726909fb50281b81e44239dbb50a3944c132d276",
+      "lock": "2ff817eaccdd3270b44d5395be0c81de67c52ad5073c9c9850b3e74234d9e13a"
+    },
+    "after": {
+      "commit": "3e2692a742e2cc131924e72a032f7163e9c6a427",
+      "bundle": "26c2c46feb9bd01242f53a0c413ed5e758aa55af070140f4633ad3c599ade29a",
+      "fixture": "0c48650cad86c01981cb59f9726909fb50281b81e44239dbb50a3944c132d276",
+      "lock": "08e506993c4bfffcc45c858c07519237a29fd11d895b11121af2f6bee42177ff"
+    }
+  },
+  "machine": "Mac16,7",
+  "macOS": "27.3.1",
+  "node": "v26.15.1",
+  "start": {
+    "power": "AC",
+    "relay": "ready",
+    "heartbeatAgeSeconds": 5.7,
+    "runner": "worker-1",
+    "checkedAt": 1798574494.845814
+  },
+  "pairs": [
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 110,
+          "clear": 129,
+          "importFilter": 133,
+          "importClear": 134.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.57,
+          "runner": "worker-1",
+          "checkedAt": 1798574495.717935
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 46,
+          "clear": 34.99999999999994,
+          "importFilter": 34,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 10.03,
+          "runner": "worker-1",
+          "checkedAt": 1798574499.177889
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 34,
+          "clear": 32.99999999999994,
+          "importFilter": 34,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.61,
+          "runner": "worker-1",
+          "checkedAt": 1798574502.320127
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116,
+          "clear": 126,
+          "importFilter": 132,
+          "importClear": 129
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.37,
+          "runner": "worker-1",
+          "checkedAt": 1798574505.091152
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 115.99999999999994,
+          "clear": 130,
+          "importFilter": 182,
+          "importClear": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 9.07,
+          "runner": "worker-1",
+          "checkedAt": 1798574508.797369
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 42,
+          "clear": 34.99999999999994,
+          "importFilter": 25,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.39,
+          "runner": "worker-1",
+          "checkedAt": 1798574511.86548
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 33,
+          "clear": 35,
+          "importFilter": 29.000000000000114,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 4.48,
+          "runner": "worker-1",
+          "checkedAt": 1798574514.9615092
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 114,
+          "clear": 126,
+          "importFilter": 133,
+          "importClear": 132.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.08,
+          "runner": "worker-1",
+          "checkedAt": 1798574517.550735
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 117,
+          "clear": 126,
+          "importFilter": 133,
+          "importClear": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 10.75,
+          "runner": "worker-1",
+          "checkedAt": 1798574521.222168
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 32,
+          "clear": 37,
+          "importFilter": 25.000000000000114,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.14,
+          "runner": "worker-1",
+          "checkedAt": 1798574524.266679
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 33.00000000000006,
+          "clear": 45,
+          "importFilter": 32,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.57,
+          "runner": "worker-1",
+          "checkedAt": 1798574527.696939
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 115.99999999999994,
+          "clear": 125,
+          "importFilter": 126,
+          "importClear": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.49,
+          "runner": "worker-1",
+          "checkedAt": 1798574530.6150222
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116,
+          "clear": 122.99999999999989,
+          "importFilter": 128,
+          "importClear": 134
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.77,
+          "runner": "worker-1",
+          "checkedAt": 1798574534.455113
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 33.00000000000006,
+          "clear": 36,
+          "importFilter": 35,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 4.7,
+          "runner": "worker-1",
+          "checkedAt": 1798574537.3741271
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 42,
+          "clear": 35.99999999999994,
+          "importFilter": 32,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.32,
+          "runner": "worker-1",
+          "checkedAt": 1798574541.002798
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 117,
+          "clear": 129,
+          "importFilter": 132,
+          "importClear": 134
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.37,
+          "runner": "worker-1",
+          "checkedAt": 1798574543.6258051
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 117.99999999999994,
+          "clear": 127,
+          "importFilter": 131,
+          "importClear": 133.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 3.94,
+          "runner": "worker-1",
+          "checkedAt": 1798574547.1929119
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 42,
+          "clear": 35,
+          "importFilter": 32.000000000000114,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.91,
+          "runner": "worker-1",
+          "checkedAt": 1798574550.158432
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 32,
+          "clear": 34.99999999999994,
+          "importFilter": 23,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 10.51,
+          "runner": "worker-1",
+          "checkedAt": 1798574553.752765
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 113,
+          "clear": 128,
+          "importFilter": 129.0000000000001,
+          "importClear": 134
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 1.55,
+          "runner": "worker-1",
+          "checkedAt": 1798574556.3619041
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 117.00000000000011,
+          "clear": 123,
+          "importFilter": 132,
+          "importClear": 135.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.55,
+          "runner": "worker-1",
+          "checkedAt": 1798574560.3661618
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 34,
+          "clear": 40,
+          "importFilter": 24,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.92,
+          "runner": "worker-1",
+          "checkedAt": 1798574563.735111
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 32.00000000000006,
+          "clear": 38,
+          "importFilter": 37.999999999999886,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.19,
+          "runner": "worker-1",
+          "checkedAt": 1798574567.690814
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116,
+          "clear": 123,
+          "importFilter": 128,
+          "importClear": 133.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 4.81,
+          "runner": "worker-1",
+          "checkedAt": 1798574570.307036
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 115,
+          "clear": 131,
+          "importFilter": 128,
+          "importClear": 133.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 8.37,
+          "runner": "worker-1",
+          "checkedAt": 1798574573.8698518
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 35,
+          "clear": 67,
+          "importFilter": 37,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.99,
+          "runner": "worker-1",
+          "checkedAt": 1798574577.047652
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 37,
+          "clear": 42,
+          "importFilter": 32,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 4.72,
+          "runner": "worker-1",
+          "checkedAt": 1798574580.77312
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 103,
+          "clear": 120.99999999999989,
+          "importFilter": 133,
+          "importClear": 132
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.53,
+          "runner": "worker-1",
+          "checkedAt": 1798574583.5812669
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116,
+          "clear": 124,
+          "importFilter": 132,
+          "importClear": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 11.09,
+          "runner": "worker-1",
+          "checkedAt": 1798574587.145268
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 50,
+          "clear": 39,
+          "importFilter": 23.000000000000114,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.25,
+          "runner": "worker-1",
+          "checkedAt": 1798574590.038534
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 32.99999999999994,
+          "clear": 33,
+          "importFilter": 24.000000000000114,
+          "importClear": 32
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.47,
+          "runner": "worker-1",
+          "checkedAt": 1798574593.264817
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116.99999999999994,
+          "clear": 121,
+          "importFilter": 133,
+          "importClear": 132.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 7.98,
+          "runner": "worker-1",
+          "checkedAt": 1798574595.774941
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116,
+          "clear": 120.00000000000011,
+          "importFilter": 132,
+          "importClear": 134
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.67,
+          "runner": "worker-1",
+          "checkedAt": 1798574599.071244
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 33,
+          "clear": 34,
+          "importFilter": 34.000000000000114,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 3.67,
+          "runner": "worker-1",
+          "checkedAt": 1798574602.069095
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 31,
+          "clear": 36.000000000000114,
+          "importFilter": 36,
+          "importClear": 32
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 6.62,
+          "runner": "worker-1",
+          "checkedAt": 1798574605.027796
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 117,
+          "clear": 124,
+          "importFilter": 131,
+          "importClear": 133
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 9.25,
+          "runner": "worker-1",
+          "checkedAt": 1798574607.662057
+        }
+      }
+    },
+    {
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116,
+          "clear": 120,
+          "importFilter": 129,
+          "importClear": 134.0000000000001
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 2.86,
+          "runner": "worker-1",
+          "checkedAt": 1798574611.7574248
+        }
+      },
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 50.99999999999994,
+          "clear": 72,
+          "importFilter": 38,
+          "importClear": 34
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 5.88,
+          "runner": "worker-1",
+          "checkedAt": 1798574614.781516
+        }
+      }
+    },
+    {
+      "after": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 34.00000000000006,
+          "clear": 39,
+          "importFilter": 24.000000000000114,
+          "importClear": 33
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 9.23,
+          "runner": "worker-1",
+          "checkedAt": 1798574618.12539
+        }
+      },
+      "before": {
+        "playwright": "1.58.2",
+        "webkit": "26.0",
+        "durations": {
+          "search": 116.99999999999994,
+          "clear": 116,
+          "importFilter": 135,
+          "importClear": 134
+        },
+        "conditions": {
+          "power": "AC",
+          "relay": "ready",
+          "heartbeatAgeSeconds": 0.55,
+          "runner": "worker-1",
+          "checkedAt": 1798574620.576552
+        }
+      }
+    }
+  ],
+  "end": {
+    "power": "AC",
+    "relay": "ready",
+    "heartbeatAgeSeconds": 3.31,
+    "runner": "worker-1",
+    "checkedAt": 1798574623.3383648
+  },
+  "webkit": "26.0",
+  "playwright": "1.58.2",
+  "checks": 61
+}
