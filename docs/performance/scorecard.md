@@ -17,6 +17,8 @@ Use the linked PRs for sample counts, methodology and original measurements. Eac
 
 ## Controlled native comparison
 
+[PR #249](https://github.com/open-cli-collective/Retune/pull/249) compares `a0cc4e6b` and `3e2692a7` using the same eleven actions at both library sizes.
+
 With 50,000 tracks, median combined wait fell **48.6%**, from **1,773.6 to 911.7 ms** across 20 alternating pairs of `a0cc4e6b` and `3e2692a7`. The combined p95 fell from 1,888.1 to 945.6 ms. Summing only the ten actions after launch within each trial gives medians of 1,221.4 and 546.5 ms, a 55.3% reduction. The playlist and review queue stayed at 4,100 entries and 8,000 batches. See the [50,000-track results](native-50k-v1.md), [samples](native-50k-v1.json) and [controls](methodology.md#scaling-the-library-to-50000-tracks).
 
 ### 4,000-track baseline
