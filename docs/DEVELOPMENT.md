@@ -105,8 +105,9 @@ macro yet, choose `Pseudo (en-XA)` in the preferences of a development build.
 Texts of the menus, native dialogs and window titles are in
 `src-tauri/i18n/<language>/retune_desktop.ftl`. A test fails if a language lacks one.
 
-A new language needs these two files, one line in `languages` in `src/language.ts` and
-its tag in `LANGUAGES` in `src-tauri/src/language.rs`. Tests fail if one is missing.
+A new language needs these two files, one line in `languages` in `src/language.ts`, and
+its tag in `LANGUAGES` in `src-tauri/src/language.rs` and in `src-tauri/Info.plist`, for
+the dialogs of macOS. Tests fail if one is missing.
 
 Retroamp's texts are in `prototypes/retroamp/i18n/<language>/retroamp.ftl`.
 

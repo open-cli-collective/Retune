@@ -177,6 +177,15 @@ mod tests {
     }
 
     #[test]
+    fn macos_knows_every_language() {
+        let declared: Vec<_> = include_str!("../Info.plist")
+            .split("<string>")
+            .filter_map(|rest| Some(rest.split_once("</string>")?.0))
+            .collect();
+        assert_eq!(declared, LANGUAGES);
+    }
+
+    #[test]
     fn values_and_the_platform_reach_the_texts() {
         let texts = texts(&Shown::Language(ENGLISH));
         let about = i18n_embed_fl::fl!(texts, "about-text", version = "1.2");
