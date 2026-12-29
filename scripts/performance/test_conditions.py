@@ -8,7 +8,7 @@ class ConditionsTest(unittest.TestCase):
     def setUp(self):
         self.responses = {
             "pmset": "Now drawing from 'AC Power'",
-            "ps": "/usr/bin/login",
+            "ps": "0.0 /usr/bin/login",
             "tart": '[{"Source":"local","Name":"mac-relay-abcdef012345","Running":true}]',
             "gh": '{"runners":[{"name":"mac-relay-abcdef012345","status":"online","busy":false}]}',
         }
@@ -30,7 +30,7 @@ class ConditionsTest(unittest.TestCase):
 
     def test_power_or_build_change_during_run(self):
         guard = c.Guard()
-        for key, value in [("pmset", "Battery Power"), ("ps", "/bin/rustc"), ("ps", "Runner.Worker")]:
+        for key, value in [("pmset", "Battery Power"), ("ps", "0.0 /bin/rustc"), ("ps", "0.0 Runner.Worker")]:
             with patch.dict(self.responses, {key: value}):
                 self.assertRaises(c.UnsafeRun, guard.verify)
         self.status.read_text.return_value = "Building · org"
@@ -59,3 +59,9 @@ class ConditionsTest(unittest.TestCase):
         self.assertIsNone(guard.first["runner"])
         self.status.read_text.return_value = "Ready · macOS 15 arm64"
         self.assertRaises(c.UnsafeRun, guard.verify)
+
+    def test_busy_guest_and_indexer(self):
+        self.responses["ps"] = "65.0 /path with spaces/com.apple.Virtualization.VirtualMachine"
+        guard = c.Guard()
+        self.responses["ps"] += "\n11.0 /usr/bin/mds"
+        self.assertRaisesRegex(c.UnsafeRun, "Spotlight", guard.verify)

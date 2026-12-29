@@ -35,8 +35,21 @@ def local():
     paused = status == "Paused"
     if not paused and (not status.startswith("Ready ·") or not 0 <= age <= 30):
         raise UnsafeRun("Mac Relay busy, offline or stale")
-    commands = output("ps", "-axo", "comm=").splitlines()
-    active = BUILDERS.intersection(Path(s.strip()).name for s in commands)
+    active = set()
+    background = 0.0
+    for line in output("ps", "-axo", "pcpu=,comm=").splitlines():
+        try:
+            cpu, command = line.split(maxsplit=1)
+            percent = float(cpu)
+        except ValueError as error:
+            raise UnsafeRun("Cannot read process usage") from error
+        name = Path(command).name
+        if name in BUILDERS:
+            active.add(name)
+        if name in ("com.apple.Virtualization.VirtualMachine", "mds", "mds_stores", "mdworker_shared"):
+            background += percent
+    if background >= 75:
+        raise UnsafeRun(f"VM and Spotlight CPU busy ({background:.1f}% of one core)")
     if active:
         raise UnsafeRun("Background work detected: " + ", ".join(sorted(active)))
     if paused:
