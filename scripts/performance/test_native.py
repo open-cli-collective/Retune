@@ -108,3 +108,8 @@ class NativeTest(unittest.TestCase):
         data["provisional"] = {"reason": "Indexer active."}
         self.assertIn("**Provisional.** Indexer active.", summarize(data))
         self.assertIn("Combined wait | 111.0 | 111.0", report)
+
+    def test_legacy_native_samples_include_combined_wait(self):
+        data = json.loads((ROOT / "docs/performance/native-v1.json").read_text())
+        self.assertNotIn("tracks", data)
+        self.assertIn("Combined wait | 1395.9 | 857.8 | 38.5%", summarize(data))

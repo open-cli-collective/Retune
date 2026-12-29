@@ -17,3 +17,6 @@ Release builds with real IPC and isolated fixtures. Timings in ms include a fram
 | Open Last.fm queue | 189.6 | 159.0 | 16.2% | 197.7 | 164.4 |
 | Filter review queue | 131.0 | 34.0 | 74.0% | 132.0 | 38.0 |
 | Clear review filter | 132.0 | 32.0 | 75.8% | 133.0 | 33.0 |
+| Combined wait | 1395.9 | 857.8 | 38.5% | 1426.3 | 888.1 |
+
+Combined wait sums the 11 measured intervals per launch before computing percentiles. It excludes the settling delays between actions.

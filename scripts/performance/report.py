@@ -60,7 +60,7 @@ def summarize(data):
         platform = "Tauri"
         if "tracks" in data:
             platform += f" · {data['tracks']:,} tracks"
-            actions = {**actions, None: "Combined wait"}
+        actions = {**actions, None: "Combined wait"}
         note = ("Release builds with real IPC and isolated fixtures. Timings in ms include "
                 "a frame after the expected UI state. Playback measures the control change.")
     elif before["fixture"] != after["fixture"]:
