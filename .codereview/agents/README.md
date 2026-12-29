@@ -16,6 +16,7 @@ base-branch agents; validate this catalog locally before merging it.
 | frontend/performance | WebView work before feedback, subscriptions, client requests, rendering and idle activity |
 | rust/performance | Backend work per action, contention, allocation lifetime, playback, platform differences and incremental persistence |
 | docs/accuracy | Documentation, agent instructions, reviewer prompts and screenshots: false claims, failing instructions, duplicated facts, private data |
+| i18n/new-language | A new language in either player: untranslated texts, regional tags, plurals, menus, fonts and line breaks that no test checks |
 | build/ci-release | Workflows, actions, scripts, packaging and build configuration: release safety, credentials, and checks that stop checking |
 
 `cr` withholds its approval when a changed file matches no reviewer, so every
