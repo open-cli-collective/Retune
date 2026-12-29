@@ -1,0 +1,32 @@
+import unittest
+
+from report import ACTIONS, summarize
+from run import order
+
+
+def example(n):
+    data = {"schema": 1, "webkit": "26", "machine": "Mac", "macOS": "26",
+            "builds": {k: {"commit": k, "fixture": "identical"} for k in order(0)},
+            "pairs": []}
+    for key in ("start", "end"):
+        data[key] = {"power": "AC", "relay": "paused", "runner": None}
+    for i in range(n):
+        data["pairs"].append({k: {"webkit": "26", "durations": dict.fromkeys(
+            ACTIONS, (i+1) * (2 if k == "before" else 1))} for k in order(i)})
+    return data
+
+
+class ReportTest(unittest.TestCase):
+    def test_median_and_nearest_rank(self):
+        self.assertIn("21.0 | 10.5 | 50.0% | 38.0 | 19.0", summarize(example(20)))
+        self.assertIn("Pilot only", summarize(example(4)))
+
+    def test_refuse_different_workloads(self):
+        data = example(2)
+        data["pairs"][1]["before"]["durations"].pop("search")
+        self.assertRaises(ValueError, summarize, data)
+
+    def test_refuse_invalid_duration(self):
+        data = example(2)
+        data["pairs"][1]["before"]["durations"]["clear"] = float("nan")
+        self.assertRaises(ValueError, summarize, data)

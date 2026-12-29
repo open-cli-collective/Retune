@@ -1,0 +1,53 @@
+"""Render a verified, balanced WebKit comparison as Markdown."""
+import json
+import math
+from pathlib import Path
+from statistics import median
+import sys
+
+from run import order
+
+ACTIONS = {"search": "Library search", "clear": "Clear library search",
+           "importFilter": "Filter review queue", "importClear": "Clear review filter"}
+
+
+def summarize(data):
+    pairs = data["pairs"]
+    if data["schema"] != 1 or not pairs or len(pairs) % 2:
+        raise ValueError("Expected an even number of complete pairs")
+    for boundary in ("start", "end"):
+        status = data[boundary]
+        if (status["power"] != "AC" or status["relay"] not in ("ready", "paused")
+                or status["runner"] != data["start"]["runner"]):
+            raise ValueError("Unverified environment")
+    for i, pair in enumerate(pairs):
+        if tuple(pair) != order(i):
+            raise ValueError("Missing arm or wrong trial order")
+        for sample in pair.values():
+            if sample["webkit"] != data["webkit"] or sample["durations"].keys() != ACTIONS.keys():
+                raise ValueError("Changed browser or workload")
+            if not all(math.isfinite(v) and v > 0 for v in sample["durations"].values()):
+                raise ValueError("Invalid duration")
+
+    before, after = (data["builds"][arm] for arm in order(0))
+    if before["fixture"] != after["fixture"]:
+        raise ValueError("Fixture mismatch")
+    lines = ["# Retune WebKit comparison", "",
+             f"`{before['commit'][:8]}` → `{after['commit'][:8]}` · {len(pairs)} alternating pairs · "
+             f"WebKit {data['webkit']} · {data['machine']} · macOS {data['macOS']}", "",
+             "Synthetic input to the animation frame after the expected rows appeared, in ms. "
+             "The browser uses simulated IPC. Negative savings indicate slower responses.", "",
+             "| Action | Before p50 | After p50 | Saved | Before p95 | After p95 |",
+             "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    for key, name in ACTIONS.items():
+        arms = [sorted(p[arm]["durations"][key] for p in pairs) for arm in order(0)]
+        a, b = map(median, arms)
+        tails = [f"{v[math.ceil(.95 * len(v)) - 1]:.1f}" if len(v) >= 20 else "—" for v in arms]
+        lines.append(f"| {name} | {a:.1f} | {b:.1f} | {(1-b/a):.1%} | {tails[0]} | {tails[1]} |")
+    if len(pairs) < 20:
+        lines.extend(["", "Pilot only. Fewer than 20 pairs, so p95 is omitted."])
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    print(summarize(json.loads(Path(sys.argv[1]).read_text())), end="")
