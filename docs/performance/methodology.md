@@ -83,6 +83,12 @@ outside the scorecard's fixed interaction totals.
 
 ## Native desktop comparison
 
+The [first native run](native-v1.md) used harness `64cb8e95`. All 101 checks
+passed across 20 alternating pairs on AC with the same idle runner. Main and
+importer viewports were 1120 × 688 and 1320 × 808. The [samples](native-v1.json)
+replace the temporary runner name with `worker-1`. Reproduce the table with
+`python3 scripts/performance/report.py docs/performance/native-v1.json`.
+
 Use a macOS desktop session with English UI, a working audio device and the
 [desktop build prerequisites](../DEVELOPMENT.md). Allow the test windows to
 stay visible and the session unlocked. The timed runner checks the active

@@ -15,6 +15,12 @@ Each total counts **one of each action** in its section's first table. These are
 
 Use the linked PRs for sample counts, methodology and original measurements. Each row starts with its earliest comparable baseline. Later measurements replace earlier endpoints only for the same operation. The totals exclude component costs, alternate configurations and repeated measurements below the action tables. Percent saved is `100 × (before − after) / before`.
 
+## Controlled native comparison
+
+From `a0cc4e6b` to `3e2692a7`, the median combined wait for 11 actions fell from **1,395.9 to 857.8 ms (38.5%)** across 20 alternating pairs. Each launch contributes one sum of the 11 measured intervals, excluding settling delays. This gives each action one occurrence, so the result depends on this particular mix. It stays separate from historical totals.
+
+Library search fell from 120.5 to 52 ms and Last.fm filtering from 131 to 34 ms. Playlist opening was flat, with a median paired difference of zero and p95 of 50 ms on both revisions. Playback ends at the Pause control. See the [native results](native-v1.md), [samples](native-v1.json) and [methodology](methodology.md#native-desktop-comparison).
+
 ## Controlled WebKit comparison
 
 Across 20 alternating pairs from `a0cc4e6b` to `3e2692a7`, median library search fell from **116 to 34 ms** and Last.fm review filtering fell from **132 to 32 ms**. These synthetic tests use simulated IPC and are excluded from the historical totals. See the [four actions and p95 results](webkit-search-v1.md), [samples](webkit-search-v1.json) and [methodology](methodology.md).
