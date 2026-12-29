@@ -1,0 +1,50 @@
+import unittest
+from unittest.mock import patch
+
+import conditions as c
+
+
+class ConditionsTest(unittest.TestCase):
+    def setUp(self):
+        self.responses = {
+            "pmset": "Now drawing from 'AC Power'",
+            "ps": "/usr/bin/login",
+            "tart": "local mac-relay-abcdef012345 100 GB running ",
+            "gh": '{"runners":[{"name":"mac-relay-abcdef012345","status":"online","busy":false}]}',
+        }
+        self.now = 100
+        self.enterContext(patch.object(c.platform, "system", return_value="Darwin"))
+        self.enterContext(patch.object(c.time, "time", side_effect=lambda: self.now))
+        self.status = self.enterContext(patch.object(c, "STATUS"))
+        self.status.read_text.return_value = "Ready · macOS 15 arm64"
+        self.status.stat.return_value.st_mtime = self.now
+        self.enterContext(patch.object(c, "output", side_effect=lambda name, *args: self.responses[name]))
+
+    def test_ready_only_with_live_confirmation(self):
+        self.assertEqual(c.check()["runner"], "mac-relay-abcdef012345")
+        for response in ("{}", "bad", self.responses["gh"].replace("false", "true"),
+                         self.responses["gh"].replace("online", "offline"),
+                         self.responses["gh"].replace("abc", "bbb")):
+            with self.subTest(response=response), patch.dict(self.responses, gh=response):
+                self.assertRaises(c.UnsafeRun, c.check)
+
+    def test_power_or_build_change_during_run(self):
+        guard = c.Guard()
+        for key, value in [("pmset", "Battery Power"), ("ps", "/bin/rustc"), ("ps", "Runner.Worker")]:
+            with patch.dict(self.responses, {key: value}):
+                self.assertRaises(c.UnsafeRun, guard.verify)
+        self.status.read_text.return_value = "Building · org"
+        self.assertRaises(c.UnsafeRun, guard.verify)
+
+    def test_stale_status_and_monitoring_gap(self):
+        guard = c.Guard()
+        self.now += 31
+        self.assertRaises(c.UnsafeRun, c.check)
+        self.status.stat.return_value.st_mtime = self.now
+        self.assertRaises(c.UnsafeRun, guard.verify)
+
+    def test_replaced_runner_invalidates_pair(self):
+        guard = c.Guard()
+        for key in ("tart", "gh"):
+            self.responses[key] = self.responses[key].replace("abc", "bbb")
+        self.assertRaises(c.UnsafeRun, guard.verify, boundary=True)
