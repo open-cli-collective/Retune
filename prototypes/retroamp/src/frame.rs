@@ -12,6 +12,7 @@ use gpui::{
     prelude::*, px, size, App, Bounds, Context, Decorations, Div, FocusHandle, KeyDownEvent,
     MouseButton, Pixels, SharedString, Size, Stateful, Task, Window, WindowHandle,
 };
+use std::time::Duration;
 
 pub struct Side<T> {
     pub window: Option<WindowHandle<T>>,
@@ -42,6 +43,27 @@ pub fn fills(window: &Window) -> bool {
 pub fn restored(filled: &mut bool, window: &Window) -> bool {
     let fills = fills(window);
     std::mem::replace(filled, fills) && !fills
+}
+
+/// Gives a restored window its own size. Not during the call that tells the
+/// size, which would miss the new one, and then once more: Sway asks for the
+/// earlier size twice.
+pub fn resize_restored<T: 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    resize: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    cx.spawn_in(window, async move |this, cx| {
+        for wait in [Duration::ZERO, Duration::from_millis(200)] {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !fills(window) {
+                    resize(this, window, cx);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 impl Player {

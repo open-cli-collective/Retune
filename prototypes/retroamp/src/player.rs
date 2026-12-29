@@ -173,11 +173,7 @@ impl Player {
             this.with_pair(if resized { Pair::fit } else { Pair::settle }, cx);
             this.moved(cx);
             if frame::restored(&mut this.filled, window) {
-                // Not during the call that tells the size, which would miss the new one.
-                cx.spawn_in(window, async move |this, cx| {
-                    let _ = this.update_in(cx, |this, window, cx| this.fit(window, cx));
-                })
-                .detach();
+                frame::resize_restored(window, cx, |this, window, cx| this.fit(window, cx));
             }
         })
         .detach();

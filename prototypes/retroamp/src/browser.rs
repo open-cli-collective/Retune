@@ -282,11 +282,7 @@ impl Browser {
             this.fit(window.viewport_size());
             if frame::restored(&mut this.filled, window) {
                 let before = this.size;
-                // Not during the call that tells the size, which would miss the new one.
-                cx.spawn_in(window, async move |this, cx| {
-                    let _ = this.update_in(cx, |_, window, _| window.resize(before));
-                })
-                .detach();
+                frame::resize_restored(window, cx, move |_, window, _| window.resize(before));
             } else if !this.filled {
                 this.size = window.bounds().size;
             }
