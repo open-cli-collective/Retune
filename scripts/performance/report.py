@@ -15,16 +15,26 @@ def summarize(data):
     pairs = data["pairs"]
     if data["schema"] != 1 or not pairs or len(pairs) % 2:
         raise ValueError("Expected an even number of complete pairs")
-    for boundary in ("start", "end"):
-        status = data[boundary]
-        if (status["power"] != "AC" or status["relay"] not in ("ready", "paused")
-                or status["runner"] != data["start"]["runner"]):
+
+    def verify(status):
+        runner = status["runner"]
+        paused = status["relay"] == "paused" and runner is None
+        ready = (status["relay"] == "ready" and bool(runner)
+                 and 0 <= status["heartbeatAgeSeconds"] <= 30)
+        if status["power"] != "AC" or not (ready or paused) or runner != data["start"]["runner"]:
             raise ValueError("Unverified environment")
+
+    verify(data["start"])
+    verify(data["end"])
+    if data["checks"] < 1 + 3 * len(pairs):
+        raise ValueError("Missing trial checks")
     for i, pair in enumerate(pairs):
         if tuple(pair) != order(i):
             raise ValueError("Missing arm or wrong trial order")
         for sample in pair.values():
-            if sample["webkit"] != data["webkit"] or sample["durations"].keys() != ACTIONS.keys():
+            verify(sample["conditions"])
+            if (sample["webkit"] != data["webkit"] or sample["playwright"] != data["playwright"]
+                    or sample["durations"].keys() != ACTIONS.keys()):
                 raise ValueError("Changed browser or workload")
             if not all(math.isfinite(v) and v > 0 for v in sample["durations"].values()):
                 raise ValueError("Invalid duration")
