@@ -36,7 +36,15 @@ def offline(app):
     replace(api, "https://ws.audioscrobbler.com/2.0/", "fixture://offline")
 
 
-def instrument(app):
+def probe_source(count):
+    template = PROBE.read_text()
+    marker = "const librarySize = 4000"
+    if template.count(marker) != 1 or count not in (4000, 50000):
+        raise ValueError("Unsupported native workload")
+    return template.replace(marker, f"const librarySize = {count}").encode()
+
+
+def instrument(app, count):
     offline(app)
     tauri = app / "src-tauri"
     config = tauri / "tauri.conf.json"
@@ -60,7 +68,7 @@ def instrument(app):
                 'std::path::PathBuf::from(std::env::var_os("RETUNE_DATA_DIR").unwrap())')
     elif "data_folder(&context.config().identifier)" not in lib.read_text():
         raise ValueError("Unrecognized data directory selection")
-    shutil.copyfile(PROBE, app / "performance/native-probe.js")
+    (app / "performance/native-probe.js").write_bytes(probe_source(count))
 
 
 def compile_app(source, target, binary):
@@ -81,8 +89,9 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(directory, refs):
+def prepare(directory, refs, count):
     directory.mkdir()
+    seed(directory / "com.rianjs.retune.performance", count)
     commits = {}
     for arm, ref in refs.items():
         commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
@@ -90,27 +99,27 @@ def prepare(directory, refs):
         source.mkdir()
         subprocess.run(["tar", "-xf", "-"], input=git("archive", commit), cwd=source, check=True)
         app = source / "apps/desktop"
-        instrument(app)
+        instrument(app, count)
         subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--ignore-scripts"], cwd=app, check=True)
         binary = directory / (arm + ".bin")
         compile_app(source, directory / "target", binary)
         commits[arm] = commit
-    seed(directory / "com.rianjs.retune.performance")
-    manifest(directory, commits)
+    manifest(directory, commits, count)
 
 
-def manifest(directory, commits):
+def manifest(directory, commits, count):
     builds = {}
     for arm, commit in commits.items():
         source = directory / arm
         app = source / "apps/desktop"
         binary = directory / (arm + ".bin")
-        if sha(app / "performance/native-probe.js") != sha(PROBE):
+        if (app / "performance/native-probe.js").read_bytes() != probe_source(count):
             raise ValueError("Probe mismatch")
         builds[arm] = dict(commit=commit, binary=sha(binary), lock=sha(source / "Cargo.lock"),
                            npm=sha(app / "package-lock.json"))
     metadata = dict(builds=builds, fixture=digest(directory / "com.rianjs.retune.performance"),
-                    audio=sha(directory / "media/silence.wav"), probe=sha(PROBE),
+                    audio=sha(directory / "media/silence.wav"), tracks=count,
+                    probe=hashlib.sha256(probe_source(count)).hexdigest(),
                     rust=subprocess.check_output(["rustc", "-V"], text=True).strip())
     (directory / "native.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
@@ -135,14 +144,20 @@ def review_queue(count):
                 decisions={}, pageOptions={}, countModes={}, searchTerms=False)
 
 
-def seed(fixture):
+def seed(fixture, count):
     subprocess.run([sys.executable, ROOT / "apps/desktop/performance/native_fixture.py",
-                    "--data-dir", fixture, "--media-dir", fixture.parent / "media"], check=True)
+                    "--count", str(count), "--data-dir", fixture, "--media-dir", fixture.parent / "media"], check=True)
     file = fixture / "library.json"
     library = json.loads(file.read_text())
     for index, track in enumerate(library["library"]["tracks"]):
-        track["play_count"] = 4000 - index
+        track["play_count"] = count - index
     file.write_text(json.dumps(library))
+    playlists = fixture / "playlists.json"
+    data = json.loads(playlists.read_text())
+    playlist = data["playlists"][0]
+    playlist["tracks"] = playlist["tracks"][:4000] + playlist["tracks"][:100]
+    playlist["track_count"] = len(playlist["tracks"])
+    playlists.write_text(json.dumps(data))
     (fixture / "dev-lastfm-session.json").write_text(json.dumps(dict(username="study", key="fixture-only")))
     (fixture / "lastfm-import.json").write_text(json.dumps(review_queue(8000)))
 
@@ -152,5 +167,6 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--before", default=BASE)
     parser.add_argument("--after", default="3e2692a7")
+    parser.add_argument("--tracks", type=int, choices=(4000, 50000), default=4000)
     args = parser.parse_args()
-    prepare(args.directory.resolve(), dict(before=args.before, after=args.after))
+    prepare(args.directory.resolve(), dict(before=args.before, after=args.after), args.tracks)

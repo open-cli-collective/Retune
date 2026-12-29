@@ -4,13 +4,21 @@ from queue import Queue
 import unittest
 from unittest.mock import Mock, patch
 
-from native_build import review_queue
+from native_build import probe_source, review_queue
 from native_run import capture, check, require_desktop, UnsafeRun
 from report import NATIVE, summarize
 from test_report import example
 
 
 class NativeTest(unittest.TestCase):
+    def test_library_size_changes_only_expected_count(self):
+        small = probe_source(4000)
+        large = probe_source(50000)
+        self.assertEqual(small.replace(b"librarySize = 4000", b"librarySize = 50000"), large)
+        self.assertNotEqual(small, large)
+        self.assertIn(b'aria-setsize="4100"', large)
+        self.assertRaises(ValueError, probe_source, 5000)
+
     def test_batches_reference_unique_sources(self):
         fixture = review_queue(8000)
         ids = [b["sourceIds"][0] for b in fixture["batches"]]

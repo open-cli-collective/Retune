@@ -5,7 +5,8 @@ const report = value => invoke('study_record', {value})
 const $ = selector => document.querySelector(selector)
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
 const settle = () => new Promise(resolve => setTimeout(resolve, 300))
-const library = () => $('[data-track-id][aria-posinset="1"][aria-setsize="4000"]')
+const librarySize = 4000
+const library = () => $(`[data-track-id][aria-posinset="1"][aria-setsize="${librarySize}"]`)
 const queue = () => $('[data-import-nav="queue"]')?.ariaLabel?.replaceAll(',', '') || ''
 const edit = (field, value) => {
   field.focus()
@@ -41,7 +42,7 @@ async function main() {
     () => $('[data-track-id="3124"][aria-setsize="1"]'))
   await measure('clear', () => search(''), library)
   const sort = () => $('.track-header [data-column="plays"]').click()
-  await measure('sort', sort, () => library()?.dataset.trackId === '4000')
+  await measure('sort', sort, () => library()?.dataset.trackId === String(librarySize))
   await measure('reverse', sort, () => library()?.dataset.trackId === '1')
   await measure('playlist', () => $('.playlist-row').click(),
     () => $('.playlist-track-row[aria-setsize="4100"][aria-posinset="1"]')?.ariaLabel.includes('Track 00000'))

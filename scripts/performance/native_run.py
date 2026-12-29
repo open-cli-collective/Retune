@@ -1,5 +1,6 @@
 """Alternate isolated Retune release processes under the Mac Relay guard."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from threading import Thread
 import time
 
 from conditions import Guard, UnsafeRun, output
-from native_build import PROBE, sha
+from native_build import probe_source, sha
 from prepare import digest
 from run import order
 from report import summarize
@@ -117,7 +118,8 @@ def trial(directory, arm, guard):
 
 def validate(directory):
     manifest = json.loads((directory / "native.json").read_text())
-    if manifest["fixture"] != digest(directory / "com.rianjs.retune.performance") or manifest["probe"] != sha(PROBE):
+    expected = hashlib.sha256(probe_source(manifest["tracks"])).hexdigest()
+    if manifest["fixture"] != digest(directory / "com.rianjs.retune.performance") or manifest["probe"] != expected:
         raise UnsafeRun("Fixture or probe changed")
     audio = directory / "media/silence.wav"
     if sha(audio) != manifest["audio"] or not audio.samefile(directory / "media/00000.wav"):
