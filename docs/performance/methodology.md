@@ -211,3 +211,35 @@ CPU is percent of one logical core. Footprint sums the supplied processes'
 physical footprints. Keep each process's samples to inspect retention and
 avoid interpreting the sum as unique allocations. Wakeups and disk bytes
 are counter differences. These metrics cannot establish watts or battery life.
+
+### Controlled idle, playback and pause
+
+Use a trusted revision that exposes the desktop playback commands and
+`services.player()`. The harness builds an isolated desktop executable with
+a synthetic 50,000-track library. The first mounted row signals readiness.
+A Rust command in the disposable build then waits on stdin between phases.
+The host plays a single silent local WAV through the normal desktop playback
+command and pauses it. This avoids driving hidden windows with a polling timer.
+Keep the chosen screen lock state constant for the whole run.
+
+```sh
+study=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="retune-", suffix=".noindex"))')
+python3 scripts/performance/sustain_build.py "$study/app" --revision HEAD
+clang -Wall -Wextra -Werror apps/desktop/performance/native-process.c -o "$study/probe"
+python3 scripts/performance/sustain.py "$study/app" "$study/probe" "$study/session.jsonl"
+python3 scripts/performance/sustain_report.py "$study/session.jsonl"
+```
+
+Each phase defaults to 15 seconds of warmup and 18 intervals of 10 seconds.
+The collector identifies one new WebContent, GPU and Networking process.
+It checks the group between phases and after the app exits. Keep other WebKit
+apps stable to avoid ambiguous attribution. Reject incomplete traces. Screen
+lock state and the webview's initial visibility are recorded separately.
+
+The extended macOS probe reads the kernel's cumulative per-process energy
+estimate when available. Mean attributed power in mW is the change in
+nanojoules divided by elapsed seconds and one million. This excludes costs
+outside the measured processes, such as display and audio hardware. The sum
+cannot predict whole-machine battery drain. Check for advancing counters on
+the target Mac before interpreting zero readings. Compare like workloads on
+the same hardware. Footprint peaks are sampled and can miss short spikes.

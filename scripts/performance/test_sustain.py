@@ -1,0 +1,46 @@
+import unittest
+from unittest.mock import patch
+
+from sustain import helpers
+from sustain_report import summarize
+
+
+def trace():
+    rows = [dict(event="start", samples=1), dict(event="roles", roles={"1":"Retune"})]
+    for i, phase in enumerate(("idle", "playing", "played", "paused", "done")):
+        rows.append(dict(event=phase, playing=phase in ("playing", "played"), position=0 if i < 2 else 10))
+        if phase in ("played", "done"):
+            continue
+        for index in (0, 1):
+            sample = dict(pid=1, startEpochMs=1, cpuNs=index*10000000, energyNj=index*3000000,
+                          interruptWakeups=index*4, diskReadBytes=0, diskWriteBytes=0,
+                          physicalFootprintBytes=2**20)
+            rows.append(dict(event="sample", phase=phase, index=index, processes={"1":sample},
+                             interval={"seconds":2} if index else None))
+    return [*rows, dict(event="complete")]
+
+
+class SustainTest(unittest.TestCase):
+    def test_units(self):
+        self.assertIn("| playing | Total | 0.500 | 2.00 | 1.500 | 1.0 / 1.0 / 1.0 |",
+                      summarize(trace()))
+
+    def test_incomplete_and_missing_sample(self):
+        self.assertRaises(ValueError, summarize, trace()[:-1])
+        rows = trace()
+        rows.pop(4)
+        self.assertRaises(ValueError, summarize, rows)
+
+    def test_paused_progress_and_pid_changes_invalidate(self):
+        rows = trace()
+        rows[-2]["position"] += 1
+        self.assertRaises(ValueError, summarize, rows)
+        rows = trace()
+        for row in rows:
+            if row.get("phase") == "paused":
+                row["processes"]["1"]["startEpochMs"] += 1
+        self.assertRaises(ValueError, summarize, rows)
+
+    @patch("sustain.output", return_value=" 1 /A B/com.apple.WebKit.GPU\n  2 /unrelated")
+    def test_helper_names(self, _):
+        self.assertEqual(helpers(), {1:"com.apple.WebKit.GPU"})

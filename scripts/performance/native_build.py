@@ -36,15 +36,15 @@ def offline(app):
     replace(api, "https://ws.audioscrobbler.com/2.0/", "fixture://offline")
 
 
-def probe_source(count):
-    template = PROBE.read_text()
+def probe_source(count, probe=PROBE):
+    template = probe.read_text()
     marker = "const librarySize = 4000"
     if template.count(marker) != 1 or count not in (4000, 50000):
         raise ValueError("Unsupported native workload")
     return template.replace(marker, f"const librarySize = {count}").encode()
 
 
-def instrument(app, count):
+def instrument(app, count, *, probe=PROBE, command=COMMAND):
     offline(app)
     tauri = app / "src-tauri"
     config = tauri / "tauri.conf.json"
@@ -61,14 +61,14 @@ def instrument(app, count):
     lib = tauri / "src/lib.rs"
     replace(lib, "tauri::generate_handler![", "tauri::generate_handler![study_record,")
     with lib.open("a") as stream:
-        stream.write(COMMAND)
+        stream.write(command)
     # The original build predates RETUNE_DATA_DIR. Both must use the same isolated path.
     if "app.path().app_data_dir()?" in lib.read_text():
         replace(lib, "app.path().app_data_dir()?",
                 'std::path::PathBuf::from(std::env::var_os("RETUNE_DATA_DIR").unwrap())')
     elif "data_folder(&context.config().identifier)" not in lib.read_text():
         raise ValueError("Unrecognized data directory selection")
-    (app / "performance/native-probe.js").write_bytes(probe_source(count))
+    (app / "performance/native-probe.js").write_bytes(probe_source(count, probe))
 
 
 def compile_app(source, target, binary):
