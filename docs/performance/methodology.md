@@ -27,7 +27,10 @@ python3 scripts/performance/conditions.py
 - AC must be connected. A ready relay needs a recent local heartbeat, a running
   Tart VM and a matching GitHub runner that is online with `busy=false`. A paused
   relay must have no running relay VM. Unknown or transitional states fail closed.
-- The guard rejects detected compiler and runner processes. It checks local
+- The guard rejects detected compiler and runner processes. For native trials
+  it also rejects combined Apple VM and Spotlight activity at or above 75% of
+  one CPU core. This additional check now applies to browser runs as well.
+  It checks local
   conditions at most five seconds apart during long trials, rechecks the runner
   at trial boundaries and every 30 seconds during extended sampling, and rejects
   monitoring gaps above 20 seconds. A different VM invalidates a run.
@@ -77,6 +80,61 @@ response on newer revisions and is excluded until a comparable harness exists.
 The report gives medians and nearest-rank p95 for at least 20 pairs. Preserve
 the raw JSON and the harness revision alongside the report. Keep these figures
 outside the scorecard's fixed interaction totals.
+
+## Native desktop comparison
+
+Use a macOS desktop session with English UI, a working audio device and the
+[desktop build prerequisites](../DEVELOPMENT.md). Allow the test windows to
+stay visible. Each launch brings the main window and then the Last.fm window
+forward. Keep the same screen, scale and refresh rate. Avoid interacting with
+the test windows. The generated WAV contains silence.
+
+```sh
+study=$(mktemp -d)
+python3 scripts/performance/native_build.py "$study/native" --after 3e2692a7
+python3 scripts/performance/native_run.py "$study/native" --check
+python3 scripts/performance/conditions.py
+python3 scripts/performance/native_run.py "$study/native" "$study/native.json" --pairs 20
+python3 scripts/performance/report.py "$study/native.json" > "$study/native.md"
+```
+
+Builds use each Git archive's locked npm and Cargo dependencies, Vite's
+native probe entry and the release desktop executable with Tauri's custom
+protocol and development credential store. The script only instruments the
+archives. It isolates the app identifier, adds a command for reporting
+observations over stdout and teaches the original build to honor the same
+`RETUNE_DATA_DIR` override as the current build. Both use real application
+commands, Rust services and a fresh copy of the same persisted files per
+launch. The untimed `--check` exercises both windows without recording
+durations. Use the guarded runner for all timed comparisons.
+
+Both builds have a synthetic Last.fm session matching the queue owner. The
+archived Last.fm API endpoint uses an unsupported URL scheme to prevent
+outbound requests. Each source has a saved empty match result so opening
+the first batch needs no Spotify search. There are no Spotify credentials.
+This covers local review and filtering. It excludes provider response time,
+new matching, remote sync and streaming.
+
+Each arm starts a new process with 4,000 tracks, descending play counts, a
+4,100-entry playlist including 100 repeats and a saved version 2 review
+session with 8,000 single-source batches. The OS file cache may be warm.
+These are first opens of the supplied files. The run doesn't accumulate
+application indexes across launches.
+
+- Launch spans the host's call to start the executable through receipt of
+  the first library row with the correct total. It excludes Launch Services.
+- The main window searches for `Track 03123`, verifies the unique result
+  (ID 3124), clears, sorts by plays in both directions, opens the playlist,
+  returns to the library and double-clicks the first track. Playback ends
+  timing at the Pause control. This does not establish first audible output.
+- Opening the importer spans a host marker immediately before the open
+  command through receipt of the queue count in the second window. Both
+  cross-window and launch figures include the reporting overhead.
+- The importer filters for `Batch 8000`, checks for a single matching batch
+  and clears the filter. Within-window actions use synthetic DOM events
+  after 300 ms of settling. The probe waits one animation frame after
+  observing the expected state and checks it again. Physical display and
+  hardware input latency remain outside the measurement.
 
 ## Long-running process traces
 
