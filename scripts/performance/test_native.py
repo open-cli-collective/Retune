@@ -75,3 +75,14 @@ class NativeTest(unittest.TestCase):
         self.assertRaises(UnsafeRun, require_desktop)
         output.return_value = plistlib.dumps({"IOConsoleUsers": []}).decode()
         self.assertRaises(UnsafeRun, require_desktop)
+
+    def test_combined_median_sums_each_launch_first(self):
+        data = dict(example(4), kind="native", tracks=50000, viewports={"main": [1120, 688]})
+        for index, pair in enumerate(data["pairs"]):
+            for sample in pair.values():
+                durations = dict.fromkeys(NATIVE, 1)
+                durations[list(NATIVE)[index]] = 101
+                sample.update(viewports=data["viewports"], durations=durations)
+        report = summarize(data)
+        self.assertIn("50,000 tracks", report)
+        self.assertIn("Combined wait | 111.0 | 111.0", report)

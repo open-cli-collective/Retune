@@ -58,6 +58,9 @@ def summarize(data):
     if native:
         title = "Retune native comparison"
         platform = "Tauri"
+        if "tracks" in data:
+            platform += f" · {data['tracks']:,} tracks"
+            actions = {**actions, None: "Combined wait"}
         note = ("Release builds with real IPC and isolated fixtures. Timings in ms include "
                 "a frame after the expected UI state. Playback measures the control change.")
     elif before["fixture"] != after["fixture"]:
@@ -73,10 +76,17 @@ def summarize(data):
              "| Action | Before p50 | After p50 | Saved | Before p95 | After p95 |",
              "| --- | ---: | ---: | ---: | ---: | ---: |"]
     for key, name in actions.items():
-        arms = [sorted(p[arm]["durations"][key] for p in pairs) for arm in order(0)]
+        def value(sample):
+            durations = sample["durations"]
+            return sum(durations.values()) if key is None else durations[key]
+
+        arms = [sorted(value(p[arm]) for p in pairs) for arm in order(0)]
         a, b = map(median, arms)
         tails = [f"{v[math.ceil(.95 * len(v)) - 1]:.1f}" if len(v) >= 20 else "—" for v in arms]
         lines.append(f"| {name} | {a:.1f} | {b:.1f} | {(1-b/a):.1%} | {tails[0]} | {tails[1]} |")
+    if None in actions:
+        lines.extend(["", "Combined wait sums the 11 measured intervals per launch before computing "
+                      "percentiles. It excludes the settling delays between actions."])
     if len(pairs) < 20:
         lines.extend(["", "Pilot only. Fewer than 20 pairs, so p95 is omitted."])
     return "\n".join(lines) + "\n"
