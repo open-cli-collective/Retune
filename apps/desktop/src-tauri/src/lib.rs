@@ -766,6 +766,7 @@ pub fn run() {
             library_commands::set_track_infos,
             main_events::subscribe_main_events,
             main_events::unsubscribe_main_events,
+            main_events::set_main_progress_visible,
             settings_commands::get_settings,
             settings_commands::open_preferences,
             settings_commands::audio_cache_usage,

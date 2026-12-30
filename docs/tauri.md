@@ -90,6 +90,13 @@ Spotify track URI and playing flag. The targeted `lastfm-import-playback` event
 publishes that same safe projection when either value changes; local file paths,
 external playback, and the rest of the private player state are omitted.
 
+The main window reports document visibility with `set_main_progress_visible`.
+Only the current subscription generation can change delivery. While hidden,
+the channel retains elapsed-only updates in the latest playback snapshot.
+It sends the position once on return unless a newer session change has
+already delivered it. Replacement subscribers start with normal delivery
+and receive the latest snapshot even if the previous window was hidden.
+
 ## Languages
 
 The frontend translates its own texts with Lingui. English is the source, and the

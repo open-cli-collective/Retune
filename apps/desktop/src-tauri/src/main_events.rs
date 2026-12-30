@@ -136,6 +136,8 @@ struct Subscription {
     channel: Option<(u64, Channel<MainEvent>)>,
     pending: VecDeque<MainEvent>,
     last_player: Option<PlayerStateEvent>,
+    progress_hidden: bool,
+    progress_pending: bool,
     importer_playback: ImporterPlayback,
 }
 
@@ -170,6 +172,8 @@ impl MainEventSink {
             .ok_or("main event subscription generation exhausted")?;
         let generation = subscription.generation;
         subscription.channel = Some((generation, channel));
+        subscription.progress_hidden = false;
+        subscription.progress_pending = false;
         let mut pending = std::mem::take(&mut subscription.pending);
         // Reattach even to a paused session. A queued update supersedes the
         // last successful delivery and keeps its original event ordering.
@@ -204,6 +208,20 @@ impl MainEventSink {
         }
     }
 
+    fn set_progress_visible(&self, generation: u64, visible: bool) -> tauri::Result<()> {
+        let mut subscription = self.0.lock().expect("main event sink mutex poisoned");
+        if subscription.channel.as_ref().map(|(id, _)| *id) != Some(generation) {
+            return Ok(());
+        }
+        subscription.progress_hidden = !visible;
+        if visible && subscription.progress_pending {
+            if let Some(player) = subscription.last_player.take() {
+                Self::send_locked(&mut subscription, MainEvent::PlayerState(player))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn send(&self, event: MainEvent) -> tauri::Result<()> {
         let mut subscription = self.0.lock().expect("main event sink mutex poisoned");
         Self::send_locked(&mut subscription, event)
@@ -214,6 +232,19 @@ impl MainEventSink {
             Self::retain_locked(subscription, event);
             return Ok(());
         };
+        if subscription.progress_hidden {
+            if let (MainEvent::PlayerState(next), Some(last)) =
+                (&event, &mut subscription.last_player)
+            {
+                // Keep the latest position for replay. Equality includes all other
+                // fields, including future additions to the playback session.
+                last.elapsed = next.elapsed;
+                if last == next {
+                    subscription.progress_pending = true;
+                    return Ok(());
+                }
+            }
+        }
         if let Err(error) = channel.send(event.clone()) {
             subscription.channel = None;
             Self::retain_locked(subscription, event);
@@ -221,6 +252,7 @@ impl MainEventSink {
         }
         if let MainEvent::PlayerState(player) = event {
             subscription.last_player = Some(player);
+            subscription.progress_pending = false;
         }
         Ok(())
     }
@@ -253,6 +285,18 @@ pub(crate) fn unsubscribe_main_events(state: tauri::State<'_, crate::AppState>, 
     state.main_events.unsubscribe(generation);
 }
 
+#[tauri::command]
+pub(crate) fn set_main_progress_visible(
+    state: tauri::State<'_, crate::AppState>,
+    generation: u64,
+    visible: bool,
+) -> Result<(), String> {
+    state
+        .main_events
+        .set_progress_visible(generation, visible)
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -267,6 +311,45 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })
+    }
+
+    #[test]
+    fn hidden_progress_replays_once_and_semantic_changes_supersede_it() {
+        let sink = MainEventSink::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let generation = sink.subscribe(counting_channel(count.clone())).unwrap();
+        let send = |elapsed, is_playing| {
+            sink.send(MainEvent::PlayerState(PlayerStateEvent {
+                elapsed,
+                is_playing,
+                ..PlayerStateEvent::default()
+            }))
+            .unwrap()
+        };
+        sink.set_progress_visible(generation, false).unwrap();
+        send(1, true);
+        send(2, true);
+        send(3, true);
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        sink.set_progress_visible(generation, true).unwrap();
+        sink.set_progress_visible(generation, true).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            sink.0.lock().unwrap().last_player.as_ref().unwrap().elapsed,
+            3
+        );
+        sink.set_progress_visible(generation, false).unwrap();
+        send(4, true);
+        send(5, false);
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+        sink.set_progress_visible(generation, true).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+        sink.set_progress_visible(generation, false).unwrap();
+        send(6, false);
+        sink.subscribe(counting_channel(count.clone())).unwrap();
+        sink.set_progress_visible(generation, false).unwrap();
+        send(7, false);
+        assert_eq!(count.load(Ordering::Relaxed), 5);
     }
 
     #[test]

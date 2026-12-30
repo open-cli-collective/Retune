@@ -19,6 +19,7 @@ permissions = [
   "allow-set-track-infos",
   "allow-subscribe-main-events",
   "allow-unsubscribe-main-events",
+  "allow-set-main-progress-visible",
   "allow-get-settings",
   "allow-open-preferences",
   "allow-get-appearance",

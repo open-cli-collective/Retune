@@ -1,3 +1,4 @@
+import { documentVisible, subscribeDocumentVisibility } from './playbackProgress.ts'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { commandError, type UserMessage } from './messages.ts'
 import type { ImportSummary, PlaybackAuthorizationPrompt, PlayerState } from './types.ts'
@@ -45,6 +46,7 @@ type MainEventChannel = { onmessage: (event: MainEvent) => void }
 export function createMainEventSubscription(
   invoker: Invoker,
   createChannel: (handler: (event: MainEvent) => void) => MainEventChannel,
+  visibility?: { current: () => boolean; subscribe: (listener: () => void) => () => void },
 ) {
   let operations = Promise.resolve<unknown>(undefined)
   const enqueue = (operation: () => Promise<unknown>) => {
@@ -55,13 +57,26 @@ export function createMainEventSubscription(
     const channel = createChannel(handler)
     let generation: number | undefined
     let stopped = false
+    let stopVisibility: (() => void) | undefined
     void enqueue(async () => {
       generation = await invoker<number>('subscribe_main_events', { channel })
-      if (!stopped) onSubscribed?.()
+      if (stopped) return
+      if (visibility) {
+        const update = () => {
+          const visible = visibility.current()
+          void enqueue(async () => {
+            if (!stopped) await invoker<void>('set_main_progress_visible', { generation, visible })
+          }).catch(onError)
+        }
+        stopVisibility = visibility.subscribe(update)
+        if (!visibility.current()) update()
+      }
+      onSubscribed?.()
     }).catch(onError)
     return () => {
       if (stopped) return
       stopped = true
+      stopVisibility?.()
       void enqueue(async () => {
         if (generation !== undefined) {
           await invoker<void>('unsubscribe_main_events', { generation })
@@ -74,6 +89,7 @@ export function createMainEventSubscription(
 export const subscribeMainEvents = createMainEventSubscription(
   tauriInvoker,
   (handler) => new Channel<MainEvent>(handler),
+  { current: documentVisible, subscribe: subscribeDocumentVisibility },
 )
 
 export async function subscribeThenSnapshot<T>(

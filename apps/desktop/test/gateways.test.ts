@@ -158,6 +158,28 @@ test('main event dispatch is exhaustive over the tagged contract', () => {
   assert.deepEqual(received, ['spotify-sync-failed', 'spotifySyncError', 'operationRecovered', 'notice'])
 })
 
+test('main progress visibility follows the current subscription and stops on teardown', async () => {
+  const calls: unknown[] = []
+  let notify: (() => void) | undefined
+  let visible = false
+  const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
+    if (command === 'set_main_progress_visible') calls.push(args)
+    return 7 as T
+  }
+  const subscribe = createMainEventSubscription(invoke, onmessage => ({ onmessage }), {
+    current: () => visible,
+    subscribe: listener => { notify = listener; return () => { notify = undefined } },
+  })
+  const stop = subscribe(() => {}, assert.fail)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  visible = true
+  notify?.()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  stop()
+  assert.equal(notify, undefined)
+  assert.deepEqual(calls, [{ generation: 7, visible: false }, { generation: 7, visible: true }])
+})
+
 test('main event registration serializes StrictMode cleanup before replacement', async () => {
   const calls: string[] = []
   let generation = 0

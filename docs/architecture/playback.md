@@ -27,8 +27,10 @@ While the document is hidden, the player keeps the latest session for
 transport commands and importer requests. It defers publishing that session
 to React until the document becomes visible. The progress store also skips
 notifications and the title marquee pauses. On return, the UI reads the
-latest session and position without replaying intermediate changes. Native events, queue changes,
-audio, and listening bookkeeping continue normally.
+latest session and position without replaying intermediate changes. The
+desktop shell coalesces elapsed-only updates for the hidden main window.
+Transport changes, queue changes, media keys, importer events, audio and
+listening bookkeeping continue normally.
 
 The `retune_app::playback` module owns the controller and three execution
 paths: built-in Spotify playback, Spotify Connect, and local-file playback.
