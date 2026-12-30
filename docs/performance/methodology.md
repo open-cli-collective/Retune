@@ -243,3 +243,21 @@ outside the measured processes, such as display and audio hardware. The sum
 cannot predict whole-machine battery drain. Check for advancing counters on
 the target Mac before interpreting zero readings. Compare like workloads on
 the same hardware. Footprint peaks are sampled and can miss short spikes.
+
+#### Locked-screen baseline at 8efbcd25
+
+One AC-powered run with the relay ready passed 86 guard checks. The webview
+started hidden. With 50,000 tracks, use `--warmup 10 --interval 5 --samples 12`
+to repeat the one-minute observation per phase. Totals cover all four processes.
+
+| Phase | CPU (% of one core) | Wakeups/s | Attributed mW | Start / peak / end MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 0.006 | 0.89 | 0.011 | 206.9 / 206.9 / 202.9 |
+| Playing | 2.682 | 187.42 | 3.154 | 208.7 / 208.7 / 204.6 |
+| Paused | 1.874 | 262.54 | 2.047 | 204.5 / 204.5 / 204.5 |
+
+The desktop host accounted for 262.17 wakeups/s on pause. A separate
+diagnostic sample caught WebKit display refresh callbacks in the host while
+the file worker was parked. Compare visible and hidden windows before
+attributing the wakeups to a particular UI update. This short trace cannot
+establish long-term retention or behavior during Spotify streaming.
