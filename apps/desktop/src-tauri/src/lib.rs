@@ -889,6 +889,9 @@ pub fn run() {
             app.handle().plugin(
                 tauri_plugin_log::Builder::default()
                     .level(log::LevelFilter::Info)
+                    // One failed probe can log thousands of invalid MPEG headers.
+                    // Keep decoder errors and the player's final load failure.
+                    .level_for("symphonia_bundle_mp3::demuxer", log::LevelFilter::Error)
                     .max_file_size(5_000_000)
                     .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
                     .build(),

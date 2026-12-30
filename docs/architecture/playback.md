@@ -426,6 +426,14 @@ two blocks and the end of the file. This applies only when the measured
 throughput times the estimated round trip covers at least three eighths
 of a minimum block. Streaming reads keep the ordinary playback window.
 
+A single unavailable track advances the queue. After three consecutive
+Spotify failures the reducer stops on the failed track, keeps the queue, and
+reports a Spotify problem. Loading alone does not reset the count. Playback,
+a manual selection, a local-file failure or clearing the load state does.
+A key refusal can occur on an authenticated session. The generic unavailable
+event does not establish that signing in again will help. Desktop logs keep
+MP3 demuxer errors but omit its per-frame warnings during failed probes.
+
 The AP session and player have separate lifetimes. If the session becomes
 invalid, Retune leaves current playback alone. Before the next Spotify load or
 preload, it reconnects the session and installs it on the existing player,
