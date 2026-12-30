@@ -32,7 +32,11 @@ struct LoadIntent {
     session_retried: bool,
 }
 
+// Allow isolated catalog gaps without walking an entire queue during an outage.
+const MAX_SPOTIFY_FAILURES: u8 = 3;
+
 pub(super) struct EventReducer {
+    spotify_failures: u8,
     generation: u64,
     snapshot: Option<Snapshot>,
     queue_revision: u64,
@@ -67,6 +71,7 @@ pub(super) struct EventReducer {
 impl Default for EventReducer {
     fn default() -> Self {
         Self {
+            spotify_failures: 0,
             generation: 0,
             snapshot: None,
             queue_revision: 0,
@@ -194,6 +199,7 @@ impl EventReducer {
     }
 
     fn forget_loads(&mut self) {
+        self.spotify_failures = 0;
         self.pending.clear();
         self.current = None;
         self.latest_intent = None;
@@ -298,6 +304,7 @@ impl EventReducer {
     }
 
     pub(super) fn set_play(&mut self, intent: u64) {
+        self.spotify_failures = 0;
         self.play = intent;
     }
 
@@ -441,6 +448,7 @@ impl EventReducer {
                 ..
             } => {
                 if self.accepts(request_id, &uri) {
+                    self.spotify_failures = 0;
                     self.track_event(&uri, position_ms, true)
                 } else {
                     vec![]
@@ -520,6 +528,18 @@ impl EventReducer {
             } => {
                 if !self.accepts(request_id, &uri) {
                     return vec![];
+                }
+                if uri.starts_with("spotify:") {
+                    self.spotify_failures += 1;
+                    if self.spotify_failures >= MAX_SPOTIFY_FAILURES {
+                        self.stop();
+                        return vec![
+                            ReducerAction::Emit(self.state.clone()),
+                            ReducerAction::Error(MessageCode::SpotifyUnavailable.into()),
+                        ];
+                    }
+                } else {
+                    self.spotify_failures = 0;
                 }
                 let name = self
                     .track(&uri)
@@ -1224,6 +1244,41 @@ mod tests {
                 .as_slice(),
             [ReducerAction::Error(_), ReducerAction::Advance]
         ));
+    }
+
+    #[test]
+    fn consecutive_spotify_failures_stop_with_queue_intact() {
+        let mut reducer = reducer();
+        let failure = |request_id| NeutralEvent::Unavailable {
+            generation: 7,
+            request_id,
+            uri: "spotify:track:1".into(),
+        };
+        for id in 1..=7 {
+            bind(&mut reducer, "spotify:track:1", true, id);
+            if id == 3 {
+                reducer.set_play(2);
+            }
+            if id == 5 {
+                reducer.handle(NeutralEvent::Playing {
+                    generation: 7,
+                    request_id: id,
+                    uri: "spotify:track:1".into(),
+                    position_ms: 0,
+                });
+            }
+            assert!(reducer.handle(failure(id - 1)).is_empty());
+            let actions = reducer.handle(failure(id));
+            if id < 7 {
+                assert!(actions.contains(&ReducerAction::Advance));
+            } else {
+                assert!(
+                    matches!(actions.as_slice(), [ReducerAction::Emit(event), ReducerAction::Error(_)] if event.stopped)
+                );
+                assert_eq!(reducer.snapshot().unwrap().len(), 2);
+                assert!(reducer.handle(failure(id)).is_empty());
+            }
+        }
     }
 
     #[test]
