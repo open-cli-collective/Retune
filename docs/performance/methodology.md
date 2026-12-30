@@ -266,6 +266,55 @@ to repeat the one-minute observation per phase. Totals cover all four processes.
 
 The desktop host accounted for 262.17 wakeups/s on pause. A separate
 diagnostic sample caught WebKit display refresh callbacks in the host while
-the file worker was parked. Compare visible and hidden windows before
-attributing the wakeups to a particular UI update. This short trace cannot
-establish long-term retention or behavior during Spotify streaming.
+the file worker was parked. The follow-up below isolates the hidden rendering path.
+
+
+#### Hidden playback and pause
+
+Compare `8efbcd25` with `3905fafb` using the commands above and
+`--warmup 10 --interval 10 --samples 18`. The Mac was on AC with the
+screen locked and the webview hidden. Each accepted trace passed 176
+environment checks with the runner idle. Each row covers three minutes
+after warmup in one run per build, including transient spikes.
+
+| Phase | Build | CPU % | Interrupt wakeups/s | Attributed mW | Start / peak / end MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Idle | Before | 0.005 | 0.61 | 0.003 | 208.3 / 208.3 / 204.2 |
+| Idle | After | 0.005 | 0.61 | 0.003 | 207.5 / 207.5 / 203.5 |
+| Playing | Before | 2.558 | 188.92 | 2.483 | 209.1 / 209.1 / 204.4 |
+| Playing | After | 0.315 | 4.79 | 0.496 | 208.4 / 208.4 / 203.8 |
+| Paused | Before | 1.750 | 263.28 | 1.362 | 204.3 / 204.3 / 204.2 |
+| Paused | After | 0.004 | 0.49 | 0.002 | 203.6 / 203.6 / 203.5 |
+
+In short diagnostic builds, bypassing the React pause update alone reduced
+paused wakeups from 265.15/s to 1.33/s. With the actual render deferral
+(`b48ae6a5`), all three 20-second paused windows averaged 0.68/s.
+Playback still produced 187–190/s. Coalescing elapsed-only updates before
+delivery to the hidden webview addressed the remaining playback cost.
+
+The combined build held about 4.6 MiB more than its settled footprint for
+the first half of playback. WebKit GPU and content footprints fell during
+one interval that averaged 44 wakeups/s. In both builds, the group ended
+pause within 0.1 MiB of its own idle endpoint. The native host alone ended
+about 1 MiB above idle. This workload covers minutes of local playback.
+Visible windows, Spotify streaming and multi-hour retention need separate
+measurements.
+
+#### Visible-window follow-up
+
+A separate unlocked run of the combined build started with a visible
+document. With `--cycles 5 --warmup 6 --interval 4 --samples 2`, total
+footprints at the ends of the five playing windows were 364.8, 363.1,
+364.0, 363.8 and 364.4 MiB. Paused endpoints were 236.3, 236.3, 236.8,
+237.1 and 238.5 MiB. The first transition from playing to paused released
+119.1 MiB in the WebKit GPU process. The native process ended the first
+and last pauses at 81.8 MiB. WebContent grew from 133.5 to 135.7 MiB
+across those pauses. Five transitions cannot distinguish retained caches
+from a leak. Only initial visibility and continuous screen lock state
+were recorded, so foreground rates are exploratory.
+
+Forcing a separate layer on the progress row left the GPU footprint at
+132.0 MiB at the end of the first playing window. Bypassing playback
+updates in React in a diagnostic build kept it at 15.5 MiB through
+playback. This implicates the rendering path without identifying a single
+element. Both experiments were discarded.
