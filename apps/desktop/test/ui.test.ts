@@ -693,8 +693,7 @@ test('navigation preserves the native session without retaining a track array', 
   ]
   let state = reducer(initialState, {
     type: 'playerState',
-    player: { trackId: 2, uri: 'spotify:track:two', queueIndex: 1, queueLength: 2, elapsed: 0, isPlaying: true, external: false, name: 'Two', artist: null, album: null, durationSecs: 180, shuffle: false },
-    origin,
+    playing: { origin, trackId: 2, uri: 'spotify:track:two', queueIndex: 1, queueLength: 2, elapsed: 0, isPlaying: true, external: false, name: 'Two', artist: null, album: null, durationSecs: 180, shuffle: false },
   })
 
   for (const transition of transitions) {

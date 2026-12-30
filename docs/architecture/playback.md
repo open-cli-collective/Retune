@@ -23,9 +23,11 @@ this session directly. React keeps navigation origin separately and does
 not search or store a track array in the playing state. The frontend does not synthesize playback state: start requests
 accept only `spotify:` and `file:` URIs, and fixture or unknown URIs report an
 error before they can replace the active queue or origin.
-When the document is hidden, the presentation store retains native positions
-without notifying the transport and the title marquee pauses. On visibility
-restoration, subscribers read the latest position. Native events, queue changes,
+While the document is hidden, the player keeps the latest session for
+transport commands and importer requests. It defers publishing that session
+to React until the document becomes visible. The progress store also skips
+notifications and the title marquee pauses. On return, the UI reads the
+latest session and position without replaying intermediate changes. Native events, queue changes,
 audio, and listening bookkeeping continue normally.
 
 The `retune_app::playback` module owns the controller and three execution

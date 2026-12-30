@@ -85,13 +85,20 @@ function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): Pla
   return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, artist, album, durationSecs, enabled }
 }
 
-function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.Dispatch<Action>) {
+function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
   const [progress] = useState(createPlaybackProgress)
   const origin = useRef<PlaybackOrigin | undefined>(undefined)
   const playGeneration = useRef(0)
-  const playingRef = useRef(playing)
+  // Importer requests and shortcuts need the live session even while WebKit is hidden.
+  const playingRef = useRef<Playing | null>(null)
+  const deferred = useRef(false)
   const volumeTimer = useRef<number>(undefined)
-  playingRef.current = playing
+  useLayoutEffect(() => subscribeDocumentVisibility(() => {
+    if (documentVisible() && deferred.current) {
+      deferred.current = false
+      dispatch({ type: 'playerState', playing: playingRef.current })
+    }
+  }), [dispatch])
 
   const onState = useCallback((player: import('./types.ts').PlayerState) => {
     if (player.external) origin.current = undefined
@@ -99,7 +106,9 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
     const current = playingRef.current
     if (onlyPlaybackProgressChanged(current, player)
       && current?.origin === origin.current) return
-    dispatch({ type: 'playerState', player, origin: origin.current })
+    playingRef.current = player.trackId === null && !player.name ? null : { ...player, origin: origin.current }
+    deferred.current = !documentVisible()
+    if (!deferred.current) dispatch({ type: 'playerState', playing: playingRef.current })
   }, [dispatch, progress])
 
   const onAuthorizationRequired = useCallback(async () => {
@@ -261,7 +270,7 @@ function App() {
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
-  const player = usePlayer(state.connection.connected, state.playing, dispatch)
+  const player = usePlayer(state.connection.connected, dispatch)
 
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
     spotifyPlayRequested: player.playRequestedTrack,

@@ -394,10 +394,26 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => view.querySelector<HTMLButtonElement>('.transport-buttons .play-button')!.click())
     expect(play.textContent).toBe('▶Play')
     const other = importer.querySelector<HTMLButtonElement>('button[aria-label="Play Other Recording on Spotify"]')!
-    await act(async () => other.click())
-    expect(other.textContent).toBe('⏸Pause')
-    expect(play.textContent).toBe('▶Play')
-    expect(playback.uri).toBe('spotify:track:other')
+    // The hidden main window still routes importer toggles to the latest native session.
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      visibility.mockReturnValue('hidden')
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+      await act(async () => other.click())
+      expect(other.textContent).toBe('⏸Pause')
+      expect(play.textContent).toBe('▶Play')
+      expect(playback.uri).toBe('spotify:track:other')
+      await act(async () => other.click())
+      expect(playback.isPlaying).toBe(false)
+      expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(2)
+      expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Matched Recording')
+      visibility.mockReturnValue('visible')
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+      expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Other Recording')
+      expect(view.querySelector('.transport-buttons .play-button')?.getAttribute('aria-label')).toBe('Play')
+    } finally {
+      visibility.mockRestore()
+    }
     await act(async () => view.querySelector('[data-track-id="55"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     expect(playback.uri).toBe('spotify:track:main')
     expect(other.textContent).toBe('▶Play')
