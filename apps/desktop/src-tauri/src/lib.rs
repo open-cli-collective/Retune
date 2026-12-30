@@ -27,7 +27,7 @@ use std::{
 };
 
 #[cfg(unix)]
-use retune_app::api::chosen_frontend;
+use retune_app::api::{chosen_frontend, show_open_player};
 use retune_app::api::{
     credentials_from, data_folder, installed_frontend, load, saved_language, AppEvent, Background,
     BackupImport, ConnectionState, FirstLibrary, Host, MediaKeys, Services, SettingsView,
@@ -64,7 +64,7 @@ fn exit_action(state: &AtomicU8) -> ExitAction {
     }
 }
 
-/// The other player. Only the Mac app contains it.
+/// The other player. The Windows app does not contain it.
 const RETROAMP: &str = "retroamp";
 
 /// The shared services plus what only a windowed app has.
@@ -715,6 +715,9 @@ pub fn run() {
     let data = data_folder(&context.config().identifier);
     #[cfg(unix)]
     if let Some(data) = &data {
+        if show_open_player(data) {
+            return;
+        }
         open_chosen_player(data);
     }
     retune_app::tasks::use_runtime(tauri::async_runtime::handle().inner().clone());

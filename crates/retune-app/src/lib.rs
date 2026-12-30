@@ -22,6 +22,7 @@ mod local_files;
 #[cfg(feature = "media-keys")]
 mod media_keys;
 mod message;
+mod open_player;
 mod persistence;
 mod playback;
 mod playback_resources;

@@ -152,11 +152,12 @@ impl Player {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = messages.recv().await {
-                let received = this.update(cx, |this, cx| match message {
+                let received = this.update_in(cx, |this, window, cx| match message {
                     Message::Event(event) => this.receive(event, cx),
                     Message::OpenUrl(url) => cx.open_url(&url),
+                    Message::Show => window.activate_window(),
                 });
                 if received.is_err() {
                     return;

@@ -48,6 +48,8 @@ pub enum Message {
     Event(AppEvent),
     /// Only the window's thread can open a web page.
     OpenUrl(String),
+    /// The user started Retune, and this is the player that is open.
+    Show,
 }
 
 pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Message>), Error> {
@@ -55,6 +57,7 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
     let (send, messages) = mpsc::unbounded_channel();
     let send = move |message| send.send(message).map_err(|error| error.to_string());
     let send_url = send.clone();
+    let send_show = send.clone();
     let services = Services::open(
         files,
         Host {
@@ -68,6 +71,9 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
             open_url: Arc::new(move |url| send_url(Message::OpenUrl(url.into()))),
         },
     )?;
+    api::when_opened_again(data, move || {
+        let _ = send_show(Message::Show);
+    });
     Ok((services, messages))
 }
 
@@ -156,6 +162,7 @@ fn main() -> ExitCode {
     };
     let (services, messages) = match open(&data) {
         Ok(opened) => opened,
+        Err(_) if api::show_open_player(&data) => return ExitCode::SUCCESS,
         Err(error) => {
             open_retune_instead(said(error, &data), &data);
             return ExitCode::FAILURE;
