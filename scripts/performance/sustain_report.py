@@ -1,5 +1,6 @@
 """Report only complete, stable-process traces from sustain.py."""
 import json
+from itertools import islice
 from pathlib import Path
 import sys
 
@@ -9,20 +10,27 @@ from resources import interval
 def summarize(rows):
     if not rows or rows[0]["event"] != "start" or rows[-1]["event"] != "complete":
         raise ValueError("Incomplete trace")
+    cycles = rows[0].get("cycles", 1)
+    if type(cycles) is not int or cycles < 1:
+        raise ValueError("Invalid cycle count")
     markers = [row for row in rows if row["event"] not in ("start", "sample", "roles", "complete")]
-    if [m["event"] for m in markers] != ["idle", "playing", "played", "paused", "done"]:
+    if [m["event"] for m in markers] != ["idle"] + ["playing", "played", "paused", "done"] * cycles:
         raise ValueError("Invalid checkpoint sequence")
-    if [m["playing"] for m in markers] != [False, True, True, False, False]:
+    if [m["playing"] for m in markers] != [False] + [True, True, False, False] * cycles:
         raise ValueError("Unexpected playback state")
-    if markers[2]["position"] <= markers[1]["position"] or markers[4]["position"] != markers[3]["position"]:
-        raise ValueError("Unexpected playback progress")
+    for i in range(1, len(markers), 4):
+        start, end, pause, done = markers[i:i+4]
+        if end["position"] <= start["position"] or done["position"] != pause["position"]:
+            raise ValueError("Unexpected playback progress")
     roles, = [r["roles"] for r in rows if r["event"] == "roles"]
     lines = ["| Phase | Process | CPU % | Wakeups/s | Mean power (mW) | Footprint start / peak / end (MiB) |",
              "| --- | --- | ---: | ---: | ---: | ---: |"]
     identities = None
-    for phase in ("idle", "playing", "paused"):
-        samples = [r for r in rows if r["event"] == "sample" and r["phase"] == phase]
-        if [s["index"] for s in samples] != list(range(rows[0]["samples"] + 1)):
+    readings = iter(r for r in rows if r["event"] == "sample")
+    for index, phase in enumerate(["idle"] + ["playing", "paused"] * cycles):
+        count = rows[0]["samples"] + 1
+        samples = list(islice(readings, count))
+        if [(s["phase"], s["index"]) for s in samples] != [(phase, i) for i in range(count)]:
             raise ValueError(f"Missing {phase} samples")
         if any(s["processes"].keys() != roles.keys() for s in samples):
             raise ValueError("Process set changed")
@@ -31,6 +39,8 @@ def summarize(rows):
             if identities is not None and identities != current:
                 raise ValueError("Process changed across phases")
             identities = current
+        if index and cycles > 1:
+            phase += f" {(index + 1) // 2}"
         for name, group in [("Total", list(roles)), *[(name, [pid]) for pid, name in roles.items()]]:
             series = [{int(pid): s["processes"][pid] for pid in group} for s in samples]
             durations = [s["interval"]["seconds"] for s in samples[1:]]
@@ -42,6 +52,8 @@ def summarize(rows):
             lines.append(f"| {phase} | {name} | {delta['cpuPercent']:.3f} | "
                          f"{delta['wakeupsPerSecond']:.2f} | {energy} | "
                          f"{memory[0]:.1f} / {max(memory):.1f} / {memory[-1]:.1f} |")
+    if next(readings, None) is not None:
+        raise ValueError("Unexpected extra samples")
     return "\n".join(lines)
 
 

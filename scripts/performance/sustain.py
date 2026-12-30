@@ -76,11 +76,12 @@ def run(args):
         env = {k: v for k, v in os.environ.items() if not k.startswith("RETUNE_")}
         env["RETUNE_DATA_DIR"] = str(data)
         env["RETUNE_STUDY_URI"] = (root / "media/00000.wav").as_uri()
+        env["RETUNE_STUDY_CYCLES"] = str(args.cycles)
         guard = Guard()
         screen = locked()
         existing = helpers()
         emit(event="start", conditions=guard.first, locked=screen, build=meta,
-             interval=args.interval, samples=args.samples, warmup=args.warmup)
+             interval=args.interval, samples=args.samples, warmup=args.warmup, cycles=args.cycles)
         events = Queue()
         with subprocess.Popen([root / "study"], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as app:
@@ -88,7 +89,7 @@ def run(args):
             try:
                 group = None
                 identities = None
-                for phase in ("idle", "playing", "paused"):
+                for phase in ["idle"] + ["playing", "paused"] * args.cycles:
                     marker = checkpoint(events, phase, guard)
                     emit(**marker)
                     print(marker, flush=True)
@@ -122,10 +123,11 @@ def run(args):
                             raise UnsafeRun("Playback did not advance")
                         emit(**played)
                         proceed(app)
-                done = checkpoint(events, "done", guard)
-                if done["position"] != marker["position"]:
-                    raise UnsafeRun("Playback advanced after pause")
-                emit(**done)
+                    elif phase == "paused":
+                        done = checkpoint(events, "done", guard)
+                        if done["position"] != marker["position"]:
+                            raise UnsafeRun("Playback advanced after pause")
+                        emit(**done)
                 if {p: v for p, v in helpers().items() if p not in existing} != group:
                     raise UnsafeRun("Unexpected WebKit process at end")
             finally:
@@ -160,8 +162,9 @@ if __name__ == "__main__":
     parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--samples", type=int, default=18)
     parser.add_argument("--warmup", type=int, default=15)
+    parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
-    if min(args.samples, args.interval, args.warmup) <= 0:
+    if min(args.samples, args.interval, args.warmup, args.cycles) <= 0:
         parser.error("Use positive intervals and sample counts")
     try:
         run(args)

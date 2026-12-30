@@ -231,6 +231,14 @@ python3 scripts/performance/sustain_report.py "$study/session.jsonl"
 ```
 
 Each phase defaults to 15 seconds of warmup and 18 intervals of 10 seconds.
+To test retention across repeated transitions, add `--cycles 5` to the
+collector command after rebuilding the instrumented app. It measures idle
+once, then alternates playback and pause on the same track in the same
+processes. Compare the ends of successive paused windows to separate
+one-time setup costs from growth. Keep playback below the one-hour fixture
+duration, including warmups. The report validates each pause and resume
+and prints each cycle separately.
+
 The collector identifies one new WebContent, GPU and Networking process.
 It checks the group between phases and after the app exits. Keep other WebKit
 apps stable to avoid ambiguous attribution. Reject incomplete traces. Screen

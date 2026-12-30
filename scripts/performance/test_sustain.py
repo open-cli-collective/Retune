@@ -25,6 +25,22 @@ class SustainTest(unittest.TestCase):
         self.assertIn("| playing | Total | 0.500 | 2.00 | 1.500 | 1.0 / 1.0 / 1.0 |",
                       summarize(trace()))
 
+    def test_repeated_cycles_have_independent_windows(self):
+        rows = trace()
+        rows[0]["cycles"] = 2
+        self.assertRaises(ValueError, summarize, rows)
+        rows[-1:-1] = trace()[5:-1]
+        report = summarize(rows)
+        self.assertIn("| playing 1 | Total |", report)
+        self.assertIn("| paused 2 | Total |", report)
+        rows[-2]["position"] += 1
+        self.assertRaises(ValueError, summarize, rows)
+
+    def test_unexpected_readings(self):
+        rows = trace()
+        rows.insert(-1, rows[-3])
+        self.assertRaises(ValueError, summarize, rows)
+
     def test_incomplete_and_missing_sample(self):
         self.assertRaises(ValueError, summarize, trace()[:-1])
         rows = trace()

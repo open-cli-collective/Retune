@@ -4,9 +4,17 @@ async fn study_record(app: tauri::AppHandle, value: String) -> Result<(), String
     use retune_app::api::PlaybackResource;
     let services = app.state::<AppState>().services.clone();
     let uri = std::env::var("RETUNE_STUDY_URI").map_err(|e| e.to_string())?;
-    for event in ["idle", "playing", "played", "paused", "done"] {
+    let cycles = std::env::var("RETUNE_STUDY_CYCLES")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<usize>()
+        .map_err(|e| e.to_string())?;
+    let mut first = true;
+    let events = std::iter::once("idle")
+        .chain((0..cycles).flat_map(|_| ["playing", "played", "paused", "done"]));
+    for event in events {
         match event {
-            "playing" => {
+            "playing" if first => {
+                first = false;
                 let track = PlaybackResource {
                     id: 1,
                     uri: uri.clone(),
@@ -22,7 +30,7 @@ async fn study_record(app: tauri::AppHandle, value: String) -> Result<(), String
                 .await
                 .map_err(|_| "play failed")?;
             }
-            "paused" => playback_commands::player_toggle(app.clone())
+            "playing" | "paused" => playback_commands::player_toggle(app.clone())
                 .await
                 .map_err(|_| "pause failed")?,
             _ => {}
