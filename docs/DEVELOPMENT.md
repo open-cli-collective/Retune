@@ -107,7 +107,8 @@ Texts of the menus, native dialogs and window titles are in
 
 A new language needs these two files, one line in `languages` in `src/language.ts`, and
 its tag in `LANGUAGES` in `src-tauri/src/language.rs` and in `src-tauri/Info.plist`, for
-the dialogs of macOS. Tests fail if one is missing.
+the dialogs of macOS. Tests fail for a listed language that lacks its texts. They do not
+notice one that only the windows have, or a text that is not translated yet.
 
 Retroamp's texts are in `prototypes/retroamp/i18n/<language>/retroamp.ftl`.
 

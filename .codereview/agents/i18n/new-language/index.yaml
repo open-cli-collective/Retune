@@ -1,0 +1,19 @@
+name: new-language
+description: Reviews a change that adds a language to Retune or Retroamp for the places, fonts, plurals and layouts that no test checks.
+model_tier: medium
+effort: low
+file_globs:
+  - "apps/desktop/src/language.ts"
+  - "apps/desktop/src/locales/**"
+  - "apps/desktop/src/*.css"
+  - "apps/desktop/src-tauri/src/language.rs"
+  - "apps/desktop/src-tauri/i18n/**"
+  - "apps/desktop/src-tauri/Info.plist"
+  - "prototypes/retroamp/src/language.rs"
+  - "prototypes/retroamp/src/label.rs"
+  - "prototypes/retroamp/i18n/**"
+  - "docs/translation/**"
+applies_when:
+  - A change adds a language, or a regional variant of one, to Retune or Retroamp. It adds a new catalog in src/locales, a new folder in an i18n folder, a new glossary in docs/translation, or a new entry in one of the lists of languages.
+  - Do not select for new, changed or corrected texts in languages that are already there, for styles, or for other changes to these files.
+needs_full_file_content: false
