@@ -1,4 +1,5 @@
-"""Draws Retroamp's icon: `python3 icon.py` writes icon.icns next to it, on a Mac.
+"""Draws Retroamp's icon: `python3 icon.py` writes icon.icns and icon-*.png next to
+it, on a Mac.
 
 The colors are those of src/art.rs. Every size is drawn on its own whole pixels,
 because shrinking the large one blurs the bars. 32 pixels and less have solid
@@ -70,3 +71,6 @@ with tempfile.TemporaryDirectory(suffix=".iconset") as folder:
         (Path(folder) / f"icon_{size}x{size}@2x.png").write_bytes(render(size * 2))
     target = Path(__file__).with_name("icon.icns")
     subprocess.run(["iconutil", "-c", "icns", folder, "-o", target], check=True)
+# Linux wants a file for each size.
+for size in (32, 64, 128, 256):
+    Path(__file__).with_name(f"icon-{size}.png").write_bytes(render(size))

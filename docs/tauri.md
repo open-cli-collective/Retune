@@ -253,8 +253,8 @@ owns queue advancement and visible playback state.
 - OAuth loopback servers, menu resources, global media controls, playback
   subscriptions, and importer tasks have explicit owners and shutdown paths.
 
-- On macOS the bundle also contains Retroamp, a GPUI program with the same
-  services. `scripts/build-retroamp.sh` builds it before Tauri packs the bundle.
+- On macOS and Linux the bundle also contains Retroamp, a GPUI program with the
+  same services. `scripts/build-retroamp.sh` builds it before Tauri packs the bundle.
   View > Player appears only when that program is there. Choosing it hands over
   what is playing, starts it, and exits through the normal drain. See
   `docs/FRONTENDS.md`.
@@ -262,7 +262,8 @@ owns queue advancement and visible playback state.
 ## Runtime and lifecycle
 
 Before Tauri starts, `run` asks which player was used last. If that was
-Retroamp, the process becomes Retroamp (`exec`), so no webview is created.
+Retroamp, the process becomes Retroamp (`exec`), so no webview is created. If
+Retroamp is already open on Linux, it shows its window and this process ends.
 `RETUNE_DATA_DIR` replaces the data folder.
 
 Startup performs crash recovery and reads the overlay, membership, playlists,
@@ -331,6 +332,11 @@ The Windows application manifest is an explicit build input and `build.rs`
 emits `cargo:rerun-if-changed` for it. Tauri's build helper owns capability,
 permission, icon, and configuration inputs. `scripts/check-release.mjs`
 enforces platform target and packaging parity.
+
+The Linux packages also install `retroamp.desktop`. It only gives Retroamp's windows
+their name and icon, and is not in the application menu: Retune is what starts. To
+build the Debian package, Retroamp needs `cmake` and `libxkbcommon-x11-dev` besides
+what Tauri needs.
 
 ## Production distribution trust
 

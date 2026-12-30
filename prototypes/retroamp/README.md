@@ -4,11 +4,11 @@ A small Retune player in the style of the 1990s, drawn with [GPUI](https://gpui.
 It has no Tauri, web view or React. It uses the same API as the desktop
 app and the CLI, and nothing else of Retune.
 
-The Mac app contains it: choose View > Player > Retroamp in Retune, and View >
+The Mac app and the Linux packages contain it: choose View > Player > Retroamp in Retune, and View >
 Player > Retune to go back. The music goes on where it was after a short gap,
 and the player that is not in use is not running. Retune opens the one that was
 used last. If Retroamp cannot open, Retune opens instead. Nobody has tried it on
-Windows or Linux yet, so those installers do not contain it.
+Windows yet, so that installer does not contain it.
 
 To run it by itself:
 

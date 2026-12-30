@@ -27,15 +27,14 @@ Retune is for people who want to maintain a music library, not just stream one.
 
 ![Retroamp with its playlist open](screenshots/retroamp-playlist.png)
 
-The Mac app contains a second player, in the style of the 1990s. Choose
+The Mac app and the Linux packages contain a second player, in the style of the 1990s. Choose
 **View > Player > Retroamp** to switch to it, and **View > Player > Retune** to
 go back. Both use the same library, accounts and settings. The music goes on
 where it was after a short gap, and only the player you chose is running.
 
 Retroamp plays and searches your library and Spotify, shows playlists, rates
 tracks and scrobbles to Last.fm. See [its controls and
-keys](prototypes/retroamp/README.md). It is not in the Windows and Linux
-packages yet.
+keys](prototypes/retroamp/README.md). It is not in the Windows installer yet.
 
 ## Build your own player
 
