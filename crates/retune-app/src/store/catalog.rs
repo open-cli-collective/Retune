@@ -358,6 +358,34 @@ impl FsOverlayStore {
         Ok(library)
     }
 
+    /// Called under the library writer gate. A full save replaces the file,
+    /// so its age naturally resets on sync, restore and journal rollover.
+    pub(super) fn consolidate(&self, minimum_age: std::time::Duration) -> StoreResult<()> {
+        if !minimum_age.is_zero() {
+            let modified = self.path.metadata()?.modified()?;
+            if modified.elapsed().unwrap_or_default() < minimum_age {
+                return Ok(());
+            }
+        }
+        let Some(generation) = self.generation()? else {
+            return Ok(());
+        };
+        let journal = self.journal(generation)?;
+        // Compaction can leave only a base snapshot and no appended frames.
+        if journal.state.tracks.is_empty()
+            && journal.state.albums.is_empty()
+            && journal.ordered.is_empty()
+        {
+            return Ok(());
+        }
+        // Rebuild solely from validated durable data. Even an unpublished or
+        // stale in-memory view must never become a maintenance checkpoint.
+        let library = self
+            .load_with_fingerprints(None)?
+            .ok_or_else(|| invalid("Missing library checkpoint"))?;
+        self.checkpoint(&library)
+    }
+
     pub(super) fn checkpoint(&self, library: &Library) -> StoreResult<()> {
         let previous = self.generation()?;
         let generation = (rand::random::<u64>() & !1) | previous.map_or(0, |g| 1 - g % 2);
@@ -496,6 +524,71 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn maintenance_observes_age_and_commits_the_durable_journal_only_once() {
+        use std::time::{Duration, SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        store.save(&library).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let initial = store.generation().unwrap().unwrap();
+        let owner = LibraryState::new(library.clone(), store.clone());
+        owner.record_play(&uri, 1).unwrap();
+        let day = Duration::from_secs(86400);
+        owner.checkpoint_if_idle(day).unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        OpenOptions::new()
+            .write(true)
+            .open(&store.path)
+            .unwrap()
+            .set_modified(SystemTime::now() - day - Duration::from_secs(60))
+            .unwrap();
+
+        let active = owner.begin_transaction().unwrap();
+        owner.checkpoint_if_idle(day).unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        drop(active);
+
+        fail_next_atomic_write(&store.path, FailureStage::Rename);
+        assert!(owner.checkpoint_if_idle(day).is_err());
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        // A stale in-memory session cannot overwrite a play committed to disk.
+        let stale = LibraryState::new(library, store.clone());
+        stale.checkpoint_if_idle(day).unwrap();
+        let after = fs::read(&store.path).unwrap();
+        assert_eq!(import(&after).unwrap(), owner.snapshot());
+        assert_ne!(initial, store.generation().unwrap().unwrap());
+        owner.checkpoint_if_idle(Duration::ZERO).unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), after);
+        owner.record_play(&uri, 2).unwrap();
+        owner.checkpoint_if_idle(day).unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), after);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    #[test]
+    fn maintenance_preserves_corrupt_and_recovery_blocked_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        store.save(&library).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let policy = std::sync::Arc::new(crate::restore_latch::RestoreMutationState::default());
+        let owner =
+            LibraryState::new_with_restore_state(library.clone(), store.clone(), policy.clone());
+        owner.record_play(&library.tracks()[0].uri, 1).unwrap();
+        policy.mark_recovery_required();
+        assert!(owner.checkpoint_if_idle(std::time::Duration::ZERO).is_err());
+        let slot = store.slot(store.generation().unwrap().unwrap());
+        fs::write(&slot, b"corrupt").unwrap();
+        assert!(store.consolidate(std::time::Duration::ZERO).is_err());
+        assert_eq!(fs::read(slot).unwrap(), b"corrupt");
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+    }
+
+    #[test]
     fn oversized_history_rolls_over_only_after_checkpoint_commit() {
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());
@@ -552,6 +645,11 @@ mod tests {
         let owner = LibraryState::new(next, store.clone());
         owner.record_play(&first, 100).unwrap();
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        owner.checkpoint_if_idle(std::time::Duration::ZERO).unwrap();
+        assert_eq!(
+            import(&fs::read(&store.path).unwrap()).unwrap(),
+            owner.snapshot()
+        );
     }
 
     fn indexed_fixture() -> Library {
@@ -1116,6 +1214,12 @@ mod tests {
         owner.set_album_rating(key, None).unwrap();
         assert_eq!(store.journal(generation).unwrap().journal_size, 0);
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        owner.checkpoint_if_idle(std::time::Duration::ZERO).unwrap();
+        assert_ne!(store.generation().unwrap(), Some(generation));
+        assert_eq!(
+            import(&fs::read(&store.path).unwrap()).unwrap(),
+            owner.snapshot()
+        );
     }
 
     #[test]

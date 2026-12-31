@@ -20,6 +20,12 @@ pub trait OverlayStore: Send + Sync + 'static {
     fn load(&self) -> Result<Option<Library>, Self::Error>;
     fn save(&self, library: &Library) -> Result<(), Self::Error>;
 
+    /// Fold committed edits into their checkpoint without changing the live
+    /// library. Stores with no sidecar have nothing to do.
+    fn checkpoint_if_dirty(&self, _minimum_age: std::time::Duration) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn save_history(
         &self,
         next: &Library,
@@ -443,6 +449,27 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
             )?;
         }
         Ok(true)
+    }
+
+    /// The same lock order as ordinary edits, but maintenance must not
+    /// compete with a transaction or cause a sync to return LibraryBusy.
+    pub(crate) fn checkpoint_if_idle(
+        &self,
+        minimum_age: std::time::Duration,
+    ) -> Result<(), UserMessage> {
+        let Ok(active) = self.transaction.active.try_lock() else {
+            return Ok(());
+        };
+        if *active {
+            return Ok(());
+        }
+        let Ok(_gate) = self.write_gate.try_lock() else {
+            return Ok(());
+        };
+        self.restore_mutations.ensure_allowed()?;
+        self.store
+            .checkpoint_if_dirty(minimum_age)
+            .map_err(|error| MessageCode::ChangeNotSaved.saying(error.to_string()))
     }
 
     pub fn begin_restore(&self) -> Result<LibraryRestore<'_, S, P>, UserMessage> {

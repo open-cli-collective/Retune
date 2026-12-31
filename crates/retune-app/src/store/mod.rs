@@ -814,6 +814,10 @@ impl OverlayStore for FsOverlayStore {
         self.checkpoint(library)
     }
 
+    fn checkpoint_if_dirty(&self, minimum_age: std::time::Duration) -> StoreResult<()> {
+        self.consolidate(minimum_age)
+    }
+
     fn save_history(
         &self,
         next: &Library,
