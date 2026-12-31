@@ -111,7 +111,7 @@ build with the newest version of all of its dependencies.
 
 Frontends that are installed in one folder can take turns. Each is a program of
 its own, so the one that is not in use costs no memory. The Mac app does this
-with Retune and Retroamp, in the menu View > Player.
+with Retune and Retroamp, in the menu View > Player, and so do the Linux packages.
 
 - `api::installed_frontend` tells whether another one is there, by the name of
   its program. Offer the switch only then.
@@ -130,6 +130,9 @@ with Retune and Retroamp, in the menu View > Player.
   main program of a Mac app must ask this first, because macOS starts that one
   even when another is wanted. (A program that macOS did not open itself stays
   behind other windows.) `RETUNE_FRONTEND` names it during a switch.
+- `api::when_opened_again` and `api::show_open_player` are for Linux, where a click
+  on the icon starts the main program again. That one first asks the frontend that
+  has the folder open to show its window, and quits if there is one.
 - `api::start_frontend` opens another one without leaving anything to it, for a
   frontend that cannot open its own window.
 

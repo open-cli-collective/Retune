@@ -32,7 +32,8 @@ def package(deb, version, arch, output, nfpm):
         staging = pathlib.Path(directory)
         with tarfile.open(fileobj=io.BytesIO(member("data")), mode="r:*") as payload:
             payload.extractall(staging, filter="data")
-        for required in ("usr/bin/retune-desktop", "usr/share/applications/Retune.desktop"):
+        for required in ("usr/bin/retune-desktop", "usr/share/applications/Retune.desktop",
+                         "usr/bin/retroamp", "usr/share/applications/retroamp.desktop"):
             if not (staging / required).is_file():
                 raise ValueError("Missing desktop payload: " + required)
         contents = [{"src": str(path), "dst": "/" + str(path.relative_to(staging))}
@@ -45,7 +46,10 @@ def package(deb, version, arch, output, nfpm):
                   "mtime": datetime.datetime.fromtimestamp(entry.mtime, datetime.timezone.utc).isoformat(), "maintainer": "Open CLI Collective",
                   "description": "Desktop music player for local files and Spotify",
                   "homepage": "https://github.com/open-cli-collective/Retune", "license": "MIT",
-                  "depends": ["webkit2gtk-4.1", "gtk3", "alsa-lib", "dbus", "gcc-libs", "glibc"],
+                  "depends": ["webkit2gtk-4.1", "gtk3", "alsa-lib", "dbus", "gcc-libs", "glibc",
+                              # Retroamp's
+                              "freetype2", "libxcb", "libxkbcommon", "libxkbcommon-x11", "wayland",
+                              "vulkan-icd-loader", "xdg-desktop-portal", "ttf-dejavu"],
                   "contents": contents}
         config_path = staging / "nfpm.json"
         config_path.write_text(json.dumps(config))

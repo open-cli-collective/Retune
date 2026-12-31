@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Retroamp
+# Retune opens the player that was used last, with the right data folder.
+Exec=retune-desktop
+Icon=retroamp
+StartupWMClass=retroamp
+Categories=AudioVideo;Audio;Player;
+# Only for the name and icon of its windows. Retune is the one to start.
+NoDisplay=true

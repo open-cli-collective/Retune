@@ -126,6 +126,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            cmake \
             curl \
             file \
             libasound2-dev \
@@ -135,6 +136,7 @@ jobs:
             libssl-dev \
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
+            libxkbcommon-x11-dev \
             librsvg2-dev \
             patchelf \
             wget
@@ -146,6 +148,10 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
           shared-key: native-bundles
+          # Only the Linux packages contain Retroamp here.
+          workspaces: |
+            .
+            ${{ matrix.bundle == 'deb' && 'prototypes/retroamp' || '' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -279,17 +285,21 @@ jobs:
             pacman -Syu --noconfirm
             pacman -U --noconfirm /packages/retune_${VERSION}_linux_amd64.pkg.tar.zst
             pacman -Qkk retune
-            pacman -Qo /usr/bin/retune-desktop
-            test -x /usr/bin/retune-desktop
             test -f /usr/share/applications/Retune.desktop
-            test -f /usr/share/icons/hicolor/128x128/apps/retune-desktop.png
-            ldd /usr/bin/retune-desktop > /tmp/retune-libraries
-            if grep -q "not found" /tmp/retune-libraries; then
-              cat /tmp/retune-libraries
-              exit 1
-            fi
+            test -f /usr/share/applications/retroamp.desktop
+            for program in retune-desktop retroamp; do
+              pacman -Qo "/usr/bin/$program"
+              test -x "/usr/bin/$program"
+              test -f "/usr/share/icons/hicolor/128x128/apps/$program.png"
+              ldd "/usr/bin/$program" > /tmp/libraries
+              if grep -q "not found" /tmp/libraries; then
+                cat /tmp/libraries
+                exit 1
+              fi
+            done
             pacman -R --noconfirm retune
             test ! -e /usr/bin/retune-desktop
+            test ! -e /usr/bin/retroamp
             pacman -U --noconfirm /packages/retune_${VERSION}_linux_amd64.pkg.tar.zst
             pacman -Qkk retune
           '

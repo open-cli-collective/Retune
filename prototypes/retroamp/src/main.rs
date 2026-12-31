@@ -12,6 +12,7 @@ mod label;
 mod language;
 mod lastfm;
 mod layout;
+mod main_menu;
 mod menus;
 mod places;
 mod player;
@@ -24,7 +25,7 @@ mod words;
 
 use gpui::{
     point, prelude::*, px, App, Bounds, Pixels, SharedString, Task, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowOptions,
+    WindowDecorations, WindowHandle, WindowOptions,
 };
 use layout::Layout;
 use menus::RETUNE;
@@ -47,6 +48,8 @@ pub enum Message {
     Event(AppEvent),
     /// Only the window's thread can open a web page.
     OpenUrl(String),
+    /// The user started Retune, and this is the player that is open.
+    Show,
 }
 
 pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Message>), Error> {
@@ -54,6 +57,7 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
     let (send, messages) = mpsc::unbounded_channel();
     let send = move |message| send.send(message).map_err(|error| error.to_string());
     let send_url = send.clone();
+    let send_show = send.clone();
     let services = Services::open(
         files,
         Host {
@@ -67,6 +71,9 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
             open_url: Arc::new(move |url| send_url(Message::OpenUrl(url.into()))),
         },
     )?;
+    api::when_opened_again(data, move || {
+        let _ = send_show(Message::Show);
+    });
     Ok((services, messages))
 }
 
@@ -81,6 +88,11 @@ fn window_options(title: impl Into<SharedString>, bounds: Bounds<Pixels>) -> Win
         }),
         app_owns_titlebar_drag: true,
         is_resizable: false,
+        // Only for Linux: the name of the launcher, and no second title bar.
+        app_id: Some("retroamp".into()),
+        window_decorations: Some(WindowDecorations::Client),
+        // Linux lets the user resize every window.
+        window_min_size: (!cfg!(target_os = "macos")).then_some(bounds.size),
         ..Default::default()
     }
 }
@@ -112,6 +124,8 @@ fn open_player(
     });
     let mut options = window_options("Retroamp", place);
     options.display_id = display;
+    // The playlist and the strip below it can be closed.
+    options.window_min_size = options.window_min_size.map(|_| player::smallest());
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| Player::new(services, messages, folder, layout, window, cx))
     })
@@ -148,6 +162,7 @@ fn main() -> ExitCode {
     };
     let (services, messages) = match open(&data) {
         Ok(opened) => opened,
+        Err(_) if api::show_open_player(&data) => return ExitCode::SUCCESS,
         Err(error) => {
             open_retune_instead(said(error, &data), &data);
             return ExitCode::FAILURE;

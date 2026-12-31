@@ -33,6 +33,7 @@ pub use crate::{
     library_view::{RatingView, SelectionDto, TrackInfoView},
     local_files::{FailedImport, ImportSummary},
     message::{MessageCode, UserMessage},
+    open_player::{show_open_player, when_opened_again},
     playback::{
         AudioCacheUsage, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt,
         PlaybackAuthorizationReason, PlaybackBackend, PlayerStateEvent, PreloadRequest,

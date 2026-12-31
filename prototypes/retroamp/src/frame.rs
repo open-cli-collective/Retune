@@ -9,9 +9,10 @@ use crate::{
     player::{button, place, text, Player, SCALE},
 };
 use gpui::{
-    prelude::*, px, size, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, MouseButton,
-    Pixels, SharedString, Size, Stateful, Task, Window, WindowHandle,
+    prelude::*, px, size, App, Bounds, Context, Decorations, Div, FocusHandle, KeyDownEvent,
+    MouseButton, Pixels, SharedString, Size, Stateful, Task, Window, WindowHandle,
 };
+use std::time::Duration;
 
 pub struct Side<T> {
     pub window: Option<WindowHandle<T>>,
@@ -25,6 +26,44 @@ impl<T> Default for Side<T> {
             opening: None,
         }
     }
+}
+
+/// Whether the window fills the screen or a side of it, so that the system
+/// decides how large it is. On macOS that is never asked.
+pub fn fills(window: &Window) -> bool {
+    let tiled = || match window.window_decorations() {
+        Decorations::Client { tiling } => tiling.is_tiled(),
+        Decorations::Server => false,
+    };
+    !cfg!(target_os = "macos") && (window.is_maximized() || window.is_fullscreen() || tiled())
+}
+
+/// Whether the window filled the screen until now. Wayland then gives it the size
+/// that it opened with, and not the one that it chose since.
+pub fn restored(filled: &mut bool, window: &Window) -> bool {
+    let fills = fills(window);
+    std::mem::replace(filled, fills) && !fills
+}
+
+/// Gives a restored window its own size. Not during the call that tells the
+/// size, which would miss the new one, and then once more: Sway asks for the
+/// earlier size twice.
+pub fn resize_restored<T: 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    resize: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    cx.spawn_in(window, async move |this, cx| {
+        for wait in [Duration::ZERO, Duration::from_millis(200)] {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !fills(window) {
+                    resize(this, window, cx);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 impl Player {
@@ -91,6 +130,7 @@ pub fn frame(
     let left = ((wide - name) / 2.).floor();
     gpui::div()
         .id("window")
+        .when(!cfg!(target_os = "macos"), art::behind)
         .font(letters())
         .size_full()
         .relative()

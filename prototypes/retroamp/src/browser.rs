@@ -11,6 +11,7 @@ use crate::{
         Pair,
     },
     field::FieldEvent,
+    frame,
     info::About,
     label::{fit, in_a_row, labelled, lit, width_of, width_of_lit, GAP},
     language::{letters, t},
@@ -214,6 +215,10 @@ pub struct Browser {
     pub spotify: Spotify,
     scrolling: Option<Pane>,
     extra: Extra,
+    /// How large it is when the system does not decide.
+    size: Size<Pixels>,
+    /// It fills the screen or a side of it.
+    filled: bool,
     resizing: Option<Stretch>,
     /// This window and the player, where they can stick together.
     pub pair: Option<Rc<Pair>>,
@@ -275,6 +280,12 @@ impl Browser {
         // The system moves it onto the screen when the windows come back from the Dock.
         cx.observe_window_bounds(window, |this, window, cx| {
             this.fit(window.viewport_size());
+            if frame::restored(&mut this.filled, window) {
+                let before = this.size;
+                frame::resize_restored(window, cx, move |_, window, _| window.resize(before));
+            } else if !this.filled {
+                this.size = window.bounds().size;
+            }
             // Which edges can be held depends on where the player is.
             cx.notify();
             if let Some(pair) = this.pair.clone() {
@@ -297,6 +308,8 @@ impl Browser {
             spotify,
             scrolling: None,
             extra: Extra::default(),
+            size: window.bounds().size,
+            filled: frame::fills(window),
             resizing: None,
             pair,
             choosing: false,
@@ -353,6 +366,7 @@ impl Browser {
                     cx.spawn(async move |_, _| pair.stretch(to)).detach();
                 }
             }
+            None if frame::fills(window) => {}
             None => window.resize(to(mouse).size),
         }
     }
@@ -873,6 +887,7 @@ impl Render for Browser {
         let stripes = 161. + self.extra.width - half;
         div()
             .id("browser")
+            .when(!cfg!(target_os = "macos"), art::behind)
             .font(letters())
             .size_full()
             .relative()

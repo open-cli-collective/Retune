@@ -4,11 +4,11 @@ A small Retune player in the style of the 1990s, drawn with [GPUI](https://gpui.
 It has no Tauri, web view or React. It uses the same API as the desktop
 app and the CLI, and nothing else of Retune.
 
-The Mac app contains it: choose View > Player > Retroamp in Retune, and View >
+The Mac app and the Linux packages contain it: choose View > Player > Retroamp in Retune, and View >
 Player > Retune to go back. The music goes on where it was after a short gap,
 and the player that is not in use is not running. Retune opens the one that was
 used last. If Retroamp cannot open, Retune opens instead. Nobody has tried it on
-Windows or Linux yet, so those installers do not contain it.
+Windows yet, so that installer does not contain it.
 
 To run it by itself:
 
@@ -70,7 +70,9 @@ before, they keep their distance to its nearest corner, and all of them is shown
 This is in `retroamp.json` in the data folder. The list of followed artists costs a Spotify
 request, so it is read when the Spotify tab is seen, not when the library opens.
 
-The menus have what is not on the player:
+The menus have what is not on the player. Only a Mac has a menu bar for them, so
+elsewhere the button on the left of the title bar opens the same ones over the player.
+There, files and folders are two items, because the system asks for one or the other:
 
 - **Preferences…** (Command-comma), which macOS calls Settings…: sound quality, where Spotify plays, the same
   volume for all tracks, gaps, what counts as played, the audio cache, how names
