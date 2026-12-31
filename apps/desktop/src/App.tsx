@@ -1056,6 +1056,21 @@ function TrackArtworkLightbox({ uri, name, onClose }: { uri: string; name: strin
   return <ArtworkLightbox artwork={artwork} name={name} onClose={onClose} />
 }
 
+// Paint the digits once. Moving a clipped strip avoids keeping WebKit's
+// raster buffers populated just to update two small labels every second.
+const decimalDigits = Array.from('0123456789').join('\n')
+
+function PlaybackTime({ text }: { text: string }) {
+  return <time aria-label={text}>
+    <span aria-hidden="true">{Array.from(text, (character, index) => {
+      if (character < '0' || character > '9') return character
+      return <span className="time-digit" key={index}>
+        <span style={{ transform: `translate3d(0, -${Number(character) * 10}%, 0)` }}>{decimalDigits}</span>
+      </span>
+    })}</span>
+  </time>
+}
+
 const noProgressSubscription = () => () => {}
 
 /** The transport draws again whenever the position changes. */
@@ -1112,6 +1127,7 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
     album: playing.album ?? '',
   }
   const duration = playing?.durationSecs ?? 0
+  const position = Math.max(0, Math.min(elapsed, duration))
   const uri = playing?.uri
   const artwork = useArtwork(uri, 128)
   function prepareStep(event: React.MouseEvent, direction: -1 | 1) {
@@ -1149,16 +1165,24 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
       <div className="lcd-copy">
         <Marquee text={shown?.name ?? 'Retune'} strong />
         <div className="lcd-meta">{shown ? <><span className="lcd-artist">{shown.artist}</span><span className="lcd-album"> · {shown.album}</span></> : texts.notPlaying}</div>
-        <div className="progress-row"><time>{shown ? formatTime(elapsed) : '—:—'}</time><input
-          aria-label={texts.position}
-          type="range"
-          min="0"
-          max={duration || 1}
-          value={Math.min(elapsed, duration || 1)}
-          disabled={!shown || !duration}
-          style={{ '--progress': `${duration ? Math.min(100, elapsed / duration * 100) : 0}%` } as React.CSSProperties}
-          onInput={(event) => onSeek(Number(event.currentTarget.value))}
-        /><time>{shown ? `-${formatTime(Math.max(0, duration - elapsed))}` : ''}</time></div>
+        <div className="progress-row">
+          <PlaybackTime text={shown ? formatTime(elapsed) : '—:—'} />
+          <div className="playback-seek">
+            <div className="seek-rail" aria-hidden="true">
+              {shown && duration > 0 && <span style={{ transform: `translate3d(${(position / duration - 1) * 100}%, 0, 0)` }} />}
+            </div>
+            <input
+              aria-label={texts.position}
+              type="range"
+              min="0"
+              max={duration || 1}
+              value={position}
+              disabled={!shown || !duration}
+              onInput={(event) => onSeek(Number(event.currentTarget.value))}
+            />
+          </div>
+          <PlaybackTime text={shown ? `-${formatTime(Math.max(0, duration - elapsed))}` : ''} />
+        </div>
       </div>
     </div>
     <div className="search-area">

@@ -56,6 +56,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: vi.fn(async () => () => {}), setTitle: vi.fn(async () => {}), close: closeWindowMock }) }))
 
+import { createPlaybackProgress } from '../src/playbackProgress.ts'
 import App, { StatusBar, TransportBar } from '../src/App.tsx'
 import { defaultSettings } from '../src/appState.ts'
 import { LastFmSync } from '../src/LastFmSync.tsx'
@@ -926,8 +927,10 @@ describe('mounted native interaction boundaries', () => {
     const onNext = vi.fn()
     const onPrev = vi.fn()
     const onSeek = vi.fn()
+    const progress = createPlaybackProgress()
     const view = await render(<TransportBar
-      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', artist: 'Artist', album: 'Album', durationSecs: 120, shuffle: false }}
+      progress={progress}
+      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', artist: 'Artist', album: 'Album', durationSecs: 7200, shuffle: false }}
       query=""
       scope="library"
       volume={50}
@@ -943,6 +946,22 @@ describe('mounted native interaction boundaries', () => {
       onOrigin={() => {}}
       onArtwork={() => {}}
     />)
+    const timeLabels = () => Array.from(view.querySelectorAll('.progress-row time'), time => time.getAttribute('aria-label'))
+    const fill = view.querySelector<HTMLElement>('.seek-rail > span')!
+    expect(timeLabels()).toEqual(['0:00', '-2:00:00'])
+    expect(fill.style.transform).toBe('translate3d(-100%, 0, 0)')
+    await act(async () => progress.update(3599))
+    expect(timeLabels()).toEqual(['59:59', '-1:00:01'])
+    const digit = view.querySelector<HTMLElement>('.time-digit > span')!
+    expect(digit.style.transform).toBe('translate3d(0, -50%, 0)')
+    await act(async () => progress.update(3600))
+    expect(timeLabels()).toEqual(['1:00:00', '-1:00:00'])
+    expect(view.querySelector('.time-digit > span')).toBe(digit)
+    expect(digit.style.transform).toBe('translate3d(0, -10%, 0)')
+    expect(fill.style.transform).toBe('translate3d(-50%, 0, 0)')
+    await act(async () => progress.update(7201))
+    expect(timeLabels()).toEqual(['2:00:01', '-0:00'])
+    expect(fill.style.transform).toBe('translate3d(0%, 0, 0)')
     const prev = view.querySelector('button[aria-label="Previous track"]')!
     const next = view.querySelector('button[aria-label="Next track"]')!
     prev.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))

@@ -23,6 +23,12 @@ this session directly. React keeps navigation origin separately and does
 not search or store a track array in the playing state. The frontend does not synthesize playback state: start requests
 accept only `spotify:` and `file:` URIs, and fixture or unknown URIs report an
 error before they can replace the active queue or origin.
+During visible playback, the elapsed and remaining labels each clip a strip
+of prepainted digits per column. CSS transforms move those strips and the
+seek fill when the position changes. The time elements expose the formatted
+labels to assistive technology. A native range input still handles pointer
+and keyboard seeking. Both labels and the fill use the same native position.
+
 While the document is hidden, the player keeps the latest session for
 transport commands and importer requests. It defers publishing that session
 to React until the document becomes visible. The progress store also skips
