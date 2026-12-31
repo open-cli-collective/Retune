@@ -229,6 +229,9 @@ fn import_local_files(app: &tauri::AppHandle) {
 }
 
 fn relink_music(app: &tauri::AppHandle) {
+    let Some(parent) = app.get_webview_window("main") else {
+        return;
+    };
     let handle = app.clone();
     app.dialog()
         .file()
@@ -252,11 +255,12 @@ fn relink_music(app: &tauri::AppHandle) {
                     conflicts = plan.conflicts()
                 );
                 if plan.matched() == 0 {
-                    return handle.dialog().message(detail).show(|_| {});
+                    return handle.dialog().message(detail).parent(&parent).show(|_| {});
                 }
                 handle
                     .dialog()
                     .message(format!("{detail}\n\n{}", plan.example()))
+                    .parent(&parent)
                     .buttons(MessageDialogButtons::OkCancelCustom(
                         text!("relink-action"),
                         text!("replace-no"),
@@ -268,6 +272,7 @@ fn relink_music(app: &tauri::AppHandle) {
                                     Ok(count) => handle
                                         .dialog()
                                         .message(text!("relink-done", count = count))
+                                        .parent(&parent)
                                         .show(|_| {}),
                                     Err(e) => services.notify_error(e),
                                 }
@@ -818,10 +823,14 @@ fn finish_startup(
     });
     // Events reach the windows from here on.
     services.start(Background::Full);
-    if services.missing_after_restore() {
+    if let Some(parent) = app
+        .get_webview_window("main")
+        .filter(|_| services.missing_after_restore())
+    {
         let handle = app.clone();
         app.dialog()
             .message(text!("relink-question"))
+            .parent(&parent)
             .buttons(MessageDialogButtons::OkCancelCustom(
                 text!("relink-action"),
                 text!("replace-no"),
