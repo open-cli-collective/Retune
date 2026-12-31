@@ -10,6 +10,14 @@ PROBE = HERE / "sustain.mjs"
 COMMAND = (HERE / "sustain_command.rs").read_text()
 
 
+def create_source(directory):
+    require_noindex(directory)
+    directory.mkdir(mode=0o700)
+    source = directory / "src"
+    source.mkdir(mode=0o700)
+    return source
+
+
 def finish(directory, commit, count):
     source = directory / "src"
     app = source / "apps/desktop"
@@ -29,11 +37,9 @@ if __name__ == "__main__":
     parser.add_argument("--revision", default="HEAD")
     parser.add_argument("--tracks", type=int, choices=(4000, 50000), default=50000)
     args = parser.parse_args()
-    directory = args.directory.resolve()
-    require_noindex(directory)
+    directory = args.directory.absolute()
     commit = git("rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}").decode().strip()
-    source = directory / "src"
-    source.mkdir(parents=True, mode=0o700)
+    source = create_source(directory)
     subprocess.run(["tar", "-xf", "-"], input=git("archive", commit), cwd=source, check=True)
     subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--ignore-scripts"],
                    cwd=source / "apps/desktop", check=True)

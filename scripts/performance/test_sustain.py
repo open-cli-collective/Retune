@@ -1,7 +1,10 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from sustain import helpers
+from sustain_build import create_source
 from sustain_report import summarize
 
 
@@ -21,6 +24,16 @@ def trace():
 
 
 class SustainTest(unittest.TestCase):
+    def test_build_requires_fresh_directory_even_without_src(self):
+        with tempfile.TemporaryDirectory(suffix=".noindex") as root:
+            directory = Path(root)
+            media = directory / "media"
+            media.mkdir()
+            (media / "silence.wav").write_bytes(b"existing")
+            self.assertRaises(FileExistsError, create_source, directory)
+            self.assertFalse((directory / "src").exists())
+            self.assertEqual(create_source(directory / "fresh"), directory / "fresh/src")
+
     def test_units(self):
         self.assertIn("| playing | Total | 0.500 | 2.00 | 1.500 | 1.0 / 1.0 / 1.0 |",
                       summarize(trace()))

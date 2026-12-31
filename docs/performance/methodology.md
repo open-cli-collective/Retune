@@ -310,8 +310,8 @@ footprints at the ends of the five playing windows were 364.8, 363.1,
 119.1 MiB in the WebKit GPU process. The native process ended the first
 and last pauses at 81.8 MiB. WebContent grew from 133.5 to 135.7 MiB
 across those pauses. Five transitions cannot distinguish retained caches
-from a leak. Only initial visibility and continuous screen lock state
-were recorded, so foreground rates are exploratory.
+from a leak. The collector recorded initial webview visibility and checked
+the screen lock periodically, so foreground rates are exploratory.
 
 Forcing a separate layer on the progress row left the GPU footprint at
 132.0 MiB at the end of the first playing window. Bypassing playback
