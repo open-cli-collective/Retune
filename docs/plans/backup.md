@@ -78,3 +78,32 @@ Prefer existing files, preview ambiguous or missing matches, and never create
 a duplicate or overwrite audio without an explicit choice. Decide separately
 whether independent preference restore is useful. Keep library history and
 the sync cursor, backlog and receipts consistent.
+
+## Follow-up proposal for moved music folders
+
+Offer Locate Music Folder… after restore when files are missing and later
+from either player. Skipping it leaves the records available for another
+attempt, for example after mounting an external drive.
+
+Remember the selected folder for new folder imports so the backup can store
+each file's relative path. For older libraries and individually added files,
+offer an editable old folder inferred from the saved paths. A common parent
+may be an album folder, especially for a single song. Show an example of
+the old and proposed path and let the user select the correct ancestor.
+Handle separate music roots independently.
+
+1. Pick the new folder. Check each missing track at the same relative path
+   first. Leave playable records alone. Validate containment, canonical
+   file identity and audio readability. Flag conflicting metadata for review.
+2. Preview matches, conflicts and missing files. Never guess from a filename
+   alone or assign one file to two records. A later optional search can
+   suggest moved files for manual confirmation.
+3. On confirmation, recheck the targets and atomically update the existing
+   tracks' file URIs. Preserve IDs, overlays, history, merge and removal
+   decisions. Check reserved URIs and references before applying changes.
+   Ordinary Add Local Folder can create records or restore removed tracks,
+   so share path and audio checks only. Ignore unrelated files.
+
+Test a renamed root, a single song, multiple roots, repeated filenames,
+unmounted drives, reserved destinations, cancellation and restart. Verify
+that a subsequent ordinary import of the new path sees the existing record.
