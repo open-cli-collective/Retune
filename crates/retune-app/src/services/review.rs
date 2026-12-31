@@ -6,7 +6,10 @@ use crate::lastfm::{
         AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportMatchSelection,
         ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewBatchKey,
     },
-    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
+    review::{
+        DetailIntent, QueueRequest, QueueWindow, ReviewControls, ReviewEdits,
+        LASTFM_QUEUE_PAGE_LIMIT,
+    },
 };
 use crate::message::{MessageCode, UserMessage};
 
@@ -90,6 +93,20 @@ impl Services {
             self.import_changed();
         }
         self.searched(network_search);
+        Ok(page)
+    }
+
+    /// Refresh the editor without an extra read or publishing its private inputs.
+    pub async fn resume_import_page(
+        &self,
+        key: ReviewBatchKey,
+        prepare_only: bool,
+        edits: Option<ReviewEdits>,
+    ) -> Page {
+        let mut page = self.import_page(key, prepare_only).await?;
+        if let (Some(page), Some(edits)) = (&mut page, edits) {
+            page.resume_edits(edits);
+        }
         Ok(page)
     }
 

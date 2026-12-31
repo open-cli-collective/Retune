@@ -803,6 +803,17 @@ and typing or clearing the field protects that draft from subsequent page
 refreshes. A suggested genre is only applied through the normal explicit import
 or options action. Ratings are displayed without preselecting an import rating.
 
+### Resuming a review draft
+
+A host can include transient `edits` in `getImportBatch`. The application checks
+the projected account and batch scope before carrying controls and explicit
+picks across a refresh. It keeps a typed genre, allows an untouched suggestion
+to change, and clears whole-album intent when the album disappears. Stable
+source IDs resolve to actionable row indices in gesture order. An explicit
+empty selection stays empty. Without a selection the mapped rows are the
+default. These inputs never write options or change what another editor sees.
+Accept still validates the frozen choices against current data.
+
 ## Acceptance and reusable mappings
 
 `Accept` freezes all mapped, actionable source rows into an account- and

@@ -316,6 +316,7 @@ fn import(command: Import) -> Result<Request, String> {
         Import::Page { batch, prepare } => Request::GetImportBatch {
             batch: batch.into(),
             prepare_only: prepare,
+            edits: None,
         },
         Import::Combine { batches } => Request::CombineImportBatches { batches },
         Import::Rename { batch, name } => Request::RenameImportBatch {
