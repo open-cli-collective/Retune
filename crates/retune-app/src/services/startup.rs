@@ -761,6 +761,16 @@ mod tests {
         .await
         .unwrap();
         hook.wait_until_reached();
+        // Queue a normal edit first. Even a no-op must wait for the writer
+        // before checking the track, without monopolizing transaction admission.
+        let editor = services.library.clone();
+        let edit = tokio::task::spawn_blocking(move || {
+            let snapshot = editor.read_snapshot();
+            let track = &snapshot.tracks()[0];
+            editor.set_track_enabled(track.id, track.enabled).unwrap();
+        });
+        let queued =
+            tokio::time::timeout(Duration::from_secs(2), services.library.edit_waiting()).await;
         let (send, admitted) = tokio::sync::oneshot::channel();
         let writer = services.library.clone();
         let commit = tokio::task::spawn_blocking(move || {
@@ -774,11 +784,13 @@ mod tests {
         let waiting = tokio::time::timeout(Duration::from_millis(200), &mut exit)
             .await
             .is_err();
-        let write_blocked = !commit.is_finished();
+        let write_blocked = !commit.is_finished() && !edit.is_finished();
         hook.release();
+        queued.unwrap();
         responsive.unwrap().unwrap();
         assert!(waiting && write_blocked);
         commit.await.unwrap();
+        edit.await.unwrap();
         periodic.await.unwrap().unwrap();
         exit.await.unwrap();
         assert!(services.maintenance.lock().unwrap().closed);
