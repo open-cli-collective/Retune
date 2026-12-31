@@ -3141,6 +3141,7 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('[data-import-nav="queue"]')?.textContent).not.toContain('Release One')
     await act(async () => ignore().click())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Three'))
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'genre_values')).toHaveLength(1)
     expect(view.textContent).toContain('Saving 2 ignored batches')
     expect([...view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')].every((button) => !button.disabled)).toBe(true)
     await emitNativeEvent('lastfm-import-changed', null)
@@ -3957,6 +3958,30 @@ describe('mounted native interaction boundaries', () => {
 })
 
 describe('Last.fm detail notifications', () => {
+  it('keeps the picker reply when an older detail refresh finishes last', async () => {
+    const fixtures = importerFixtures()
+    const stale = deferred<unknown>()
+    let reads = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
+      if (command === 'lastfm_import_page') return ++reads === 1 ? fixtures.collectionPage : stale.promise
+      if (command === 'lastfm_import_collection_preview_album') return fixtures.collectionPage
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('.import-selected-album-card')).not.toBeNull())
+    await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Manage Albums…')!.click())
+    await emitNativeEvent('lastfm-import-changed', null)
+    await waitFor(() => expect(reads).toBe(2))
+    await act(async () => view.querySelector<HTMLButtonElement>('.import-collection-dialog .import-selected-album button')!.click())
+    expect(invokeMock.mock.calls.some(([command]) => command === 'lastfm_import_collection_preview_album')).toBe(true)
+    await act(async () => stale.resolve({ ...fixtures.collectionPage, collection: null }))
+    expect(view.querySelector('.import-selected-album-card')).not.toBeNull()
+  })
+
   it.each([null, 1, 2])('only reuses the reply addressed to this batch (returned=%s)', async (returned) => {
     const fixtures = importerFixtures()
     const preview = deferred<unknown>()
