@@ -756,7 +756,10 @@ Players started with `Background::Full` also consolidate outstanding edits after
 existing catalog worker checks after its first 30-second interval and then
 every 15 minutes. The modification time of `library.json` supplies the age,
 so every full replacement resets the clock across launches. Shutdown ignores
-the age after draining playback. On-demand commands skip this maintenance.
+the age after waiting up to three seconds for playback persistence. If the
+drain fails or times out, the checkpoint can miss late writes. Shutdown
+waits for running maintenance and prevents queued jobs from reopening the
+folder. On-demand commands skip library maintenance.
 
 Maintenance runs on a blocking worker and yields to active syncs, imports,
 library transactions and writes. The recovery latch still applies. An empty

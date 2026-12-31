@@ -466,10 +466,26 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         let Ok(_gate) = self.write_gate.try_lock() else {
             return Ok(());
         };
+        // Allow async transactions to start preparing their changes while
+        // maintenance owns the disk. Their blocking writes take the same gate.
+        drop(active);
         self.restore_mutations.ensure_allowed()?;
         self.store
             .checkpoint_if_dirty(minimum_age)
             .map_err(|error| MessageCode::ChangeNotSaved.saying(error.to_string()))
+    }
+
+    /// Multi-file commits write outside the overlay store. Join the same
+    /// writer queue as maintenance before touching the library on disk.
+    pub(crate) fn commit_gate(&self) -> Result<MutexGuard<'_, ()>, UserMessage> {
+        let gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        Ok(gate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_for_test(&self) -> &S {
+        &self.store
     }
 
     pub fn begin_restore(&self) -> Result<LibraryRestore<'_, S, P>, UserMessage> {

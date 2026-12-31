@@ -383,7 +383,7 @@ impl FsOverlayStore {
         let library = self
             .load_with_fingerprints(None)?
             .ok_or_else(|| invalid("Missing library checkpoint"))?;
-        self.checkpoint(&library)
+        super::OverlayStore::save(self, &library)
     }
 
     pub(super) fn checkpoint(&self, library: &Library) -> StoreResult<()> {
