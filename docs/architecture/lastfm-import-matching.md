@@ -803,6 +803,16 @@ and typing or clearing the field protects that draft from subsequent page
 refreshes. A suggested genre is only applied through the normal explicit import
 or options action. Ratings are displayed without preselecting an import rating.
 
+### Review notifications
+
+A host may identify the calling editor with `Services::review_editor` for
+collection and matching commands. Only a successful page replacement emits
+`ImportDetailReturned` to an identified caller. The adapter sends the batch
+number to that editor and a general invalidation to other windows. The editor
+still updates queue totals and state and can skip the detail read if the batch
+is still selected. Missing pages and anonymous callers use `ImportChanged`.
+Editor identifiers are ephemeral routing hints and confer no authority.
+
 ### Resuming a review draft
 
 A host can include transient `edits` in `getImportBatch`. The application checks

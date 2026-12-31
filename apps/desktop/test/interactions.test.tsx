@@ -3956,9 +3956,8 @@ describe('mounted native interaction boundaries', () => {
   })
 })
 
-// Opt-in characterization for docs/lastfm-interaction-audit.md; no timing claims from jsdom.
-describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audit', () => {
-  it('refreshes state, queue and page on a collection command event despite its page response', async () => {
+describe('Last.fm detail notifications', () => {
+  it.each([null, 1, 2])('only reuses the reply addressed to this batch (returned=%s)', async (returned) => {
     const fixtures = importerFixtures()
     const preview = deferred<unknown>()
     invokeMock.mockImplementation(async (command) => {
@@ -3975,13 +3974,13 @@ describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audi
     await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Manage Albums…')!.click())
     const before = invokeMock.mock.calls.length
     await act(async () => view.querySelector<HTMLButtonElement>('.import-collection-dialog .import-selected-album button')!.click())
-    await emitNativeEvent('lastfm-import-changed', null)
-    await waitFor(() => expect(invokeMock.mock.calls.slice(before).map(([command]) => command)).toContain('lastfm_import_page'))
+    await emitNativeEvent('lastfm-import-changed', returned)
+    await waitFor(() => expect(invokeMock.mock.calls.slice(before).map(([command]) => command)).toContain('lastfm_import_queue'))
     const calls = invokeMock.mock.calls.slice(before).map(([command]) => command)
     expect(calls).toContain('lastfm_import_state')
     expect(calls).toContain('lastfm_import_queue')
     await act(async () => preview.resolve(fixtures.collectionPage))
-    console.log('AUDIT: collection preview + its invalidation event invoke', calls.join(', '))
+    expect(calls.filter(command => command === 'lastfm_import_page')).toHaveLength(returned === 1 ? 0 : 1)
   })
 
 })

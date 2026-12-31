@@ -92,6 +92,11 @@ pub enum AppEvent {
     /// The importer's window asks to show the account and its settings.
     LastfmSettingsWanted,
     ImportChanged,
+    /// The originating editor receives the updated detail in its reply.
+    ImportDetailReturned {
+        editor: String,
+        batch_id: u32,
+    },
     ImportApplyFinished(lastfm::importer::model::ImportApplyFinished),
     Player(PlayerStateEvent),
     PlaybackAuthorizationRequired(PlaybackAuthorizationPrompt),
