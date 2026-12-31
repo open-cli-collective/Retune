@@ -803,6 +803,14 @@ and typing or clearing the field protects that draft from subsequent page
 refreshes. A suggested genre is only applied through the normal explicit import
 or options action. Ratings are displayed without preselecting an import rating.
 
+### Queue snapshot lifetime
+
+Each materialized list owns one revision, label cache and cursor through a
+weak-key association. Active, archived, filtered and optimistic views inherit
+their source snapshot. A new revision reuses unchanged navigation records at
+the same rank. A record never references a previous label cache. Row reads
+use the list they were rendered from, including during a concurrent refresh.
+
 ### Review notifications
 
 A host may identify the calling editor with `Services::review_editor` for

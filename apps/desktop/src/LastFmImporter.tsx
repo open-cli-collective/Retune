@@ -12,7 +12,7 @@ import { libraryGateway } from './libraryGateway.ts'
 import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewEdits, type ReviewReceipt } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stateWords, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { queueSnapshotOf, bindQueue, reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stateWords, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
 import { filledIn, formatDate, formatMoment, formatNumber, formatSigned, perLanguage } from './formats.ts'
 import { albumTypeName } from './labels.ts'
 import { showLanguage } from './language.ts'
@@ -1062,7 +1062,7 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
   const range = useMemo(() => importQueueVisibleRange(items.length, viewport.scrollTop, viewport.height, IMPORT_QUEUE_ROW_HEIGHT, IMPORT_QUEUE_OVERSCAN), [items.length, viewport])
   const [windowVersion, setWindowVersion] = useState(0)
   useEffect(() => {
-    const snapshot = items[0]?.snapshot
+    const snapshot = queueSnapshotOf(items)
     if (!snapshot) return
     const visible = items.slice(range.start, range.end)
     if (visible.every(item => snapshot.rows.has(item.page))) return
@@ -1148,7 +1148,7 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
     <div className="import-queue-canvas" style={{ height: range.contentHeight }}>
       <div className="import-queue-window" style={{ transform: `translateY(${range.offsetTop}px)` }}>
         {items.slice(range.start, range.end).map((entry, index) => {
-          const item = displayQueueRow(entry)
+          const item = displayQueueRow(entry, items)
           if (!item) return <div key={entry.page} className="import-queue-entry" aria-hidden="true" style={{ height: IMPORT_QUEUE_ROW_HEIGHT }} />
           const absoluteIndex = range.start + index
           const title = importPageTitle(item)
@@ -1216,9 +1216,9 @@ export default function LastFmImporter() {
   const [selection, setSelected] = useState<ImportQueueItem | null>(null)
   // A hidden selection still anchors Next after sorting or refreshing.
   const selected = useMemo(() => {
-    if (!selection || !queue[0]?.snapshot || selection.snapshot === queue[0].snapshot) return selection
+    if (!selection || !queueSnapshotOf(queue) || queue[selection.rank ?? -1]?.page === selection.page) return selection
     const entry = queue.find(item => item.page === selection.page)
-    return entry ? { ...selection, rank: entry.rank, snapshot: entry.snapshot } : selection
+    return entry ? { ...selection, rank: entry.rank } : selection
   }, [selection, queue])
   const [page, setPage] = useState<PageView | null>(null)
   const editor = useRef<Editor | null>(null)
@@ -1321,14 +1321,14 @@ export default function LastFmImporter() {
       const orderedNextQueue = sortImportQueue(nextQueue, currentSort)
       const nextViewQueue = queueViewRef.current === 'archives' ? archivedImportQueue(orderedNextQueue) : activeImportQueue(orderedNextQueue, pendingIgnores.current)
       const navigableNextQueue = filterImportQueue(nextViewQueue, query)
-      const focus = reviewCursor(nextQueue[0]?.snapshot, currentSelectedPage, queueViewRef.current === 'archives')
+      const focus = reviewCursor(queueSnapshotOf(nextQueue), currentSelectedPage, queueViewRef.current === 'archives')
       const targetPage = focus ? focus.selected : currentSelectedPage
       const current = targetPage == null ? undefined : navigableNextQueue.find((item) => item.page === targetPage)
       const firstRemaining = navigableNextQueue[0]
       const target = current ?? ((nextState.phase === 'review' || nextState.phase === 'done') ? firstRemaining : undefined)
       if (startingPageGeneration !== pageRequestGeneration.current) return nextQueue
       if (target) {
-        const row = displayQueueRow(target) ?? await resolveQueueRow(target)
+        const row = displayQueueRow(target, nextQueue) ?? await resolveQueueRow(target, nextQueue)
         if (startingPageGeneration !== pageRequestGeneration.current || !isCurrentImportRefresh(requestGeneration, refreshGeneration)) return nextQueue
         const batch = { batchId: row.page, artist: row.artist, album: row.album }
         if (afterAccept) {
@@ -1405,17 +1405,17 @@ export default function LastFmImporter() {
     if (hasCode(error, QUEUE_EXPIRED)) void refreshQueueOnly()
     else reportError(error)
   }, [refreshQueueOnly, reportError])
-  const snapshot = queue[0]?.snapshot
+  const snapshot = queueSnapshotOf(queue)
   useEffect(() => {
     if (!snapshot || snapshot.sort === sort) return
     let current = true
     void readQueueWindow({ kind: 'sort', revision: snapshot.revision, sort }).then(({ order }) => {
       if (!current || !order) return
       setQueue(entries => {
-        if (entries[0]?.snapshot !== snapshot) return entries
+        if (queueSnapshotOf(entries) !== snapshot) return entries
         const reordered = { ...snapshot, sort }
         const byPage = new Map(entries.map(entry => [entry.page, entry]))
-        return order.map((page, rank) => ({ ...byPage.get(page)!, rank, snapshot: reordered }))
+        return bindQueue(order.map((page, rank) => ({ ...byPage.get(page)!, rank })), reordered)
       })
     }).catch(error => {
       if (!current) return
@@ -1489,7 +1489,7 @@ export default function LastFmImporter() {
       ? { revision: snapshot.revision, sort, query: queueFilter, states: snapshot.states }
       : undefined
     const neighbor = !view && nextRemainingImportQueue(filteredQueue, selected, sort)
-    const row = neighbor && displayQueueRow(neighbor)
+    const row = neighbor && displayQueueRow(neighbor, filteredQueue)
     const receipt = await lastfmGateway.apply(target, ids, true, archiveRemainder, options,
       view ?? (row ? { batchId: row.page, artist: row.artist, album: row.album } : undefined))
     const current = () => generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current
@@ -1504,7 +1504,7 @@ export default function LastFmImporter() {
       }
       if (queueViewRef.current === queueView && queueFilterRef.current === queueFilter &&
           filterDraft.current === queueFilter && sortRef.current === sort &&
-          (!view || confirmedQueue.current[0]?.snapshot?.revision === view.revision)) return receipt
+          (!view || queueSnapshotOf(confirmedQueue.current)?.revision === view.revision)) return receipt
 
       // A search may supersede even the replacement open. Keep the accepted
       // controls frozen and never take selection back from newer navigation.
@@ -1545,7 +1545,7 @@ export default function LastFmImporter() {
     try {
       await lastfmGateway.renameBatch(target, name)
       if (snapshot) await refreshQueueOnly()
-      else setQueue((current) => current.map((item) => item.page === target.batchId ? { ...item, name } : item))
+      else setQueue((current) => bindQueue(current.map((item) => item.page === target.batchId ? { ...item, name } : item), current))
       setSelected((current) => current?.page === target.batchId ? { ...current, name } : current)
       setPage((current) => current?.batchId === target.batchId ? { ...current, name } : current)
       setBatchNameEdit(null)
@@ -1619,7 +1619,7 @@ export default function LastFmImporter() {
     if (prefetchedTransition.current === transition) return
     prefetchedTransition.current = transition
     // ponytail: one-batch lookahead; widen only if measured navigation still stalls.
-    void resolveQueueRow(next).then(row => lastfmGateway.preparePage({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
+    void resolveQueueRow(next, filteredQueue).then(row => lastfmGateway.preparePage({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
       if (prefetchedTransition.current === transition) prefetchedTransition.current = ''
     })
   }, [filteredQueue, page, pageLoading, selected, sort])
@@ -1657,8 +1657,8 @@ export default function LastFmImporter() {
     const requestGeneration = pageRequestGeneration.current + 1
     setPageLoading(true)
     try {
-      await loadSelectedImportPage(pageRequestGeneration, displayQueueRow(item) ?? item, async (entry) => {
-        const target = displayQueueRow(entry) ?? await resolveQueueRow(entry)
+      await loadSelectedImportPage(pageRequestGeneration, displayQueueRow(item, queueSnapshot) ?? item, async (entry) => {
+        const target = displayQueueRow(entry, queueSnapshot) ?? await resolveQueueRow(entry, queueSnapshot)
         if (pageRequestGeneration.current !== requestGeneration) return null
         setSelected(target)
         return lastfmGateway.page({ batchId: target.page, artist: target.artist, album: target.album })
@@ -1694,13 +1694,13 @@ export default function LastFmImporter() {
     setSelected(null)
     setPage(null)
     setSelectedBatchPages((current) => { const next = new Set(current); next.delete(target.page); return next })
-    const navigable = filteredQueue.filter((item) => !pendingIgnores.current.has(item.page))
+    const navigable = bindQueue(filteredQueue.filter((item) => !pendingIgnores.current.has(item.page)), filteredQueue)
     const next = nextRemainingImportQueue(navigable, target, sort)
     if (next) void openQueueItem(next, navigable, true)
     else setPageLoading(false)
     try {
       const nextState = await lastfmGateway.review({ batchId: target.page, action: 'ignore-album', artist: target.artist, album: target.album })
-      setQueue((current) => current.map((item) => item.page === target.page ? { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album', error: null } : item))
+      setQueue((current) => bindQueue(current.map((item) => item.page === target.page ? { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album', error: null } : item), current))
       setState(nextState)
     } catch (reason) {
       reportError(`Could not ignore ${target.album || 'Singles'}: ${String(reason)}`)
@@ -1718,7 +1718,7 @@ export default function LastFmImporter() {
     pendingArchives.current.add(target.page)
     refreshGeneration.current += 1
     pageRequestGeneration.current += 1
-    const projection = queue.map((item) => item.page === target.page ? { ...item, archived: true, remaining: false, error: null } : item)
+    const projection = bindQueue(queue.map((item) => item.page === target.page ? { ...item, archived: true, remaining: false, error: null } : item), queue)
     const navigable = filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
     setQueue(projection)
     setSelected(null)
@@ -1753,7 +1753,7 @@ export default function LastFmImporter() {
       if (!combined) throw new Error('The combined Last.fm batch is no longer available.')
       const navigable = activeImportQueue(sortImportQueue(nextQueue, sort), pendingIgnores.current)
       const entry = navigable.find((item) => item.page === combined.batchId)
-      setSelected(entry ? await resolveQueueRow(entry) : null)
+      setSelected(entry ? await resolveQueueRow(entry, navigable) : null)
       setPage(pageWithQueuePosition(combined, navigable))
       setBatchNameError(null)
       setBatchNameEdit({ batchId: combined.batchId, surface: 'queue', draft: importPageTitle(combined), selectAll: true })
@@ -1774,7 +1774,7 @@ export default function LastFmImporter() {
     target.scrollIntoView({ block: 'nearest' })
   }, [pageLoading, selected])
   const navigateReview = (items: ImportQueueItem[], direction: 'next' | 'previous', focusQueue = false) => {
-    const current = items[0]?.snapshot
+    const current = queueSnapshotOf(items)
     if (!current || selectedPage === undefined) return false
     const archived = queueView === 'archives'
     // Optimistic removals may not yet exist in the session. Prefer the
@@ -1784,7 +1784,7 @@ export default function LastFmImporter() {
     const generation = pageRequestGeneration.current
     const valid = () => generation === pageRequestGeneration.current && selectedPageRef.current === selectedPage &&
       queueViewRef.current === queueView && queueFilterRef.current === queueFilter && sortRef.current === sort &&
-      confirmedQueue.current[0]?.snapshot?.revision === current.revision
+      queueSnapshotOf(confirmedQueue.current)?.revision === current.revision
     void loadReviewCursor(current, selectedPage, archived).then(cursor => {
       const page = cursor[direction]
       if (!valid() || page === null) return
@@ -1798,7 +1798,7 @@ export default function LastFmImporter() {
     const view = queueView === 'archives' ? archivedImportQueue(ordered) : activeImportQueue(ordered, pendingIgnores.current)
     const navigableSnapshot = filterImportQueue(view, queueFilter)
     if (navigateReview(navigableSnapshot, 'next', focusQueue)) return
-    if (!navigableSnapshot.length && queueView === 'archives' && queueSnapshot[0]?.snapshot) return
+    if (!navigableSnapshot.length && queueView === 'archives' && queueSnapshotOf(queueSnapshot)) return
     const next = queueView === 'archives' ? nextArchivedImportQueue(navigableSnapshot, selected) : nextRemainingImportQueue(navigableSnapshot, selected, sort)
     if (next) {
       void openQueueItem(next, navigableSnapshot, focusQueue)
@@ -1814,12 +1814,12 @@ export default function LastFmImporter() {
     const hint = snapshot && advance?.revision === snapshot.revision && advance.applied === appliedPage &&
       !pendingIgnores.current.size && !pendingArchives.current.size ? advance : undefined
     const navigableProjection = hint
-      ? filteredQueue.filter(item => item.page !== appliedPage)
+      ? bindQueue(filteredQueue.filter(item => item.page !== appliedPage), filteredQueue)
       : filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
     const next = hint
       ? navigableProjection.find(item => item.page === hint.next?.page)
       : nextRemainingImportQueue(navigableProjection, selected, sort)
-    if (next?.snapshot && hint?.next) cacheQueueRows(next.snapshot, [hint.next])
+    if (next && snapshot && hint?.next) cacheQueueRows(snapshot, [hint.next])
     applyProjections.add(projection)
     setQueue(projection)
     setSelectedBatchPages(current => {
@@ -1828,7 +1828,7 @@ export default function LastFmImporter() {
       pages.delete(appliedPage)
       return pages
     })
-    const row = next && displayQueueRow(next)
+    const row = next && displayQueueRow(next, navigableProjection)
     try {
       // Only consume the hint when it still matches the post-accept destination.
       if (prepared && row && prepared.batchId === row.page && prepared.artist === row.artist && prepared.album === row.album) {
