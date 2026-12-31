@@ -720,7 +720,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setPageError(undefined)
       setApplyState('enqueueing')
       receipt = await optionWrites.accept(currentReview.scope, () => onApply(page, selectedMappedIds, currentReview, shouldArchiveRemainder))
-      setApplyState(receipt && receipt.step !== 'stay' ? 'loading' : 'ready')
+      setApplyState(receipt ? 'loading' : 'ready')
     } catch (error) { setApplyState('error'); setPageError(refusal(t`Couldn’t accept this batch.`, error)) } finally { onMutation(false); setBusy(false) }
     if (receipt) await onApplied(receipt)
   }
@@ -1181,6 +1181,7 @@ export default function LastFmImporter() {
   const [queueFilter, setQueueFilter] = useState('')
   const filterDraft = useRef('')
   const filterGeneration = useRef(0)
+  const pendingFilter = useRef<Promise<void> | null>(null)
   const [queueFilterReset, setQueueFilterReset] = useState(0)
   const pendingIgnores = useRef(new Set<number>())
   const pendingArchives = useRef(new Set<number>())
@@ -1275,7 +1276,7 @@ export default function LastFmImporter() {
     { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, states: stateWords(), archived: queueViewRef.current === 'archives', selected: anchor },
     confirmedQueue.current,
   ), [])
-  const refresh = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
+  const refresh = useCallback(async (strict = false, clearMissingSelection = false): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     const startingPageGeneration = pageRequestGeneration.current
     const currentSelectedPage = selectedPageRef.current
@@ -1304,7 +1305,7 @@ export default function LastFmImporter() {
         setSelected(row)
         const pageGeneration = ++pageRequestGeneration.current
         await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album }), (nextPage) => setPage(pageWithQueuePosition(nextPage, navigableNextQueue)))
-      } else if (isCurrentImportRefresh(requestGeneration, refreshGeneration) && nextState.phase !== 'review' && nextState.phase !== 'done') {
+      } else if (isCurrentImportRefresh(requestGeneration, refreshGeneration) && (clearMissingSelection || (nextState.phase !== 'review' && nextState.phase !== 'done'))) {
         setSelected(null)
         setPage(null)
       }
@@ -1389,7 +1390,12 @@ export default function LastFmImporter() {
   }, [applyProjections, queue, snapshot, selectedPage, queueView, queueFilter, handleQueueError])
   const states = stateWords()
   const applyFilter = useCallback((query: string) => {
-    const show = () => { setQueueFilter(query); setSearchText(queueSearchTexts()) }
+    const show = () => {
+      queueFilterRef.current = query
+      setQueueFilter(query)
+      setSearchText(queueSearchTexts())
+    }
+    pendingFilter.current = null
     filterDraft.current = query
     const generation = ++filterGeneration.current
     if (snapshot && !query.trim()) {
@@ -1403,7 +1409,7 @@ export default function LastFmImporter() {
     }
     const selected = selectedPageRef.current
     const archived = queueView === 'archives'
-    void readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, states, archived }).then(response => {
+    pendingFilter.current = readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, states, archived }).then(response => {
       if (generation !== filterGeneration.current) return
       cacheQueueRows(snapshot, response.items)
       snapshot.matches = queueMatches(response.matches)
@@ -1412,25 +1418,31 @@ export default function LastFmImporter() {
       if (response.cursor && selected !== undefined) snapshot.focus = { anchor: selected, archived, sort: snapshot.sort, query, cursor: response.cursor }
       show()
     }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })
+      .finally(() => { if (generation === filterGeneration.current) pendingFilter.current = null })
   }, [snapshot, queueView, states, handleQueueError])
   useEffect(() => {
     applyFilter(filterDraft.current)
-    return () => { filterGeneration.current += 1 }
+    return () => { filterGeneration.current += 1; pendingFilter.current = null }
   }, [applyFilter])
   const submitApply = async (target: PageView, ids: string[], options: ReviewState, archiveRemainder: boolean) => {
     const generation = pageRequestGeneration.current
     const view = snapshot && queueView === 'active' && snapshot.sort === sort &&
-      snapshot.query === queueFilter && !pendingIgnores.current.size
+      snapshot.query === queueFilter && snapshot.states === states && !pendingIgnores.current.size && !pendingArchives.current.size
       ? { revision: snapshot.revision, sort, query: queueFilter, states: snapshot.states }
       : undefined
     const neighbor = !view && nextRemainingImportQueue(filteredQueue, selected, sort)
     const row = neighbor && displayQueueRow(neighbor)
     const receipt = await lastfmGateway.apply(target, ids, true, archiveRemainder, options,
       view ?? (row ? { batchId: row.page, artist: row.artist, album: row.album } : undefined))
+    // The frozen draft stays disabled until the worker publishes its new page.
+    if (receipt.step === 'stay' && generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current) return receipt
+    // A filter can be newer than the last rendered search. Wait for membership
+    // before choosing a destination, including when a second search supersedes it.
+    while (pendingFilter.current && generation === pageRequestGeneration.current) await pendingFilter.current
     if (generation !== pageRequestGeneration.current || target.batchId !== selectedPageRef.current ||
         queueViewRef.current !== queueView || queueFilterRef.current !== queueFilter || sortRef.current !== sort ||
         (view && confirmedQueue.current[0]?.snapshot?.revision !== view.revision)) {
-      if (generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current) void refresh()
+      if (generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current) await refresh(false, true)
       else void refreshQueueOnly()
       return undefined
     }
@@ -1727,7 +1739,7 @@ export default function LastFmImporter() {
     advancingApply.current = true
     const projection = projectAcknowledgedImportApply(queue, appliedPage, step === 'archive-remainder')
     const hint = snapshot && advance?.revision === snapshot.revision && advance.applied === appliedPage &&
-      !pendingIgnores.current.size ? advance : undefined
+      !pendingIgnores.current.size && !pendingArchives.current.size ? advance : undefined
     const navigableProjection = hint
       ? filteredQueue.filter(item => item.page !== appliedPage)
       : filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)

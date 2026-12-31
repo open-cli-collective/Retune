@@ -1525,6 +1525,71 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.filter(([command]) => command === 'lastfm_import_review').map(([, args]) => args?.action)).toEqual(['archive-batch', 'unarchive-batch'])
   })
 
+  it('keeps partially accepted choices frozen until the worker publishes the page', async () => {
+    const fixtures = importerFixtures()
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
+      if (command === 'lastfm_import_page') return structuredClone(fixtures.pages.get(1))
+      if (command === 'lastfm_import_apply') return { step: 'stay', prepared: null }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const accept = () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!
+    await waitFor(() => expect(accept()?.disabled).toBe(false))
+    const button = accept()
+    await act(async () => button.click())
+    expect(button.disabled).toBe(true)
+    expect(view.querySelector<HTMLSelectElement>('[aria-label="Import rating"]')!.disabled).toBe(true)
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'succeeded', batchId: 1 })
+    await waitFor(() => expect(accept().disabled).toBe(false))
+  })
+
+  it.each([true, false])('waits for a newer snapshot filter before advancing (match=%s)', async (match) => {
+    const fixtures = importerFixtures()
+    const third = { ...fixtures.queue[1], page: 3, album: 'Release Three' }
+    const filter = deferred<void>()
+    const ack = deferred<void>()
+    let filtered = false
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') {
+        const request = args?.view as { kind: string; query?: string }
+        if (request.kind === 'filter') {
+          await filter.promise
+          filtered = true
+          return { revision: 1, items: [third], matches: match ? [3] : [], cursor: { selected: match ? 3 : null, next: null, previous: null } }
+        }
+        return filtered && request.query === 'Three'
+          ? { revision: 2, items: [third], matches: match ? [3] : [], index: [[3, 1]], cursor: { selected: match ? 3 : null, next: null, previous: null } }
+          : { revision: 1, items: [...fixtures.queue, third], index: [[1, 3], [2, 2], [3, 1]], cursor: { selected: 1, next: 2, previous: 3 } }
+      }
+      if (command === 'lastfm_import_page') return args?.batchId === 3
+        ? { ...fixtures.pages.get(2)!, batchId: 3, album: third.album } : fixtures.pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_apply') {
+        await ack.promise
+        return { step: 'advance', advance: { revision: 1, applied: 1, next: fixtures.queue[1] }, prepared: withFixtureDraft(fixtures.pages.get(2)) }
+      }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const title = () => view.querySelector('#import-review-title')?.textContent
+    await waitFor(() => expect(title()).toContain('Release One'))
+    await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!.click())
+    const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
+    await typeInput(input, 'Three')
+    await act(async () => key(input, 'Enter'))
+    await act(async () => ack.resolve())
+    expect(title()).toContain('Release One')
+    await act(async () => filter.resolve())
+    if (match) await waitFor(() => expect(title()).toContain('Release Three'))
+    else await waitFor(() => expect(title()).toBeUndefined())
+  })
+
   it.each([false, true])('uses only the prepared neighbor that matches the destination (stale=%s)', async (stale) => {
     const fixtures = importerFixtures()
     const requests: unknown[] = []
