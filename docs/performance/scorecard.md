@@ -1334,6 +1334,19 @@ Release `audit_release_storage`, median of five alternating runs of 11 samples a
 
 A sparse 12,012-row experiment saved just 1.5% of bytes and slowed decoding from 21.57 to 34.11 ms by losing parallel reads. With the density guard both cases write identical 11,467,017-byte maps and decode in 15.04–15.20 ms on a separate run. These fixtures stay outside the fixed totals.
 
+### [#255](https://github.com/open-cli-collective/Retune/pull/255) · Accept before the next queue label loads
+
+| Last.fm review operation | 82068489 | 5ebeb045 |
+| --- | ---: | ---: |
+| Blocking reads after Accept, next page ready | 2 | 0 |
+| Blocking reads with a stale prepared page | 2 | 1 |
+| Row sorts during a rating and genre edit | 2 | 0 |
+| Patch one entry in a 20,445-entry index | 0.649 ms | 0.536 ms |
+| Build the full index | 1.092 ms | 1.173 ms |
+| First frame with next editable detail, 8,000 batches | 23.5 ms | 22 ms |
+
+Ten alternating WebKit pairs with immediate simulated replies gave a median paired saving of 0.5 ms, within frame variation. Unlike #159, this fixture withholds the next label and excludes native work. The queue timings are medians of three 31-sample Node runs per version. The mounted tests count blocking reads separately from background refresh and lookahead. These measurements leave the cumulative totals unchanged.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
