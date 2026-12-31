@@ -158,6 +158,7 @@ pub struct Services {
     importer_window: Arc<ImporterWindow>,
     /// Held while another frontend is started, and until this one has quit.
     switching: tokio::sync::Mutex<()>,
+    shadow_authorized: watch::Sender<bool>,
     hydrated: tokio::sync::watch::Sender<u8>,
     first_view: Mutex<Option<FirstView>>,
     missing_after_restore: bool,
@@ -318,6 +319,7 @@ impl Services {
             restore_mutations,
             boot: Mutex::new(Some(boot)),
             switching: tokio::sync::Mutex::default(),
+            shadow_authorized: watch::channel(false).0,
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(Some(FirstView::Reserved(initial_music))),
             app_data_dir: app_data_dir.to_owned(),
@@ -407,6 +409,7 @@ impl Services {
             boot: Mutex::new(None),
             importer_window: Default::default(),
             switching: tokio::sync::Mutex::default(),
+            shadow_authorized: watch::channel(false).0,
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(None),
             app_data_dir: app_data_dir.to_owned(),

@@ -457,14 +457,6 @@ function App() {
   }, [state.playlistRevision, state.connection])
 
   useEffect(() => {
-    if (!state.connection.connected || !state.connection.playbackAuthorized) return
-    const refresh = () => { void spotifyGateway.refreshShadows().catch(() => { /* Refresh errors remain on the shadow. */ }) }
-    refresh()
-    const timer = window.setInterval(refresh, 15 * 60 * 1000)
-    return () => window.clearInterval(timer)
-  }, [state.connection.connected, state.connection.playbackAuthorized])
-
-  useEffect(() => {
     if (playlists && state.selectedPlaylist && !playlists.some((playlist) => playlist.id === state.selectedPlaylist)) {
       dispatch({ type: 'source', source: 'music' })
     }

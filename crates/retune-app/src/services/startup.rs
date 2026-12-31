@@ -26,6 +26,20 @@ use std::{
 const CHECKPOINT_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECKPOINT_POLL: Duration = Duration::from_secs(15 * 60);
 
+// A slow refresh must not queue more ticks or block catalog maintenance.
+async fn schedule_shadows<F: std::future::Future<Output = ()>>(
+    mut authorized: tokio::sync::watch::Receiver<bool>,
+    mut check: impl FnMut() -> F,
+) {
+    while authorized.wait_for(|ready| *ready).await.is_ok() {
+        check().await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(15 * 60)) => {},
+            change = authorized.changed() => if change.is_err() { return },
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Maintenance {
     player: bool,
@@ -84,6 +98,25 @@ impl Services {
             self.start_playback(boot.playback_worker),
         ];
         if background == Background::Full {
+            let player = Arc::clone(self);
+            tasks.push(crate::tasks::spawn(schedule_shadows(
+                self.shadow_authorized.subscribe(),
+                move || {
+                    let player = Arc::clone(&player);
+                    async move {
+                        let now = unix_now();
+                        if player.playlists.read_snapshot().is_ok_and(|cache| {
+                            cache
+                                .playlists
+                                .iter()
+                                .any(|p| p.shadow.as_ref().is_some_and(|s| s.due(now)))
+                        }) {
+                            // The lifecycle checks account and freshness again under the gate.
+                            let _ = player.refresh_shadows(None, false, |_| {}).await;
+                        }
+                    }
+                },
+            )));
             crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
             tasks.push(crate::tasks::spawn(
                 Arc::clone(self).start_spotify(boot.cooldown, handed_over),
@@ -502,6 +535,41 @@ mod tests {
     };
     use retune_core::model::Library;
     use retune_spotify::client::Track as SpotifyTrack;
+
+    #[tokio::test(start_paused = true)]
+    async fn shadow_checks_park_until_authorized_and_resume_immediately() {
+        let (ready, rx) = tokio::sync::watch::channel(false);
+        let (tx, mut checks) = tokio::sync::mpsc::unbounded_channel();
+        let worker = tokio::spawn(schedule_shadows(rx, move || {
+            tx.send(()).unwrap();
+            std::future::ready(())
+        }));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::task::yield_now().await;
+        assert!(checks.is_empty());
+        ready.send(true).unwrap();
+        tokio::task::yield_now().await;
+        checks.try_recv().unwrap();
+        for _ in 0..4 {
+            tokio::time::advance(Duration::from_secs(899)).await;
+            tokio::task::yield_now().await;
+            assert!(checks.is_empty());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            checks.try_recv().unwrap();
+        }
+        ready.send(false).unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::task::yield_now().await;
+        assert!(checks.is_empty());
+        ready.send(true).unwrap();
+        tokio::task::yield_now().await;
+        checks.try_recv().unwrap();
+        drop(ready);
+        worker.await.unwrap();
+    }
 
     #[test]
     fn catalog_hydration_starts_without_a_current_tokio_runtime() {
