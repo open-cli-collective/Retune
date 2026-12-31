@@ -74,6 +74,7 @@ struct AppState {
     main_events: main_events::MainEventSink,
     media_keys: MediaKeys,
     shutdown_state: AtomicU8,
+    backup_dialog: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -278,6 +279,14 @@ fn relink_music(app: &tauri::AppHandle) {
 }
 
 fn full_backup(app: &tauri::AppHandle, restore: bool) {
+    // Hold through validation and the user's decision. A large import can
+    // take several seconds to inspect after the file picker disappears.
+    let Ok(permit) = Arc::clone(&app.state::<AppState>().backup_dialog).try_acquire_owned() else {
+        return;
+    };
+    let Some(parent) = app.get_webview_window("main") else {
+        return;
+    };
     let handle = app.clone();
     let dialog = app
         .dialog()
@@ -293,7 +302,11 @@ fn full_backup(app: &tauri::AppHandle, restore: bool) {
             };
             if !restore {
                 match services.back_up_retune(path).await {
-                    Ok(()) => handle.dialog().message(text!("backup-saved")).show(|_| {}),
+                    Ok(()) => handle
+                        .dialog()
+                        .message(text!("backup-saved"))
+                        .parent(&parent)
+                        .show(move |_| drop(permit)),
                     Err(e) => services.notify_error(e),
                 }
                 return;
@@ -311,6 +324,7 @@ fn full_backup(app: &tauri::AppHandle, restore: bool) {
             handle
                 .dialog()
                 .message(detail)
+                .parent(&parent)
                 .buttons(MessageDialogButtons::OkCancelCustom(
                     text!("replace-yes"),
                     text!("replace-no"),
@@ -318,6 +332,7 @@ fn full_backup(app: &tauri::AppHandle, restore: bool) {
                 .show(move |yes| {
                     if yes {
                         tauri::async_runtime::spawn(async move {
+                            let _permit = permit;
                             match services.stage_retune_restore(backup).await {
                                 Ok(()) => handle.exit(0),
                                 Err(e) => services.notify_error(e),
@@ -799,6 +814,7 @@ fn finish_startup(
         main_events: main_events::MainEventSink::default(),
         media_keys,
         shutdown_state: AtomicU8::new(0),
+        backup_dialog: Arc::new(tokio::sync::Semaphore::new(1)),
     });
     // Events reach the windows from here on.
     services.start(Background::Full);
