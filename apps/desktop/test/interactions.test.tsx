@@ -3787,7 +3787,8 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelectorAll('.import-match-cell.needs-action')).toHaveLength(0)
   })
 
-  it.each([false, true])('accepts from the middle and continues in the visible queue (filtered=%s)', async (filtered) => {
+  it.each(['none', 'before', 'during'])('accepts from the middle and respects the visible queue (filter=%s)', async (filterTiming) => {
+    const acknowledgement = deferred<void>()
     const fixtures = importerFixtures()
     const batches = ['Release A', 'Release B', 'Unrelated', 'Release C'].map((album, index) => ({
       ...fixtures.queue[0], page: index + 1, album, remainingPlayCount: 4 - index,
@@ -3801,6 +3802,7 @@ describe('mounted native interaction boundaries', () => {
         return { ...fixtures.pages.get(1)!, batchId: batch.page, album: batch.album }
       }
       if (command === 'lastfm_import_apply') {
+        if (filterTiming === 'during') await acknowledgement.promise
         currentQueue = currentQueue.filter((item) => item.page !== args?.batchId)
         return fixtures.state
       }
@@ -3810,7 +3812,7 @@ describe('mounted native interaction boundaries', () => {
     })
     const view = await render(<LastFmImporter />)
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release A'))
-    if (filtered) {
+    if (filterTiming === 'before') {
       const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
       await typeInput(filter, 'Release')
       await act(async () => key(filter, 'Enter'))
@@ -3819,10 +3821,17 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => openBatch('Release B').click())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release B'))
     await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Accept')!.click())
-    const expected = filtered ? 'Release C' : 'Unrelated'
+    if (filterTiming === 'during') {
+      const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
+      await typeInput(filter, 'Release C')
+      await act(async () => key(filter, 'Enter'))
+      await act(async () => acknowledgement.resolve())
+      expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 3 && !args?.prepareOnly)).toBe(false)
+    }
+    const expected = filterTiming !== 'none' ? 'Release C' : 'Unrelated'
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain(expected))
     expect(openBatch(expected).getAttribute('aria-current')).toBe('true')
-    expect(document.activeElement).toBe(openBatch(expected))
+    if (filterTiming !== 'during') expect(document.activeElement).toBe(openBatch(expected))
     expect(view.querySelector('.import-queue-list')?.textContent).not.toContain('Release B')
   })
 
