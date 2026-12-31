@@ -18,7 +18,60 @@ pub(super) struct ReviewFocus {
     cursor: ReviewCursor,
 }
 
+/// Identify the active view without sending its index back to the host.
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ReviewView {
+    pub revision: u64,
+    pub sort: QueueSort,
+    pub query: String,
+    pub states: Option<StateWords>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct ReviewAdvance {
+    pub revision: u64,
+    pub applied: u32,
+    pub next: Option<ImportQueueItem>,
+}
+
 impl ReviewSession {
+    /// Reuse the cursor only for the exact visible selection. Never sort or
+    /// scan the queue on the path to a durable enqueue.
+    pub(crate) fn advance_hint(
+        &self,
+        session: &LastFmImportSessionV2,
+        page: u32,
+        artist: &str,
+        album: &str,
+        view: ReviewView,
+    ) -> Option<ReviewAdvance> {
+        let focus = self.focus.as_ref()?;
+        let row = &self.items[*self.positions.get(&page)?];
+        if self.revision != view.revision
+            || focus.revision != view.revision
+            || !self.owns(session)
+            || session.phase == ImportPhase::Suspended
+            || focus.archived
+            || focus.sort != view.sort
+            || focus.cursor.selected != Some(page)
+            || focus.anchor.is_some_and(|id| id != page)
+            || row.artist != artist
+            || row.album != album
+            || focus.search != Search::new(&view.query, view.states)
+        {
+            return None;
+        }
+        let next = match focus.cursor.next {
+            Some(id) => Some(display(&self.items[*self.positions.get(&id)?])),
+            None => None,
+        };
+        Some(ReviewAdvance {
+            revision: self.revision,
+            applied: page,
+            next,
+        })
+    }
+
     pub(super) fn focus(
         &mut self,
         sort: QueueSort,

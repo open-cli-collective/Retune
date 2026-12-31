@@ -12,7 +12,7 @@ pub use crate::{
         connection::{credentials_from, Credentials, LastFmState},
         importer::{
             model::{ImportApplyFinished, ImportStateView, SyncStatus},
-            ReviewBatchKey,
+            ReviewBatchKey, ReviewTarget,
         },
         review::{
             model::{
@@ -26,8 +26,9 @@ pub use crate::{
             AlbumChoice, AlbumMatch, ImportPageItem, ImportPageView, LibraryMatchInfo,
             QueueEntry as ImportQueueEntry, QueuePatch as ImportQueuePatch,
             QueueRequest as ImportQueueRequest, QueueSort as ImportQueueSort,
-            QueueWindow as ImportQueueWindow, ReviewControls, ReviewCursor, ReviewDraft,
-            ReviewReceipt, ReviewStep, StateWords as ImportStateWords, LASTFM_QUEUE_PAGE_LIMIT,
+            QueueWindow as ImportQueueWindow, ReviewAdvance, ReviewControls, ReviewCursor,
+            ReviewDraft, ReviewReceipt, ReviewStep, ReviewView, StateWords as ImportStateWords,
+            LASTFM_QUEUE_PAGE_LIMIT,
         },
         status::SyncProgress as PlaySyncProgress,
     },

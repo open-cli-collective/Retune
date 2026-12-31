@@ -417,14 +417,14 @@ requests! { |services, progress|
         }).await;
     /// Accept rows of a batch, by default every row with a match. Continues
     /// after the reply. `archiveRest` archives the rows that are not accepted.
-    /// The default options are the saved ones. The reply has the `next` batch
-    /// ready to show, if it is already matched.
+    /// Options default to saved values. For `next`, send the active queue view
+    /// or an explicit neighbor. The reply may include a ready, matched page.
     AcceptImport {
         batch: ReviewBatchKey,
         rows: Option<Vec<String>>,
         #[serde(default)] archive_rest: bool,
         options: Option<ReviewControls>,
-        next: Option<ReviewBatchKey>,
+        next: Option<ReviewTarget>,
     } -> ReviewReceipt = {
         let (rows, options) = match (rows, options) {
             (Some(rows), Some(options)) => (rows, options),

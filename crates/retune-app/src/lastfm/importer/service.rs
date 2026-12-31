@@ -2288,6 +2288,24 @@ impl Service {
         .map(|work| (work, lease)))
     }
 
+    pub(super) fn advance_hint(
+        &self,
+        key: &ReviewBatchKey,
+        view: ReviewView,
+    ) -> Option<ReviewAdvance> {
+        let slot = self.session.try_lock().ok()?;
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
+            return None;
+        };
+        self.review_session.try_lock().ok()?.advance_hint(
+            session,
+            key.batch_id,
+            &key.artist,
+            &key.album,
+            view,
+        )
+    }
+
     pub(super) fn ready_neighbor(
         &self,
         key: ReviewBatchKey,

@@ -4,8 +4,8 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use retune_app::api::{
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportApplyFinished, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportQueuePage, ImportQueueRequest, ImportQueueWindow,
-    ImportStateView, ReviewAction, ReviewBatchKey, ReviewControls, ReviewReceipt, SyncStatus,
-    UserMessage, LASTFM_QUEUE_PAGE_LIMIT,
+    ImportStateView, ReviewAction, ReviewBatchKey, ReviewControls, ReviewReceipt, ReviewTarget,
+    SyncStatus, UserMessage, LASTFM_QUEUE_PAGE_LIMIT,
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -387,7 +387,7 @@ pub(crate) async fn lastfm_import_apply(
     archive_batch: bool,
     archive_remainder: bool,
     options: ReviewControls,
-    next: Option<ReviewBatchKey>,
+    next: Option<ReviewTarget>,
 ) -> Result<ReviewReceipt, UserMessage> {
     let state = app.state::<crate::AppState>();
     state

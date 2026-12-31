@@ -61,8 +61,8 @@ mod source;
 #[cfg(test)]
 use apply::{apply_work_pending, commit_apply_plan, run_apply_upstream_effect};
 
-pub use collection::ReviewBatchKey;
 use collection::*;
+pub use collection::{ReviewBatchKey, ReviewTarget};
 use coordinator::*;
 use incremental::*;
 #[cfg(test)]

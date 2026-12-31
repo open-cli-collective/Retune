@@ -293,8 +293,8 @@ impl QueueChanges {
 }
 
 mod navigation;
-pub use navigation::ReviewCursor;
 use navigation::ReviewFocus;
+pub use navigation::{ReviewAdvance, ReviewCursor, ReviewView};
 
 #[derive(Default)]
 pub struct ReviewSession {

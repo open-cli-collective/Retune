@@ -9,7 +9,7 @@ use super::{
     lazy_match_page, prepare_accept_all_batches, run_incremental_sync, set_sync_problem,
     AcceptAllCursor, AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode,
     ImportDefaults, ImportMatchSelection, ImportPageView, ImportQueuePage, ImportStateView,
-    ReviewAction, ReviewBatchKey, ReviewControls, Service,
+    ReviewAction, ReviewBatchKey, ReviewControls, ReviewTarget, Service,
 };
 
 use crate::{
@@ -643,7 +643,7 @@ where
         archive_batch: bool,
         archive_remainder: bool,
         options: ReviewControls,
-        next: Option<ReviewBatchKey>,
+        next: Option<ReviewTarget>,
         mut start_worker: StartWorker,
         mut changed: Changed,
     ) -> Result<crate::lastfm::review::ReviewReceipt, UserMessage>
@@ -664,6 +664,22 @@ where
         )
         .await?;
         drop(membership);
+        let (next, advance) = match next {
+            Some(ReviewTarget::View(view)) => {
+                let advance = self.service.advance_hint(&key, view);
+                let next = advance
+                    .as_ref()
+                    .and_then(|hint| hint.next.as_ref())
+                    .map(|row| ReviewBatchKey {
+                        batch_id: row.page,
+                        artist: row.artist.clone(),
+                        album: row.album.clone(),
+                    });
+                (next, advance)
+            }
+            Some(ReviewTarget::Batch(key)) => (Some(key), None),
+            None => (None, None),
+        };
         let step = apply_page(
             self.service,
             key.batch_id,
@@ -679,6 +695,7 @@ where
         let mut receipt = crate::lastfm::review::ReviewReceipt {
             step,
             prepared: None,
+            advance: advance.filter(|_| step != super::ReviewStep::Stay),
         };
         let Some(key) = next.filter(|_| step != super::ReviewStep::Stay) else {
             return Ok(receipt);

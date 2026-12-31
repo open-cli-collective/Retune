@@ -8,7 +8,8 @@ use crate::{
         importer::{
             check_progress_owner, different_account_connected, execute_apply_job, lastfm_username,
             model::{ApplyFailure, ImportDefaults, ImportPhase, ImportStateView, ReviewApplyJob},
-            recover_before_apply_job, run_import, Owners, ReviewBatchKey, RunnerGuard, UseCases,
+            recover_before_apply_job, run_import, Owners, ReviewBatchKey, ReviewTarget,
+            RunnerGuard, UseCases,
         },
         reconciliation::POLL_SECONDS,
         review::{ReviewControls, ReviewReceipt},
@@ -327,7 +328,7 @@ impl Services {
         archive_batch: bool,
         archive_remainder: bool,
         options: ReviewControls,
-        next: Option<ReviewBatchKey>,
+        next: Option<ReviewTarget>,
     ) -> Result<ReviewReceipt, UserMessage> {
         let batch_id = batch.batch_id;
         self.importer()
