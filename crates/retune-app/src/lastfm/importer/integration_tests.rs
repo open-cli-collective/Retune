@@ -14478,7 +14478,10 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
     let revision = open.revision;
     assert_eq!(open.index.unwrap()[0].0, 120);
     assert_eq!(open.items.len(), 65);
-    assert!(open.items.iter().all(|row| row.source_search.is_empty()));
+    assert!(open
+        .items
+        .iter()
+        .all(|row| row.source_search.capacity() == 0));
     let rows = || QueueRequest::Rows {
         revision,
         pages: vec![2, 1],

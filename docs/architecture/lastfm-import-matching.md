@@ -129,7 +129,8 @@ returned neighbors immediately while optimistically hiding pending edits.
 The portable queue view owns a read-only snapshot, ordered navigation entries
 and bounded row lookups by batch ID. Pending batches with every play still
 outstanding need only an ID and play count. A filter response includes the
-first 64 matching display rows. Entries include counts and eligibility so
+first 64 matching display rows. Display rows allocate no buffer for the
+normalized source text held in the session. Entries include counts and eligibility so
 selection and progress cover offscreen results. A revision and the session and
 account identities scope each lookup. Mutations still check the live session.
 The snapshot caches each requested order and sends a sequence of batch IDs

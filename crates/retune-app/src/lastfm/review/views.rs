@@ -715,7 +715,27 @@ impl ImportQueueItem {
     }
 }
 fn display(item: &ImportQueueItem) -> ImportQueueItem {
-    let mut row = item.clone();
-    row.source_search.clear();
-    row
+    // Keep normalized search text in the session, even for large collections.
+    ImportQueueItem {
+        source_search: String::new(),
+        page: item.page,
+        name: item.name.clone(),
+        artist: item.artist.clone(),
+        album: item.album.clone(),
+        custom_batch: item.custom_batch,
+        collection_shaped: item.collection_shaped,
+        album_label_count: item.album_label_count,
+        play_count: item.play_count,
+        imported_play_count: item.imported_play_count,
+        remaining_play_count: item.remaining_play_count,
+        latest: item.latest,
+        source_count: item.source_count,
+        remaining: item.remaining,
+        archived: item.archived,
+        album_entities: item.album_entities,
+        track_entities: item.track_entities,
+        status: item.status,
+        problem: item.problem.clone(),
+        retry_at: item.retry_at,
+    }
 }
