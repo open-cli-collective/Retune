@@ -15313,7 +15313,20 @@ fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
                 .cursor
         );
     }
+    let target = |query: &str| ReviewView {
+        revision: opened.revision,
+        sort: QueueSort::Plays,
+        query: query.into(),
+        states: None,
+    };
+    view.read(&session, focus(opened.revision, 2, "filterthis"))
+        .unwrap();
+    let hint = |view: &ReviewSession, query: &str| {
+        view.advance_hint(&session, 2, "Artist", "Album", target(query))
+    };
+    assert!(hint(&view, "filterthis").unwrap().next.is_none());
     let second = view.read(&session, focus(opened.revision, 2, "")).unwrap();
+    assert_eq!(hint(&view, "").unwrap().next.unwrap().page, 1);
     assert_eq!(second.cursor.unwrap().next, Some(1));
     for row in &mut rows {
         row.archived = true;
@@ -18226,6 +18239,36 @@ async fn check_review_receipt(contended: bool) {
         .unwrap()
         .unwrap()
         .controls;
+    let window = service
+        .queue_view(
+            QueueRequest::Open {
+                base: None,
+                selected: Some(1),
+                sort: QueueSort::Plays,
+                query: "artist".into(),
+                states: None,
+                archived: false,
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let target = |revision, query: &str| ReviewView {
+        revision,
+        sort: QueueSort::Plays,
+        query: query.into(),
+        states: None,
+    };
+    assert!(service
+        .advance_hint(&key(1).unwrap(), target(window.revision + 1, "artist"))
+        .is_none());
+    assert!(service
+        .advance_hint(&key(1).unwrap(), target(window.revision, "other"))
+        .is_none());
+    assert!(service
+        .advance_hint(&key(2).unwrap(), target(window.revision, "artist"))
+        .is_none());
     let mut held = None;
     let receipt = use_cases
         .apply(
@@ -18234,7 +18277,7 @@ async fn check_review_receipt(contended: bool) {
             true,
             false,
             controls,
-            key(2),
+            Some(ReviewTarget::View(target(window.revision, "artist"))),
             || {
                 if contended {
                     held = Some(service.sync_state.clone().try_lock_owned().unwrap());
@@ -18245,6 +18288,11 @@ async fn check_review_receipt(contended: bool) {
         .await
         .unwrap();
     assert_eq!(receipt.step, ReviewStep::Advance);
+    let hint = receipt.advance.unwrap();
+    assert_eq!(hint.applied, 1);
+    let next = hint.next.unwrap();
+    assert_eq!(next.page, 2);
+    assert!(next.source_search.is_empty());
     if contended {
         assert!(receipt.prepared.is_none());
     } else {

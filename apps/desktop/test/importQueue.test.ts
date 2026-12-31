@@ -56,7 +56,7 @@ const request = { kind: 'open', query: 'hit', sort: 'plays', archived: false } a
 test('review patches preserve untouched labels, move entries and replace search membership', async () => {
   const rows = [1, 2, 3].map(page => ({ page, album: 'Album ' + page }) as ImportQueueItem)
   const read = vi.spyOn(lastfmGateway, 'queueView')
-    .mockResolvedValueOnce({ revision: 1, index: [[1, 3], [2, 2], [3, 1]], matches: [1, 2], items: rows })
+    .mockResolvedValueOnce({ revision: 1, index: [[1, 3], [2, 7, 2, 5, 'failed', false, true], [3, 1]], matches: [1, 2], items: rows })
     .mockResolvedValueOnce({ revision: 1, items: [], patch: { base: 1, removed: [], entries: [] } })
     .mockResolvedValueOnce({ revision: 2, items: [{ ...rows[2], album: 'Hit' }], patch: { base: 1, removed: [1], entries: [[0, [3, 4], true], [2, [4, 1], false]] } })
     .mockResolvedValueOnce({ revision: 4, items: [], index: [[8, 1]], matches: [] })
@@ -68,6 +68,7 @@ test('review patches preserve untouched labels, move entries and replace search 
   expect(next.map(item => item.snapshot?.matches?.has(item.page))).toEqual([true, true, false])
   expect(displayQueueRow(next[0])?.album).toBe('Hit')
   expect(displayQueueRow(next[1])?.album).toBe('Album 2')
+  expect(next[1]).toEqual({ ...initial[1], snapshot: next[0].snapshot, rank: 1 })
   expect(initial[0].snapshot?.rows.get(3)?.album).toBe('Album 3')
   expect((await loadImportQueue(() => true, request, next)).map(item => item.page)).toEqual([8])
 })

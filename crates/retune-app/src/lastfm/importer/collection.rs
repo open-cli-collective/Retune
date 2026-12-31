@@ -77,6 +77,14 @@ pub struct ReviewBatchKey {
     pub album: String,
 }
 
+/// Older clients may still supply an explicit neighbor.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ReviewTarget {
+    Batch(ReviewBatchKey),
+    View(crate::lastfm::review::ReviewView),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn current_account_binding<T>(
     service: &Service,

@@ -1,5 +1,5 @@
 import { createProgressChannel, tauriInvoker, type Invoker, type SpotifyPlayRequest } from './ipc.ts'
-import type { ReviewState, CountMode, ImportConfidence, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
+import type { ReviewState, CountMode, ImportConfidence, ImportQueuePage, ImportQueueItem, QueueSnapshot, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
 import type { LastFmImportDefaults, LastFmImportState, LastFmState, SearchAlbum } from './types.ts'
 
 export type AlbumCandidate = { uri: string; name: string; artist: string; inLibrary: boolean; relation: 'best-match' | 'same-songs' | 'superset' | null; trackUris: string[]; trackNames: string[]; trackArtists: string[]; trackAlbums: string[]; imageUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number; trackNumbers?: (number | null)[]; trackDurations?: number[] }
@@ -19,7 +19,9 @@ export type PageView = { draft: ReviewDraft; albumMatch?: { strong: boolean; ext
 export type ReviewStep = 'stay' | 'advance' | 'archive-remainder'
 export type ReviewAction = 'archive-batch' | 'unarchive-batch' | 'skip-album' | 'restore' | 'ignore-album' | 'ignore-artist'
 
-export type ReviewReceipt = { step: ReviewStep; prepared: PageView | null }
+type ReviewView = Pick<QueueSnapshot, 'revision' | 'sort' | 'query' | 'states'>
+type ReviewAdvance = { revision: number; applied: number; next: ImportQueueItem | null }
+export type ReviewReceipt = { step: ReviewStep; advance?: ReviewAdvance; prepared: PageView | null }
 
 type Batch = { batchId: number; artist: string; album: string }
 
@@ -63,7 +65,7 @@ export function createLastFmGateway(invoke: Invoker) {
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),
     review: ({ batchId, action, artist, album }: Batch & { action: ReviewAction }) => invoke<LastFmImportState>('lastfm_import_review', { batchId, action, artist, album }),
     saveOptions: ({ batchId, artist, album }: Batch, options: ReviewState) => invoke<void>('lastfm_import_options', { batchId, artist, album, options }),
-    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState, next?: Batch) => invoke<{ step: ReviewStep; prepared: WirePage | null }>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options, ...(next && { next }) })
+    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState, next?: Batch | ReviewView) => invoke<{ step: ReviewStep; advance?: ReviewAdvance; prepared: WirePage | null }>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options, ...(next && { next }) })
       .then(receipt => receipt?.prepared ? { ...receipt, prepared: resolvePage(receipt.prepared) } : receipt),
     retryApply: (batchId: number) => invoke<void>('lastfm_import_retry_apply', { batchId }),
     countMode: (targetUri: string, mode: CountMode) => invoke<void>('lastfm_import_count_mode', { targetUri, mode }),

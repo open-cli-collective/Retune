@@ -63,6 +63,7 @@ import { LastFmSync } from '../src/LastFmSync.tsx'
 import LastFmImporter, { ImportQueueFilter } from '../src/LastFmImporter.tsx'
 import { GetInfo, MultipleItemInformation, Preferences } from '../src/dialogViews.tsx'
 import PreferencesWindow from '../src/PreferencesWindow.tsx'
+import * as reviewState from '../src/lastfmImportState.ts'
 import { filterImportQueue, type ImportQueueItem } from '../src/lastfmImportState.ts'
 import { TrackList } from '../src/libraryViews.tsx'
 import { SpotifySearch } from '../src/spotifyViews.tsx'
@@ -1524,6 +1525,89 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.filter(([command]) => command === 'lastfm_import_review').map(([, args]) => args?.action)).toEqual(['archive-batch', 'unarchive-batch'])
   })
 
+  it('keeps partially accepted choices frozen until the worker publishes the page', async () => {
+    const fixtures = importerFixtures()
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
+      if (command === 'lastfm_import_page') return structuredClone(fixtures.pages.get(1))
+      if (command === 'lastfm_import_apply') return { step: 'stay', prepared: null }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const accept = () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!
+    await waitFor(() => expect(accept()?.disabled).toBe(false))
+    const button = accept()
+    await act(async () => button.click())
+    expect(button.disabled).toBe(true)
+    expect(view.querySelector<HTMLSelectElement>('[aria-label="Import rating"]')!.disabled).toBe(true)
+    await emitNativeEvent('lastfm-import-apply-finished', { status: 'succeeded', batchId: 1 })
+    await waitFor(() => expect(accept().disabled).toBe(false))
+  })
+
+  it.each(['match', 'empty', 'expired', 'changed again'])('waits for a newer snapshot filter before advancing (%s)', async (scenario) => {
+    const match = scenario !== 'empty'
+    const fixtures = importerFixtures()
+    const third = { ...fixtures.queue[1], page: 3, album: 'Release Three' }
+    const filter = deferred<void>()
+    const ack = deferred<void>()
+    let filtered = false
+    const opened = deferred<void>()
+    const queries: string[] = []
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') {
+        const request = args?.view as { kind: string; query?: string }
+        if (request.kind === 'filter') {
+          await filter.promise
+          filtered = true
+          if (scenario === 'expired') return { revision: 2, items: [] }
+          return { revision: 1, items: [third], matches: match ? [3] : [], cursor: { selected: match ? 3 : null, next: null, previous: null } }
+        }
+        if (request.kind === 'open' && filtered) {
+          queries.push(request.query!)
+          if (scenario === 'changed again' && request.query === 'Three') await opened.promise
+        }
+        if (request.query === 'absent') return { revision: 3, items: [], matches: [], index: [[3, 1]], cursor: { selected: null, next: null, previous: null } }
+        return filtered && request.query === 'Three'
+          ? { revision: 2, items: [third], matches: match ? [3] : [], index: [[3, 1]], cursor: { selected: match ? 3 : null, next: null, previous: null } }
+          : { revision: 1, items: [...fixtures.queue, third], index: [[1, 3], [2, 2], [3, 1]], cursor: { selected: 1, next: 2, previous: 3 } }
+      }
+      if (command === 'lastfm_import_page') return args?.batchId === 3
+        ? { ...fixtures.pages.get(2)!, batchId: 3, album: third.album } : fixtures.pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_apply') {
+        await ack.promise
+        return { step: 'advance', advance: { revision: 1, applied: 1, next: fixtures.queue[1] }, prepared: withFixtureDraft(fixtures.pages.get(2)) }
+      }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const title = () => view.querySelector('#import-review-title')?.textContent
+    await waitFor(() => expect(title()).toContain('Release One'))
+    await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!.click())
+    const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
+    await typeInput(input, 'Three')
+    await act(async () => key(input, 'Enter'))
+    await act(async () => ack.resolve())
+    expect(title()).toContain('Release One')
+    await act(async () => filter.resolve())
+    if (scenario === 'changed again') {
+      await typeInput(input, 'absent')
+      await act(async () => key(input, 'Enter'))
+      await act(async () => opened.resolve())
+      await waitFor(() => expect(title()).toBeUndefined())
+      expect(queries).toEqual(['Three', 'absent'])
+      return
+    }
+    expect(queries).toEqual(['Three'])
+    if (match) await waitFor(() => expect(title()).toContain('Release Three'))
+    else await waitFor(() => expect(title()).toBeUndefined())
+  })
+
   it.each([false, true])('uses only the prepared neighbor that matches the destination (stale=%s)', async (stale) => {
     const fixtures = importerFixtures()
     const requests: unknown[] = []
@@ -1531,16 +1615,20 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') {
+        if ((args?.view as { kind: string } | undefined)?.kind === 'rows' && !applied) {
+          // Viewport hydration has not caught up with keyboard navigation.
+          return { revision: 1, items: [] }
+        }
         requests.push(args?.view)
         return applied
           ? { revision: 2, items: fixtures.queue.slice(1), index: [[2, 2]], cursor: { selected: 2, previous: null, next: null } }
-          : { revision: 1, items: fixtures.queue, index: [[1, 3], [2, 2]], cursor: { selected: 1, previous: null, next: 2 } }
+          : { revision: 1, items: fixtures.queue.slice(0, 1), index: [[1, 3], [2, 2]], cursor: { selected: 1, previous: null, next: 2 } }
       }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
       if (command === 'lastfm_import_apply') {
         applied = true
         const page = fixtures.pages.get(2)!
-        return { step: 'advance', prepared: withFixtureDraft(stale ? { ...page, artist: 'Another artist' } : page) }
+        return { step: 'advance', advance: { revision: 1, applied: 1, next: fixtures.queue[1] }, prepared: withFixtureDraft(stale ? { ...page, artist: 'Another artist' } : page) }
       }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
@@ -1551,7 +1639,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!.click())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
     expect(invokeMock.mock.calls.find(([command]) => command === 'lastfm_import_apply')?.[1]?.next)
-      .toEqual({ batchId: 2, artist: 'Artist', album: 'Release Two' })
+      .toMatchObject({ revision: 1, sort: 'plays', query: '' })
     expect(invokeMock.mock.calls.filter(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && !args.prepareOnly)).toHaveLength(stale ? 1 : 0)
     expect(requests).toMatchObject([{ kind: 'open' }, { kind: 'open', base: 1, selected: 2 }])
     expect(view.textContent).not.toContain('Another artist')
@@ -3551,6 +3639,7 @@ describe('mounted native interaction boundaries', () => {
     const genre = view.querySelector<HTMLInputElement>('input[aria-label="Import genre"]')!
     const optionCalls = () => invokeMock.mock.calls.filter(([command]) => command === 'lastfm_import_options')
 
+    const sorts = vi.spyOn(reviewState, 'sortImportRows')
     await typeInput(genre, 'Dream Pop')
     expect(optionCalls()).toHaveLength(0)
     const rating = view.querySelector<HTMLSelectElement>('select[aria-label="Import rating"]')!
@@ -3570,6 +3659,9 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(optionCalls().length).toBe(beforeEnter + 1))
     expect(optionCalls().at(-1)?.[1]?.options).toEqual(expect.objectContaining({ genre: 'Post Rock' }))
 
+    const count = sorts.mock.calls.length
+    sorts.mockRestore()
+    expect(count).toBe(0)
     await typeInput(genre, 'Shoegaze')
     await act(async () => [...view.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Accept')!.click())
     await waitFor(() => expect(invokeMock.mock.calls.some(([command]) => command === 'lastfm_import_apply')).toBe(true))
@@ -3778,7 +3870,8 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelectorAll('.import-match-cell.needs-action')).toHaveLength(0)
   })
 
-  it.each([false, true])('accepts from the middle and continues in the visible queue (filtered=%s)', async (filtered) => {
+  it.each(['none', 'before', 'during'])('accepts from the middle and respects the visible queue (filter=%s)', async (filterTiming) => {
+    const acknowledgement = deferred<void>()
     const fixtures = importerFixtures()
     const batches = ['Release A', 'Release B', 'Unrelated', 'Release C'].map((album, index) => ({
       ...fixtures.queue[0], page: index + 1, album, remainingPlayCount: 4 - index,
@@ -3792,6 +3885,7 @@ describe('mounted native interaction boundaries', () => {
         return { ...fixtures.pages.get(1)!, batchId: batch.page, album: batch.album }
       }
       if (command === 'lastfm_import_apply') {
+        if (filterTiming === 'during') await acknowledgement.promise
         currentQueue = currentQueue.filter((item) => item.page !== args?.batchId)
         return fixtures.state
       }
@@ -3801,7 +3895,7 @@ describe('mounted native interaction boundaries', () => {
     })
     const view = await render(<LastFmImporter />)
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release A'))
-    if (filtered) {
+    if (filterTiming === 'before') {
       const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
       await typeInput(filter, 'Release')
       await act(async () => key(filter, 'Enter'))
@@ -3810,10 +3904,17 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => openBatch('Release B').click())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release B'))
     await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Accept')!.click())
-    const expected = filtered ? 'Release C' : 'Unrelated'
+    if (filterTiming === 'during') {
+      const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
+      await typeInput(filter, 'Release C')
+      await act(async () => key(filter, 'Enter'))
+      await act(async () => acknowledgement.resolve())
+      expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 3 && !args?.prepareOnly)).toBe(false)
+    }
+    const expected = filterTiming !== 'none' ? 'Release C' : 'Unrelated'
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain(expected))
     expect(openBatch(expected).getAttribute('aria-current')).toBe('true')
-    expect(document.activeElement).toBe(openBatch(expected))
+    if (filterTiming !== 'during') expect(document.activeElement).toBe(openBatch(expected))
     expect(view.querySelector('.import-queue-list')?.textContent).not.toContain('Release B')
   })
 

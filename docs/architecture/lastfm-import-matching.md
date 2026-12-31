@@ -855,9 +855,14 @@ All use the prepare-only intent. They run matching and report invalidations
 without projecting or transferring a page. A subsequent open reads current
 queue position, review controls and library metadata.
 
-On Accept the host may send the predicted neighbor's batch ID, artist and
-album. After durable enqueue, the receipt carries the authoritative review
-step and optionally a fresh projection of that neighbor. The ready-only
+On Accept a host can send the active queue revision, sort, query and localized
+state words in `next`. Before enqueue, `retune-app` checks the resident owner,
+batch identity and cached cursor under nonblocking locks. On a match, an
+advancing receipt includes that revision, the accepted page ID and the next
+display row, even outside the loaded window. A null next row ends this search.
+A missing advance hint leaves navigation to the host. Explicit neighbor keys
+remain supported. After durable enqueue the receipt carries the authoritative
+review step and optionally a fresh projection of the neighbor. The ready-only
 projection in `retune-app` excludes search, seeding and collection reranking.
 Desktop verifies both owners against an exact membership snapshot, skips
 busy locks and gives the optional read five milliseconds. A blocking worker
