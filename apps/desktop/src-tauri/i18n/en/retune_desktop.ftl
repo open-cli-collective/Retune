@@ -122,3 +122,10 @@ restore-retune = Restore Retune…
 backup-saved = Backup verified and saved. Audio files and sign-in credentials are excluded.
 restore-detail = { $date } · { $count } tracks{ $account }. Replace all Retune data, including any import work? Retune will quit. Reopen it to finish restoring. A safety copy will be saved in the app data folder.
 backup-label = Retune backup
+
+relink-folder = Relink Music Folder…
+relink-detail = Matched { $matched }. Missing { $missing }. Conflicts { $conflicts }. Only matched references will change. No files will be moved or copied.
+relink-done = Relinked { $count } tracks.
+relink-action = Relink
+
+relink-question = Some restored music files are missing. Locate a music folder now?

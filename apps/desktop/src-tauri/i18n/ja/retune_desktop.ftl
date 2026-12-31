@@ -142,3 +142,10 @@ restore-retune = Retune を復元…
 backup-saved = 音声ファイルと認証情報を除いてバックアップを検証し、保存しました。
 restore-detail = { $date } · { $count } 曲{ $account }。インポート作業を含む全データを置き換えますか？Retune は終了します。再度開くと復元が完了します。データフォルダに控えを保存します。
 backup-label = Retune バックアップ
+
+relink-folder = 音楽フォルダを再リンク…
+relink-detail = 一致 { $matched }、不明 { $missing }、競合 { $conflicts }。一致した参照のみ変更します。ファイルは移動もコピーもしません。
+relink-done = { $count } 曲を再リンクしました。
+relink-action = 再リンク
+
+relink-question = 一部の音楽ファイルが見つかりません。今すぐ音楽フォルダを指定しますか？

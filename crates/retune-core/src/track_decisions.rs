@@ -203,6 +203,58 @@ impl Library {
         }
     }
 
+    /// Rename local identities as a single edit. History and merge undo refer
+    /// to the same URI, including at earlier stages of a chain of merges.
+    pub fn relink_files(&mut self, changes: &BTreeMap<String, String>) -> Result<(), String> {
+        let mut targets = HashSet::new();
+        if changes.iter().any(|(from, to)| {
+            !from.starts_with("file:") || !to.starts_with("file:") || !targets.insert(to.as_str())
+        }) || self
+            .known_tracks()
+            .any(|t| targets.contains(t.uri.as_str()))
+            || self
+                .decisions
+                .retained
+                .iter()
+                .any(|uri| targets.contains(uri.as_str()))
+        {
+            return Err("A destination is already associated with another track.".into());
+        }
+        let positions: Vec<_> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| changes.contains_key(&t.uri).then_some(i))
+            .collect();
+        if positions.len() != changes.len() {
+            return Err("The library changed. Locate the folder again.".into());
+        }
+        let replace = |track: &mut TrackRecord| {
+            if let Some(to) = changes.get(&track.uri) {
+                track.uri = to.clone();
+            }
+        };
+        let mut next = self.clone();
+        for i in positions {
+            replace(&mut next.tracks[i]);
+        }
+        let decisions = Arc::make_mut(&mut next.decisions);
+        for merge in &mut decisions.merges {
+            for track in &mut merge.before {
+                replace(track)
+            }
+            replace(&mut merge.after);
+        }
+        for (from, to) in changes {
+            if decisions.retained.remove(from) {
+                decisions.retained.insert(to.clone());
+            }
+        }
+        decisions.rebuild_aliases()?;
+        *self = next;
+        Ok(())
+    }
+
     /// Includes archived identities for sync matching and diagnostics only.
     pub fn known_tracks(&self) -> impl Iterator<Item = &TrackRecord> {
         self.tracks.iter().chain(self.archived_tracks())
@@ -612,6 +664,29 @@ mod tests {
         assert_eq!(reopened.get(id), Some(&original));
         assert!(reopened.is_retained("one"));
         assert!(reopened.add(source("two", "New")).0 > id.0);
+    }
+
+    #[test]
+    fn relinking_survives_merge_undo_and_rejects_reserved_files() {
+        let mut library = Library::new();
+        let ids = ["file:///one", "file:///two"].map(|uri| library.add(source(uri, uri)));
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                options(MergePlayCount::Highest),
+            )
+            .unwrap();
+        let before = library.clone();
+        let change = |to: &str| BTreeMap::from([("file:///one".to_string(), to.to_string())]);
+        assert!(library.relink_files(&change("file:///two")).is_err());
+        assert_eq!(library, before);
+        library.relink_files(&change("file:///moved")).unwrap();
+        let mut library = import(&export_json(&library)).unwrap();
+        assert_eq!(library.canonical_uri("file:///two"), "file:///moved");
+        library.undo_track_merge(ids[0]).unwrap();
+        assert_eq!(library.get(ids[0]).unwrap().uri, "file:///moved");
+        assert_eq!(library.get(ids[1]).unwrap().uri, "file:///two");
     }
 
     #[test]

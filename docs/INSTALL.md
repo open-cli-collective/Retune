@@ -210,3 +210,9 @@ optional. Restore also works offline.
 To add tracks from an older JSON export, use **Merge Library…**. To replace
 the library from that export use **Restore Library…**. These operations
 do not restore an unfinished Last.fm review.
+
+If your local music moved, select the new top-level music folder when
+prompted after restore or use **File → Relink Music Folder…** later. Review
+the counts and example path before confirming. Repeat for other drives.
+Unmatched or conflicting tracks keep their existing records. The operation
+does not move, copy or add music.

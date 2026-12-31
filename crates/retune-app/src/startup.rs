@@ -73,6 +73,7 @@ pub enum FirstLibrary {
 }
 
 pub struct StartupFiles {
+    pub(crate) missing_after_restore: bool,
     pub(crate) app_data_dir: PathBuf,
     pub(crate) lock: DataFolderLock,
     pub(crate) library: Library,
@@ -114,7 +115,7 @@ pub(crate) fn load_as(
     restore::RestoreStore::new(app_data_dir)
         .recover()
         .map_err(not_loaded)?;
-    crate::archive::recover(app_data_dir).map_err(not_loaded)?;
+    let restored = crate::archive::recover(app_data_dir).map_err(not_loaded)?;
     let store = FsOverlayStore::new(app_data_dir);
     let mut fingerprints = Default::default();
     let (library, recovery_notice, needs_save) = match store
@@ -156,7 +157,13 @@ pub(crate) fn load_as(
     let startup_cooldown = FsCooldownStore::new(app_data_dir)
         .effective_cooldown(crate::unix_now())
         .map_err(not_loaded)?;
+    let missing_after_restore = restored
+        && library.tracks().iter().any(|track| {
+            track.uri.starts_with("file:")
+                && retune_audio::path_from_file_uri(&track.uri).is_ok_and(|path| !path.is_file())
+        });
     Ok(StartupFiles {
+        missing_after_restore,
         app_data_dir: app_data_dir.to_owned(),
         lock,
         library,

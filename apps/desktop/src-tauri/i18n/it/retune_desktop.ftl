@@ -142,3 +142,10 @@ restore-retune = Ripristina Retune…
 backup-saved = Backup verificato e salvato senza file audio né credenziali.
 restore-detail = { $date } · { $count } brani{ $account }. Sostituire tutti i dati di Retune, comprese le importazioni? Retune si chiuderà. Riaprilo per terminare. Una copia verrà salvata nella cartella dei dati.
 backup-label = Backup di Retune
+
+relink-folder = Ricollega cartella musicale…
+relink-detail = Trovati { $matched }. Mancanti { $missing }. Conflitti { $conflicts }. Cambiano solo i riferimenti trovati. Nessun file verrà spostato o copiato.
+relink-done = Brani ricollegati { $count }.
+relink-action = Ricollega
+
+relink-question = Mancano alcuni file musicali. Scegliere una cartella ora?

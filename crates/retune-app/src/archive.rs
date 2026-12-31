@@ -348,7 +348,7 @@ impl FullRestore {
 // The old player has drained and released the folder. No importer, playback
 // worker or provider can publish while we replace the snapshot. Rename only
 // after the safety copy is durable; interrupted applications replay the ZIP.
-pub(crate) fn recover(root: &Path) -> Result<()> {
+pub(crate) fn recover(root: &Path) -> Result<bool> {
     let result = apply(root);
     // Before the applying rename nothing has changed. Do not trap the user
     // in a startup loop if the safety copy fails or a staged file is damaged.
@@ -378,12 +378,12 @@ pub(crate) fn staged_setting(root: &Path, key: &str) -> Option<String> {
     None
 }
 
-fn apply(root: &Path) -> Result<()> {
+fn apply(root: &Path) -> Result<bool> {
     let pending = root.join(PENDING);
     let applying = root.join(APPLYING);
     let resume = regular(&applying)?;
     if !resume && !regular(&pending)? {
-        return Ok(());
+        return Ok(false);
     }
     let bytes =
         crate::durable_file::read_limited(if resume { &applying } else { &pending }, LIMIT)?;
@@ -445,7 +445,7 @@ fn apply(root: &Path) -> Result<()> {
     }
     write_files(root, &files)?;
     durable_remove(&applying)?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

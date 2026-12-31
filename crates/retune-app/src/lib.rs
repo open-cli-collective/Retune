@@ -32,6 +32,7 @@ mod playlist_shadow;
 mod playlist_state;
 mod playlist_view;
 mod playlists;
+mod relink;
 mod request;
 mod restore;
 mod restore_latch;

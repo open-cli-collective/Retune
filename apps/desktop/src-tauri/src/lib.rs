@@ -227,6 +227,56 @@ fn import_local_files(app: &tauri::AppHandle) {
         });
 }
 
+fn relink_music(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    app.dialog()
+        .file()
+        .set_title(text!("relink-folder"))
+        .pick_folder(move |path| {
+            let Some(path) = path else { return };
+            tauri::async_runtime::spawn(async move {
+                let services = Arc::clone(&handle.state::<AppState>().services);
+                let path = match path.into_path() {
+                    Ok(path) => path,
+                    Err(e) => return services.notify_error(e.to_string()),
+                };
+                let plan = match services.locate_music_folder(path).await {
+                    Ok(plan) => plan,
+                    Err(e) => return services.notify_error(e),
+                };
+                let detail = text!(
+                    "relink-detail",
+                    matched = plan.matched(),
+                    missing = plan.missing(),
+                    conflicts = plan.conflicts()
+                );
+                if plan.matched() == 0 {
+                    return handle.dialog().message(detail).show(|_| {});
+                }
+                handle
+                    .dialog()
+                    .message(format!("{detail}\n\n{}", plan.example()))
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        text!("relink-action"),
+                        text!("replace-no"),
+                    ))
+                    .show(move |yes| {
+                        if yes {
+                            tauri::async_runtime::spawn(async move {
+                                match services.relink_music(plan).await {
+                                    Ok(count) => handle
+                                        .dialog()
+                                        .message(text!("relink-done", count = count))
+                                        .show(|_| {}),
+                                    Err(e) => services.notify_error(e),
+                                }
+                            });
+                        }
+                    });
+            });
+        });
+}
+
 fn full_backup(app: &tauri::AppHandle, restore: bool) {
     let handle = app.clone();
     let dialog = app
@@ -410,6 +460,7 @@ fn install_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Resul
         .separator()
         .text("add_local_files", text!("menu-add-files"))
         .text("add_local_folder", text!("menu-add-folder"))
+        .text("relink_music", text!("relink-folder"))
         .separator()
         .text("backup_retune", text!("backup-retune"))
         .text("restore_retune", text!("restore-retune"))
@@ -527,6 +578,7 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
         }
         "add_local_files" => import_local_files(app),
         "add_local_folder" => import_local_folder(app),
+        "relink_music" => relink_music(app),
         "backup_retune" => full_backup(app, false),
         "restore_retune" => full_backup(app, true),
         "export_library" => export_library(app),
@@ -750,6 +802,20 @@ fn finish_startup(
     });
     // Events reach the windows from here on.
     services.start(Background::Full);
+    if services.missing_after_restore() {
+        let handle = app.clone();
+        app.dialog()
+            .message(text!("relink-question"))
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                text!("relink-action"),
+                text!("replace-no"),
+            ))
+            .show(move |yes| {
+                if yes {
+                    relink_music(&handle);
+                }
+            });
+    }
     tauri::async_runtime::spawn(async move {
         if let Err(error) = services.remember_frontend().await {
             log::warn!("Could not remember this player: {error}");

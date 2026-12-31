@@ -45,6 +45,7 @@ pub use crate::{
         ShadowView,
     },
     playlists::Shadow,
+    relink::RelinkPlan,
     request::{
         method_names, schema, Artwork, BackupReply, Following, InvalidRequest, OnProgress,
         PlayReply, Progress, Request, TrackId,
