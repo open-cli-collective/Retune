@@ -1531,16 +1531,20 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') {
+        if ((args?.view as { kind: string } | undefined)?.kind === 'rows' && !applied) {
+          // Viewport hydration has not caught up with keyboard navigation.
+          return { revision: 1, items: [] }
+        }
         requests.push(args?.view)
         return applied
           ? { revision: 2, items: fixtures.queue.slice(1), index: [[2, 2]], cursor: { selected: 2, previous: null, next: null } }
-          : { revision: 1, items: fixtures.queue, index: [[1, 3], [2, 2]], cursor: { selected: 1, previous: null, next: 2 } }
+          : { revision: 1, items: fixtures.queue.slice(0, 1), index: [[1, 3], [2, 2]], cursor: { selected: 1, previous: null, next: 2 } }
       }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
       if (command === 'lastfm_import_apply') {
         applied = true
         const page = fixtures.pages.get(2)!
-        return { step: 'advance', prepared: withFixtureDraft(stale ? { ...page, artist: 'Another artist' } : page) }
+        return { step: 'advance', advance: { revision: 1, applied: 1, next: fixtures.queue[1] }, prepared: withFixtureDraft(stale ? { ...page, artist: 'Another artist' } : page) }
       }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
@@ -1551,7 +1555,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!.click())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
     expect(invokeMock.mock.calls.find(([command]) => command === 'lastfm_import_apply')?.[1]?.next)
-      .toEqual({ batchId: 2, artist: 'Artist', album: 'Release Two' })
+      .toMatchObject({ revision: 1, sort: 'plays', query: '' })
     expect(invokeMock.mock.calls.filter(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && !args.prepareOnly)).toHaveLength(stale ? 1 : 0)
     expect(requests).toMatchObject([{ kind: 'open' }, { kind: 'open', base: 1, selected: 2 }])
     expect(view.textContent).not.toContain('Another artist')
