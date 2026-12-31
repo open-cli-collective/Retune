@@ -58,6 +58,16 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
   }
   for (const page of touched) snapshot.rows.delete(page)
   cacheQueueRows(snapshot, window.items)
+  // Most option and matching edits leave every batch in place. Copy the
+  // contiguous reference array once and only materialize changed records.
+  const stable = !patch.removed.length && touched.size === patch.entries.length &&
+    patch.entries.every(([rank, [page]], i) => previous[rank]?.page === page &&
+      (!i || patch.entries[i - 1][0] < rank))
+  if (stable && (!base.matches || patch.entries.every(([, [page], matches]) => base.matches!.has(page) === matches))) {
+    const entries = previous.slice()
+    for (const [rank, entry] of patch.entries) entries[rank] = navigationEntry(entry, rank)
+    return bindQueue(entries, snapshot)
+  }
   // Changed rows already carry final ranks. Merge them into the untouched
   // sequence without shifting the tail for every insertion.
   const entries: ImportQueueItem[] = []

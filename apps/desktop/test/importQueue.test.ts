@@ -73,6 +73,25 @@ test('review patches preserve untouched labels, move entries and replace search 
   expect((await loadImportQueue(() => true, request, next)).map(item => item.page)).toEqual([8])
 })
 
+test('in-place edits share the untouched tail and preserve independent search results and labels', async () => {
+  const index: [number, number][] = Array.from({ length: 20445 }, (_, i) => [i + 1, 1])
+  const label = (album: string) => ({ page: 1, album }) as ImportQueueItem
+  vi.spyOn(lastfmGateway, 'queueView')
+    .mockResolvedValueOnce({ revision: 1, index, matches: [1, 2], items: [label('Before')] })
+    .mockResolvedValueOnce({ revision: 2, items: [label('After')], patch: { base: 1, removed: [], entries: [[0, [1, 3], true]] } })
+    .mockResolvedValueOnce({ revision: 3, items: [], patch: { base: 2, removed: [], entries: [[0, [1, 3], false]] } })
+  const before = await loadImportQueue(() => true, request)
+  const after = await loadImportQueue(() => true, request, before)
+  const hidden = await loadImportQueue(() => true, request, after)
+  expect(after.filter((item, i) => item !== before[i])).toHaveLength(1)
+  expect(after[0].playCount).toBe(3)
+  expect(displayQueueRow(before[0], before)?.album).toBe('Before')
+  expect(displayQueueRow(after[0], after)?.album).toBe('After')
+  expect(queueSnapshotOf(after)?.matches?.has(1)).toBe(true)
+  expect(queueSnapshotOf(hidden)?.matches?.has(1)).toBe(false)
+  expect(queueSnapshotOf(hidden)?.matches?.has(2)).toBe(true)
+})
+
 test('a patch can replace every batch and rejects gaps in final ranks', async () => {
   vi.spyOn(lastfmGateway, 'queueView')
     .mockResolvedValueOnce({ revision: 1, index: [[1, 1]], items: [] })
