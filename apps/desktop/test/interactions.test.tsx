@@ -927,10 +927,11 @@ describe('mounted native interaction boundaries', () => {
     const onNext = vi.fn()
     const onPrev = vi.fn()
     const onSeek = vi.fn()
+    const readTitle = vi.fn(() => 'One')
     const progress = createPlaybackProgress()
     const view = await render(<TransportBar
       progress={progress}
-      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', artist: 'Artist', album: 'Album', durationSecs: 7200, shuffle: false }}
+      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, get name() { return readTitle() }, artist: 'Artist', album: 'Album', durationSecs: 7200, shuffle: false }}
       query=""
       scope="library"
       volume={50}
@@ -946,6 +947,8 @@ describe('mounted native interaction boundaries', () => {
       onOrigin={() => {}}
       onArtwork={() => {}}
     />)
+    expect(readTitle).toHaveBeenCalled()
+    readTitle.mockClear()
     const timeLabels = () => Array.from(view.querySelectorAll('.progress-row time'), time => time.getAttribute('aria-label'))
     const fill = view.querySelector<HTMLElement>('.seek-rail > span')!
     expect(timeLabels()).toEqual(['0:00', '-2:00:00'])
@@ -962,6 +965,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => progress.update(7201))
     expect(timeLabels()).toEqual(['2:00:01', '-0:00'])
     expect(fill.style.transform).toBe('translate3d(0%, 0, 0)')
+    expect(readTitle).not.toHaveBeenCalled()
     const prev = view.querySelector('button[aria-label="Previous track"]')!
     const next = view.querySelector('button[aria-label="Next track"]')!
     prev.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))

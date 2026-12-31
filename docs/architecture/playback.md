@@ -11,7 +11,8 @@ reading its initial playback snapshot and receives only the controlled Spotify
 track URI and playing flag; elapsed-time updates do not refresh the review.
 
 The main window sends native elapsed-only changes to a per-player presentation
-store subscribed by the transport. The controller publishes the current
+store subscribed by the position row. Ticks leave the surrounding title,
+artwork, search field and transport buttons alone. The controller publishes the current
 track metadata, active queue index and length, and playback flags through
 the main event subscription. A replacement subscriber receives the latest
 session even while paused. A newer pending update takes precedence over the
