@@ -34,6 +34,12 @@ function navigation(window: QueueWindow, request: OpenQueue): ImportQueueItem[] 
 
 function navigationEntry(entry: QueueEntry, rank: number, snapshot: QueueSnapshot): ImportQueueItem {
   const [page, playCount, importedPlayCount = 0, remainingPlayCount = playCount, status, archived = false, remaining = true] = entry
+  return navigationRow(snapshot, rank, page, playCount, importedPlayCount, remainingPlayCount, status, archived, remaining)
+}
+
+// Every index entry has the same shape. Display-only fields live in snapshot.rows.
+function navigationRow(snapshot: QueueSnapshot, rank: number, page: number, playCount: number, importedPlayCount: number,
+  remainingPlayCount: number, status: ImportQueueItem['status'], archived: ImportQueueItem['archived'], remaining: boolean): ImportQueueItem {
   return {
     snapshot, rank, page, playCount, importedPlayCount, remainingPlayCount, status, archived, remaining,
     artist: '', album: '', latest: 0, sourceCount: 0, albumEntities: 0, trackEntities: 0,
@@ -71,7 +77,8 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
   for (const item of previous) {
     if (touched.has(item.page)) continue
     if (changed < changes.length) insertChanges()
-    entries.push({ ...item, rank: entries.length, snapshot })
+    entries.push(navigationRow(snapshot, entries.length, item.page, item.playCount, item.importedPlayCount,
+      item.remainingPlayCount, item.status, item.archived, item.remaining))
   }
   insertChanges()
   if (changed !== patch.entries.length) throw new Error('Invalid Last.fm queue rank.')
