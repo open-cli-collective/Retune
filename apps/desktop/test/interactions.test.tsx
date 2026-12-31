@@ -63,6 +63,7 @@ import { LastFmSync } from '../src/LastFmSync.tsx'
 import LastFmImporter, { ImportQueueFilter } from '../src/LastFmImporter.tsx'
 import { GetInfo, MultipleItemInformation, Preferences } from '../src/dialogViews.tsx'
 import PreferencesWindow from '../src/PreferencesWindow.tsx'
+import * as reviewState from '../src/lastfmImportState.ts'
 import { filterImportQueue, type ImportQueueItem } from '../src/lastfmImportState.ts'
 import { TrackList } from '../src/libraryViews.tsx'
 import { SpotifySearch } from '../src/spotifyViews.tsx'
@@ -3555,6 +3556,7 @@ describe('mounted native interaction boundaries', () => {
     const genre = view.querySelector<HTMLInputElement>('input[aria-label="Import genre"]')!
     const optionCalls = () => invokeMock.mock.calls.filter(([command]) => command === 'lastfm_import_options')
 
+    const sorts = vi.spyOn(reviewState, 'sortImportRows')
     await typeInput(genre, 'Dream Pop')
     expect(optionCalls()).toHaveLength(0)
     const rating = view.querySelector<HTMLSelectElement>('select[aria-label="Import rating"]')!
@@ -3574,6 +3576,9 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(optionCalls().length).toBe(beforeEnter + 1))
     expect(optionCalls().at(-1)?.[1]?.options).toEqual(expect.objectContaining({ genre: 'Post Rock' }))
 
+    const count = sorts.mock.calls.length
+    sorts.mockRestore()
+    expect(count).toBe(0)
     await typeInput(genre, 'Shoegaze')
     await act(async () => [...view.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Accept')!.click())
     await waitFor(() => expect(invokeMock.mock.calls.some(([command]) => command === 'lastfm_import_apply')).toBe(true))

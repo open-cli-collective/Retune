@@ -877,34 +877,43 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const mappedIds = useMemo(() => page.draft.mapped.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
   const selectedMappedIds = selectionTouched ? mappedIds.filter((id) => rowSelection.ids.has(id)) : mappedIds
   const requiredMatchIds = useMemo(() => page.draft.missing.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
-  const requiredMatches = new Set(requiredMatchIds)
+  const requiredMatches = useMemo(() => new Set(requiredMatchIds), [requiredMatchIds])
   const collection = page.collection !== null
   const collectionMatches = page.collection
   const selectedCollectionUris = collectionMatches ? selectedCollectionAlbumUris(collectionMatches.cachedAlbums, collectionMatches.selectedAlbumUris) : []
   const addedCollectionAlbums = collectionMatches?.cachedAlbums.filter((candidate) => selectedCollectionUris.includes(candidate.uri)) ?? []
   const selectedCollectionAlbumSummary = plural(selectedCollectionUris.length, { one: '# album added', other: '# albums added' })
   const wholeAlbumDisabled = busy || failed || !review.importContent || !selectedAlbumUri
-  const orderedRows = sortImportRows(page.rows, requiredMatchIds, rowSort)
-  const mergeMembers = new Map(Object.entries(page.fuzzyGroups).map(([target, ids]) => [target, new Set(ids)]))
-  const mergeGroups = new Map<string, PageItem[]>()
-  for (const item of orderedRows) {
-    const target = matchedTrack(item)?.uri
-    if (!target || separateSourceIds.has(item.source.stableId) || !mergeMembers.get(target)?.has(item.source.stableId)) continue
-    const key = `${target}:${item.decision.status}`
-    const group = mergeGroups.get(key) ?? []
-    group.push(item)
-    mergeGroups.set(key, group)
-  }
-  const mergedRows = new Map<string, PageItem[]>()
-  for (const group of mergeGroups.values()) {
-    if (group.length > 1 || group.some((item) => item.source.variants.length > 1)) {
-      for (const item of group) mergedRows.set(item.source.stableId, group)
+  const orderedRows = useMemo(() => sortImportRows(page.rows, requiredMatchIds, rowSort), [page.rows, requiredMatchIds, rowSort])
+  const { mergedRows, visibleRows } = useMemo(() => {
+    const mergeMembers = new Map(Object.entries(page.fuzzyGroups).map(([target, ids]) => [target, new Set(ids)]))
+    const mergeGroups = new Map<string, PageItem[]>()
+    for (const item of orderedRows) {
+      const target = matchedTrack(item)?.uri
+      if (!target || separateSourceIds.has(item.source.stableId) || !mergeMembers.get(target)?.has(item.source.stableId)) continue
+      const key = `${target}:${item.decision.status}`
+      const group = mergeGroups.get(key) ?? []
+      group.push(item)
+      mergeGroups.set(key, group)
     }
-  }
+    const mergedRows = new Map<string, PageItem[]>()
+    for (const group of mergeGroups.values()) {
+      if (group.length > 1 || group.some((item) => item.source.variants.length > 1)) {
+        for (const item of group) mergedRows.set(item.source.stableId, group)
+      }
+    }
+    const visibleRows = orderedRows.filter((item) => !mergedRows.has(item.source.stableId) || mergedRows.get(item.source.stableId)![0] === item)
+    return { mergedRows, visibleRows }
+  }, [orderedRows, page.fuzzyGroups, separateSourceIds])
   const mergedIds = (id: string) => mergedRows.get(id)?.map((item) => item.source.stableId) ?? [id]
-  const visibleRows = orderedRows.filter((item) => !mergedRows.has(item.source.stableId) || mergedRows.get(item.source.stableId)![0] === item)
-  const selectableIds = orderedRows.filter((item) => ['pending', 'skipped'].includes(item.decision.status)).map((item) => item.source.stableId)
-  const { selectable, accepted } = reviewSelection(selectableIds, mappedIds, selectionTouched ? rowSelection.ids : undefined)
+  // Rust partitions every actionable row. Keep display order for shift-selection.
+  const selectableIds = useMemo(() => {
+    const actionable = new Set([...mappedIds, ...requiredMatchIds])
+    return orderedRows.map(item => item.source.stableId).filter(id => actionable.has(id))
+  }, [orderedRows, mappedIds, requiredMatchIds])
+  const { selectable, accepted } = useMemo(() =>
+    reviewSelection(selectableIds, mappedIds, selectionTouched ? rowSelection.ids : undefined),
+  [selectableIds, mappedIds, selectionTouched, rowSelection.ids])
   const selectedRowIds = selectionTouched ? [...accepted] : []
   const allRowsSelected = selectableIds.length > 0 && accepted.size === selectableIds.length
   const selectRow = (id: string, event: ReactMouseEvent<HTMLDivElement>) => {
