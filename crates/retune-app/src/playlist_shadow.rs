@@ -143,8 +143,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
     }
     /// Waits for running edits, then releases the mutation gate so that slow
     /// shadow fetches never hold up playlist edits.
-    async fn settled_cache(&self) -> Result<PlaylistCache, UserMessage> {
-        let (_operation, cache) = self.state.begin_mutation().await?;
+    async fn settled_cache(&self) -> Result<std::sync::Arc<PlaylistCache>, UserMessage> {
+        let (_operation, cache) = self.state.begin_read().await?;
         Ok(cache)
     }
     pub async fn shadow<R: ShadowReader>(
@@ -354,6 +354,38 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "compares read-only shadow preflight with copying the same settled cache"]
+    async fn audit_shadow_snapshot() {
+        let state = PlaylistState::<_, Policy>::new(
+            PlaylistCache {
+                playlists: (0..1000)
+                    .map(|id| playlist(&format!("playlist-{id}"), None))
+                    .collect(),
+            },
+            Store,
+        );
+        let mut times = [vec![], vec![]];
+        for n in 0..36 {
+            for offset in 0..2 {
+                let arm = (n + offset) % 2;
+                let start = std::time::Instant::now();
+                if arm == 0 {
+                    std::hint::black_box(state.begin_mutation().await.unwrap());
+                } else {
+                    std::hint::black_box(state.begin_read().await.unwrap());
+                }
+                if n >= 5 {
+                    times[arm].push(start.elapsed().as_nanos());
+                }
+            }
+        }
+        for (arm, mut samples) in times.into_iter().enumerate() {
+            samples.sort_unstable();
+            println!("shadow snapshot arm={arm} median_ns={}", samples[15]);
+        }
+    }
+
+    #[tokio::test]
     async fn slow_shadow_refresh_neither_blocks_nor_overwrites_edits() {
         let shadow = || {
             Some(Shadow {
@@ -390,6 +422,10 @@ mod tests {
                 session: &session,
                 changed: || Ok(()),
             };
+            let current = state.read_snapshot().unwrap();
+            let settled = service.settled_cache().await.unwrap();
+            assert!(Arc::ptr_eq(&current, &settled));
+            drop(settled);
             let refresh = service.refresh::<SlowReader>(None, true, || 100, |_| {});
             let edit = async {
                 STARTED.acquire().await.unwrap().forget();

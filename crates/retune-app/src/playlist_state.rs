@@ -146,6 +146,15 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         crate::playlists::cached_library_tracks(&cache, uris)
     }
     pub async fn begin_mutation(&self) -> Result<(PlaylistOperation, PlaylistCache), UserMessage> {
+        let (operation, cache) = self.begin_read().await?;
+        Ok((operation, cache.as_ref().clone()))
+    }
+
+    /// Observe a settled playlist revision without copying its records.
+    /// The caller drops the operation before starting any provider work.
+    pub(crate) async fn begin_read(
+        &self,
+    ) -> Result<(PlaylistOperation, Arc<PlaylistCache>), UserMessage> {
         let guard = Arc::clone(&self.mutation_gate).lock_owned().await;
         self.restore_mutations.ensure_allowed()?;
         let cache = self
@@ -157,7 +166,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
                 current: Arc::clone(&self.current),
                 remote_outcome_uncertain: false,
             },
-            cache.as_ref().clone(),
+            cache,
         ))
     }
 

@@ -487,8 +487,9 @@ or counts. List/track commands hide or reject shadows from another account.
 The main window checks every 15 minutes and when opening a shadow. Snapshots
 become due after six hours, with 15-minute backoff after failure; a manual
 Refresh bypasses that age check. Shadow fetches run one at a time under their
-own gate, outside the mutation gate, so a slow refresh never delays playlist
-edits. Each result is then applied to the latest cache, skipping shadows removed
+own gate. Preflight waits for an in-flight mutation, borrows a shared snapshot
+and releases the mutation gate before provider work. Only publication needs a
+writable copy of the current playlist records. Each result is then applied to the latest cache, skipping shadows removed
 meanwhile. Complete metadata is required before replacement.
 Partial/truncated lists, unsupported non-track items, and metadata failures keep
 the last successful snapshot and report an error. Metadata for unchanged track
