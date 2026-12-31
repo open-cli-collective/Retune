@@ -67,6 +67,14 @@ and manifests, mapping decisions, sync cursor and backlog, deferred saves,
 receipts and pending submissions. Audio, credentials and derived indexes
 are excluded. The ZIP and expanded contents each have a 2 GiB limit.
 
+After comparing both snapshots, explicit backups stream each readable local
+track once to compute SHA-256. The optional `local-file-sha256.json` maps
+local URIs to 32-byte digests and is limited to 64 MiB. A restored digest
+survives a subsequent backup if that URI is offline. Safety copies preserve
+any existing index. Restore validates the index without opening audio files
+and clears stale indexes when restoring older backups. Relinking checks the
+candidate bytes both at preview and at confirmation.
+
 The manifest names each component with its length and SHA-256 digest. Archive
 readers accept only known entries and verify the component formats in a
 temporary directory. After confirmation the player writes the verified bytes

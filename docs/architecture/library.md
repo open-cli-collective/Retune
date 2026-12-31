@@ -39,10 +39,12 @@ same text merges their Retune album group.
 Both players offer folder relinking after a full restore with missing music
 and from the File menu. For each missing local URI the app checks suffixes
 of the old path beneath the selected folder. It requires a unique, readable
-file within the canonical folder, checks duration and available title and
-artist tags, and requires both tags for a filename alone. Multiple candidates,
-reserved targets and collisions stay unresolved. The preview is recomputed
-before applying. The domain replaces URIs together with their occurrences
+file within the canonical folder. When a backup supplies a SHA-256 fingerprint,
+the file must match it exactly, even if the library artist or title differs
+from the embedded tags. Without a fingerprint, the app checks duration and
+available title and artist tags and requires both tags for a filename alone.
+Multiple candidates, reserved targets and collisions stay unresolved.
+The preview is recomputed before applying. The domain replaces URIs together with their occurrences
 in retained identities and merge history, then rebuilds aliases. Existing
 IDs, ratings and counts survive. No audio is written or imported.
 

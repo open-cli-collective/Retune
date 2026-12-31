@@ -156,7 +156,7 @@ pub struct Services {
     hydrated: tokio::sync::watch::Sender<u8>,
     first_view: Mutex<Option<FirstView>>,
     missing_after_restore: bool,
-    app_data_dir: PathBuf,
+    pub(crate) app_data_dir: PathBuf,
     development_credentials: bool,
     events: EventSink,
     open_url: UrlOpener,

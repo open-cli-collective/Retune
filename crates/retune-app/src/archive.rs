@@ -3,6 +3,7 @@
 use crate::{
     durable_file::{atomic_write, durable_remove, sync_parent},
     lastfm::{connection, storage},
+    relink::{fingerprints, Fingerprints, FINGERPRINTS},
     settings::Settings,
     store::{
         FsOverlayStore, FsPlaylistStore, FsSettingsStore, FsSpotifyLibraryStore, OverlayStore,
@@ -20,6 +21,7 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type Files = BTreeMap<String, Vec<u8>>;
 const OPTIONAL: &[&str] = &[
+    FINGERPRINTS,
     "playlists.json",
     "spotify-library.json",
     "artist-genres.json",
@@ -253,6 +255,12 @@ fn validate(files: &Files) -> Result<(usize, Option<String>)> {
     let tracks = retune_core::io::import(&files["library.json"])?
         .tracks()
         .len();
+    if let Some(data) = files.get(FINGERPRINTS) {
+        if data.len() as u64 > crate::relink::INDEX_LIMIT {
+            return Err("Local music fingerprint index too large".into());
+        }
+        serde_json::from_slice::<Fingerprints>(data)?;
+    }
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     write_files(root, files)?;
@@ -300,9 +308,20 @@ pub(crate) fn export(root: &Path, path: &Path) -> Result<()> {
     }
     // Two identical collections give a common instant between reads. Transactions
     // spanning files also leave a journal, rejected by collect and validate.
-    let files = collect(root)?;
+    let mut files = collect(root)?;
     if files != collect(root)? {
         return Err("Retune data changed during backup. Please retry when sync finishes.".into());
+    }
+    // Hash audio only once, outside the two snapshot reads. Never open paths
+    // from an incoming archive during validation or restore.
+    let previous = files
+        .remove(FINGERPRINTS)
+        .map(|data| serde_json::from_slice::<Fingerprints>(&data))
+        .transpose()?
+        .unwrap_or_default();
+    let hashes = fingerprints(&retune_core::io::import(&files["library.json"])?, &previous);
+    if !hashes.is_empty() {
+        files.insert(FINGERPRINTS.into(), serde_json::to_vec(&hashes)?);
     }
     atomic_write(path, &verified(files)?, Some(0o600))?;
     Ok(())
@@ -479,12 +498,14 @@ mod tests {
         )?;
         export(&source, &path)?;
         let (_, files) = unpack(&fs::read(&path)?)?;
+        assert!(!files.contains_key(FINGERPRINTS));
         assert!(!files.contains_key("dev-tokens.json") && !files.contains_key("song.mp3"));
         assert!(!String::from_utf8_lossy(&files["settings.json"]).contains("\"volume\""));
         assert_eq!(files["retroamp.json"], br#"{"library":{"open":true}}"#);
         let backup = FullRestore::read(&path)?;
         assert!(backup.lastfm.is_none());
         drop(load(&dest, FirstLibrary::Empty)?);
+        fs::write(dest.join(FINGERPRINTS), b"{}")?;
         FsSettingsStore::new(&dest).save(&Settings {
             volume: 33,
             ..Default::default()
@@ -497,6 +518,7 @@ mod tests {
         backup.stage(&dest)?;
         let restored = load(&dest, FirstLibrary::Empty)?;
         assert_eq!(restored.library, original);
+        assert!(!dest.join(FINGERPRINTS).exists());
         assert_eq!(restored.settings.volume, 33);
         assert_eq!(restored.settings.play_threshold_percent, 75);
         assert!(!dest.join("lastfm-import.json").exists());
@@ -595,8 +617,12 @@ mod tests {
         drop(load(&dest, FirstLibrary::Empty)?);
         backup.stage(&dest)?;
         drop(load(&dest, FirstLibrary::Empty)?);
-        let before = collect(&root)?;
+        let mut before = collect(&root)?;
+        // The export refreshes the index if the source was itself relinked.
+        let (_, archived) = unpack(&fs::read(&zip)?)?;
+        before.remove(FINGERPRINTS);
         let after = collect(&dest)?;
+        assert_eq!(after.get(FINGERPRINTS), archived.get(FINGERPRINTS));
         for (name, data) in &before {
             assert!(after.get(name) == Some(data), "Changed {name}");
         }

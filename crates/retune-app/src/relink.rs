@@ -8,9 +8,52 @@ use retune_audio::{file_uri, import_file, path_from_file_uri};
 use retune_core::model::Library;
 use std::{
     collections::{BTreeMap, HashSet},
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+pub(crate) const FINGERPRINTS: &str = "local-file-sha256.json";
+pub(crate) const INDEX_LIMIT: u64 = 64 * 1024 * 1024;
+pub(crate) type Fingerprints = BTreeMap<String, [u8; 32]>;
+
+fn fingerprint(path: &Path) -> Option<[u8; 32]> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer).ok()?;
+        if n == 0 {
+            return hash.finish().as_ref().try_into().ok();
+        }
+        hash.update(&buffer[..n]);
+    }
+}
+
+pub(crate) fn fingerprints(library: &Library, previous: &Fingerprints) -> Fingerprints {
+    library
+        .tracks()
+        .iter()
+        .filter(|t| t.uri.starts_with("file:"))
+        .filter_map(|t| {
+            let path = path_from_file_uri(&t.uri).ok()?;
+            // Keep the last known digest if a restored volume is still offline.
+            let digest = fingerprint(&path).or_else(|| previous.get(&t.uri).copied())?;
+            Some((t.uri.clone(), digest))
+        })
+        .collect()
+}
+
+fn load_fingerprints(root: &Path) -> Result<Fingerprints, UserMessage> {
+    match crate::durable_file::read_limited(&root.join(FINGERPRINTS), INDEX_LIMIT) {
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string().into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Fingerprints::new()),
+        Err(e) => Err(e.to_string().into()),
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct RelinkPlan {
@@ -43,7 +86,11 @@ impl RelinkPlan {
     }
 }
 
-fn preview(library: &Library, folder: &Path) -> Result<RelinkPlan, UserMessage> {
+fn preview(
+    library: &Library,
+    folder: &Path,
+    hashes: &Fingerprints,
+) -> Result<RelinkPlan, UserMessage> {
     let folder = folder.canonicalize().map_err(|e| e.to_string())?;
     if !folder.is_dir() {
         return Err("Choose a music folder.".into());
@@ -112,22 +159,35 @@ fn preview(library: &Library, folder: &Path) -> Result<RelinkPlan, UserMessage> 
             plan.conflicts += 1;
             continue;
         };
-        let uri = file_uri(&file.canonical_path);
-        // A direct child has only a filename to go on. Require independent
-        // agreement on title and artist, even for matching folder names.
-        let direct = path.parent() == Some(folder.as_path());
-        let disagrees = |tag: Option<&str>, saved: &str| {
-            tag.map_or(direct, |s| !s.trim().eq_ignore_ascii_case(saved.trim()))
-        };
+
+        let uri = file_uri(&canonical);
         if reserved.contains(uri.as_str())
             || library.is_retained(&uri)
             || file.canonical_path != canonical
-            || file.tags.duration.abs_diff(track.duration).as_millis() > 1000
-            || disagrees(file.tags.title.as_deref(), &track.name)
-            || disagrees(file.tags.artist.as_deref(), &track.art)
         {
             plan.conflicts += 1;
             continue;
+        }
+        // A saved digest is authoritative even if the user edited the library tags.
+        if let Some(expected) = hashes.get(&track.uri) {
+            if fingerprint(&canonical).as_ref() != Some(expected) {
+                plan.conflicts += 1;
+                continue;
+            }
+        } else {
+            // A direct child has only a filename to go on. Require independent
+            // agreement on title and artist, even for matching folder names.
+            let direct = path.parent() == Some(folder.as_path());
+            let disagrees = |tag: Option<&str>, saved: &str| {
+                tag.map_or(direct, |s| !s.trim().eq_ignore_ascii_case(saved.trim()))
+            };
+            if file.tags.duration.abs_diff(track.duration).as_millis() > 1000
+                || disagrees(file.tags.title.as_deref(), &track.name)
+                || disagrees(file.tags.artist.as_deref(), &track.art)
+            {
+                plan.conflicts += 1;
+                continue;
+            }
         }
         candidates.entry(uri).or_default().push(track.uri.clone());
     }
@@ -144,7 +204,8 @@ fn preview(library: &Library, folder: &Path) -> Result<RelinkPlan, UserMessage> 
 impl Services {
     pub async fn locate_music_folder(&self, folder: PathBuf) -> Result<RelinkPlan, UserMessage> {
         let library = self.library.read_snapshot();
-        crate::tasks::spawn_blocking(move || preview(&library, &folder))
+        let root = self.app_data_dir.clone();
+        crate::tasks::spawn_blocking(move || preview(&library, &folder, &load_fingerprints(&root)?))
             .await
             .map_err(|e| e.to_string())?
     }
@@ -156,7 +217,12 @@ impl Services {
                 return Ok(0);
             }
             let snapshot = services.library.read_snapshot();
-            if preview(&snapshot, &plan.folder)? != plan {
+            if preview(
+                &snapshot,
+                &plan.folder,
+                &load_fingerprints(&services.app_data_dir)?,
+            )? != plan
+            {
                 return Err("Files changed. Locate the music folder again.".into());
             }
             services.library.mutate(|library| {
@@ -220,7 +286,7 @@ mod tests {
         fs::rename(&old, &new).unwrap();
         fs::remove_file(new.join("Other/Missing.mp3")).unwrap();
         song(&new.join("Artist/Extra.mp3"));
-        let plan = preview(&library, &new).unwrap();
+        let plan = preview(&library, &new, &Fingerprints::new()).unwrap();
         assert_eq!(
             (plan.matched(), plan.missing(), plan.conflicts()),
             (2, 1, 0)
@@ -268,6 +334,22 @@ mod tests {
         let source = open(&root.join("source"));
         source.import_local_files(vec![old.clone()]).await.unwrap();
         source.library.record_play(&file_uri(&old), 123).unwrap();
+        source
+            .library
+            .mutate(|library| {
+                let id = library.get_by_uri(&file_uri(&old)).unwrap().id;
+                library
+                    .edit(
+                        id,
+                        retune_core::model::TrackEdit {
+                            art: Some("Library-only artist".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
         source.back_up_retune(backup.clone()).await.unwrap();
         source.shutdown().await;
         fs::rename(root.join("Old"), &new).unwrap();
@@ -280,6 +362,19 @@ mod tests {
         let restored = open(&fresh);
         assert!(restored.missing_after_restore());
         let plan = restored.locate_music_folder(new.clone()).await.unwrap();
+        assert_eq!(plan.matched(), 1);
+        let moved = new.join("Album/file.mp3");
+        let original = fs::read(&moved).unwrap();
+        // Same decodable recording and tags, different file bytes.
+        let mut changed = original.clone();
+        changed.extend_from_slice(&[0; 32]);
+        fs::write(&moved, changed).unwrap();
+        assert!(import_file(&moved).is_ok());
+        assert!(restored.relink_music(plan).await.is_err());
+        let conflict = restored.locate_music_folder(new.clone()).await.unwrap();
+        assert_eq!((conflict.matched(), conflict.conflicts()), (0, 1));
+        fs::write(&moved, original).unwrap();
+        let plan = restored.locate_music_folder(new.clone()).await.unwrap();
         assert_eq!(restored.relink_music(plan).await.unwrap(), 1);
         restored.shutdown().await;
         let saved = crate::store::FsOverlayStore::new(&fresh)
@@ -290,6 +385,33 @@ mod tests {
             .get_by_uri(&file_uri(&new.join("Album/file.mp3")))
             .unwrap();
         assert_eq!(track.play_count, 1);
+        assert_eq!(track.art, "Library-only artist");
+    }
+
+    #[test]
+    fn changed_bytes_block_an_otherwise_valid_metadata_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let old = root.join("Old");
+        let new = root.join("New");
+        song(&old.join("Album/song.mp3"));
+        let mut library = Library::new();
+        commit_prepared(&mut library, prepare_paths([&old]));
+        let hashes = fingerprints(&library, &Fingerprints::new());
+        assert_eq!(hashes.len(), 1);
+        fs::rename(&old, &new).unwrap();
+        assert_eq!(fingerprints(&library, &hashes), hashes);
+        let path = new.join("Album/song.mp3");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[0; 32]);
+        fs::write(path, bytes).unwrap();
+        assert_eq!(
+            preview(&library, &new, &Fingerprints::new())
+                .unwrap()
+                .matched(),
+            1
+        );
+        assert_eq!(preview(&library, &new, &hashes).unwrap().conflicts(), 1);
     }
 
     #[test]
@@ -304,7 +426,7 @@ mod tests {
         }
         let new = tmp.path().join("new");
         song(&new.join("album/song.mp3"));
-        let plan = preview(&library, &new).unwrap();
+        let plan = preview(&library, &new, &Fingerprints::new()).unwrap();
         assert_eq!((plan.matched(), plan.conflicts()), (0, 2));
     }
 }
