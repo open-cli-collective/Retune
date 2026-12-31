@@ -405,13 +405,6 @@ export type ReviewState = {
   rating: number | null
 }
 
-export function mergeReviewBatchDraft(current: ReviewState, incoming: ReviewState, editedGenre: boolean, hasAlbum: boolean): ReviewState {
-  if (current.scope !== incoming.scope) return incoming
-  const genre = editedGenre ? current.genre : incoming.genre
-  const wholeAlbum = current.wholeAlbum && hasAlbum
-  return genre === current.genre && wholeAlbum === current.wholeAlbum ? current : { ...current, genre, wholeAlbum }
-}
-
 export function validImportIntent(importContent: boolean, includeHistoricalPlayCounts: boolean): boolean {
   return importContent || includeHistoricalPlayCounts
 }

@@ -1681,10 +1681,13 @@ describe('mounted native interaction boundaries', () => {
     const page = { ...fixtures.pages.get(1)!, options: { ...fixtures.pages.get(1)!.options, wholeAlbum: true } }
     const saves = [deferred<void>(), deferred<void>(), deferred<void>()]
     let saveIndex = 0
-    invokeMock.mockImplementation(async (command) => {
+    invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
-      if (command === 'lastfm_import_page') return page
+      if (command === 'lastfm_import_page') {
+        const draft = args?.edits as { controls: { wholeAlbum: boolean } } | undefined
+        return draft ? { ...page, options: { ...page.options, wholeAlbum: draft.controls.wholeAlbum } } : page
+      }
       if (command === 'lastfm_import_options') return saves[saveIndex++].promise
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
