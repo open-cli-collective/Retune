@@ -8,6 +8,10 @@ const COMMANDS: &str = include_str!("lib.rs");
 const WINDOW_ONLY: &[(&str, &str)] = &[
     ("subscribe_main_events", "subscribes to events"),
     ("unsubscribe_main_events", "subscribes to events"),
+    (
+        "set_main_progress_visible",
+        "controls progress delivery to the main window",
+    ),
     ("open_preferences", "opens a window"),
     ("get_appearance", "colours a window"),
     ("open_lastfm_importer", "opens a window"),

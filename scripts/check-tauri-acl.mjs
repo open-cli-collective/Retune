@@ -186,7 +186,7 @@ for (const event of ["connection-changed", "lastfm-changed"]) {
   const safe = new RegExp(`emit_main\\([^;]*?"${event}"\\s*,\\s*\\(\\)\\s*\\)`, "s");
   if (!safe.test(lib)) errors.push(`sensitive invalidation carries or may carry a payload: ${event}`);
 }
-for (const command of ["subscribe_main_events", "unsubscribe_main_events"]) {
+for (const command of ["subscribe_main_events", "unsubscribe_main_events", "set_main_progress_visible"]) {
   if (importerCommands.includes(command)) errors.push(`private main channel granted to importer: ${command}`);
   if (!permissionList("apps/desktop/src-tauri/permissions/main.toml").includes(allow(command))) {
     errors.push(`private main channel missing main permission: ${command}`);

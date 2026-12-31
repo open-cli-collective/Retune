@@ -11,7 +11,8 @@ reading its initial playback snapshot and receives only the controlled Spotify
 track URI and playing flag; elapsed-time updates do not refresh the review.
 
 The main window sends native elapsed-only changes to a per-player presentation
-store subscribed by the transport. The controller publishes the current
+store subscribed by the position row. Ticks leave the surrounding title,
+artwork, search field and transport buttons alone. The controller publishes the current
 track metadata, active queue index and length, and playback flags through
 the main event subscription. A replacement subscriber receives the latest
 session even while paused. A newer pending update takes precedence over the
@@ -23,10 +24,20 @@ this session directly. React keeps navigation origin separately and does
 not search or store a track array in the playing state. The frontend does not synthesize playback state: start requests
 accept only `spotify:` and `file:` URIs, and fixture or unknown URIs report an
 error before they can replace the active queue or origin.
-When the document is hidden, the presentation store retains native positions
-without notifying the transport and the title marquee pauses. On visibility
-restoration, subscribers read the latest position. Native events, queue changes,
-audio, and listening bookkeeping continue normally.
+During visible playback, the elapsed and remaining labels each clip a strip
+of prepainted digits per column. CSS transforms move those strips and the
+seek fill when the position changes. The time elements expose the formatted
+labels to assistive technology. A native range input still handles pointer
+and keyboard seeking. Both labels and the fill use the same native position.
+
+While the document is hidden, the player keeps the latest session for
+transport commands and importer requests. It defers publishing that session
+to React until the document becomes visible. The progress store also skips
+notifications and the title marquee pauses. On return, the UI reads the
+latest session and position without replaying intermediate changes. The
+desktop shell coalesces elapsed-only updates for the hidden main window.
+Transport changes, queue changes, media keys, importer events, audio and
+listening bookkeeping continue normally.
 
 The `retune_app::playback` module owns the controller and three execution
 paths: built-in Spotify playback, Spotify Connect, and local-file playback.

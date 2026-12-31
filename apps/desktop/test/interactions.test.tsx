@@ -56,6 +56,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: vi.fn(async () => () => {}), setTitle: vi.fn(async () => {}), close: closeWindowMock }) }))
 
+import { createPlaybackProgress } from '../src/playbackProgress.ts'
 import App, { StatusBar, TransportBar } from '../src/App.tsx'
 import { defaultSettings } from '../src/appState.ts'
 import { LastFmSync } from '../src/LastFmSync.tsx'
@@ -394,10 +395,26 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => view.querySelector<HTMLButtonElement>('.transport-buttons .play-button')!.click())
     expect(play.textContent).toBe('▶Play')
     const other = importer.querySelector<HTMLButtonElement>('button[aria-label="Play Other Recording on Spotify"]')!
-    await act(async () => other.click())
-    expect(other.textContent).toBe('⏸Pause')
-    expect(play.textContent).toBe('▶Play')
-    expect(playback.uri).toBe('spotify:track:other')
+    // The hidden main window still routes importer toggles to the latest native session.
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      visibility.mockReturnValue('hidden')
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+      await act(async () => other.click())
+      expect(other.textContent).toBe('⏸Pause')
+      expect(play.textContent).toBe('▶Play')
+      expect(playback.uri).toBe('spotify:track:other')
+      await act(async () => other.click())
+      expect(playback.isPlaying).toBe(false)
+      expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(2)
+      expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Matched Recording')
+      visibility.mockReturnValue('visible')
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+      expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Other Recording')
+      expect(view.querySelector('.transport-buttons .play-button')?.getAttribute('aria-label')).toBe('Play')
+    } finally {
+      visibility.mockRestore()
+    }
     await act(async () => view.querySelector('[data-track-id="55"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     expect(playback.uri).toBe('spotify:track:main')
     expect(other.textContent).toBe('▶Play')
@@ -910,8 +927,11 @@ describe('mounted native interaction boundaries', () => {
     const onNext = vi.fn()
     const onPrev = vi.fn()
     const onSeek = vi.fn()
+    const readTitle = vi.fn(() => 'One')
+    const progress = createPlaybackProgress()
     const view = await render(<TransportBar
-      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', artist: 'Artist', album: 'Album', durationSecs: 120, shuffle: false }}
+      progress={progress}
+      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, get name() { return readTitle() }, artist: 'Artist', album: 'Album', durationSecs: 7200, shuffle: false }}
       query=""
       scope="library"
       volume={50}
@@ -927,6 +947,25 @@ describe('mounted native interaction boundaries', () => {
       onOrigin={() => {}}
       onArtwork={() => {}}
     />)
+    expect(readTitle).toHaveBeenCalled()
+    readTitle.mockClear()
+    const timeLabels = () => Array.from(view.querySelectorAll('.progress-row time'), time => time.getAttribute('aria-label'))
+    const fill = view.querySelector<HTMLElement>('.seek-rail > span')!
+    expect(timeLabels()).toEqual(['0:00', '-2:00:00'])
+    expect(fill.style.transform).toBe('translate3d(-100%, 0, 0)')
+    await act(async () => progress.update(3599))
+    expect(timeLabels()).toEqual(['59:59', '-1:00:01'])
+    const digit = view.querySelector<HTMLElement>('.time-digit > span')!
+    expect(digit.style.transform).toBe('translate3d(0, -50%, 0)')
+    await act(async () => progress.update(3600))
+    expect(timeLabels()).toEqual(['1:00:00', '-1:00:00'])
+    expect(view.querySelector('.time-digit > span')).toBe(digit)
+    expect(digit.style.transform).toBe('translate3d(0, -10%, 0)')
+    expect(fill.style.transform).toBe('translate3d(-50%, 0, 0)')
+    await act(async () => progress.update(7201))
+    expect(timeLabels()).toEqual(['2:00:01', '-0:00'])
+    expect(fill.style.transform).toBe('translate3d(0%, 0, 0)')
+    expect(readTitle).not.toHaveBeenCalled()
     const prev = view.querySelector('button[aria-label="Previous track"]')!
     const next = view.querySelector('button[aria-label="Next track"]')!
     prev.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))

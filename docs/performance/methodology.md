@@ -211,3 +211,169 @@ CPU is percent of one logical core. Footprint sums the supplied processes'
 physical footprints. Keep each process's samples to inspect retention and
 avoid interpreting the sum as unique allocations. Wakeups and disk bytes
 are counter differences. These metrics cannot establish watts or battery life.
+
+### Controlled idle, playback and pause
+
+Use a trusted revision that exposes the desktop playback commands and
+`services.player()`. The harness builds an isolated desktop executable with
+a synthetic 50,000-track library. The first mounted row signals readiness.
+A Rust command in the disposable build then waits on stdin between phases.
+The host plays a single silent local WAV through the normal desktop playback
+command and pauses it. This avoids driving hidden windows with a polling timer.
+Keep the chosen screen lock state constant for the whole run.
+
+```sh
+study=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="retune-", suffix=".noindex"))')
+python3 scripts/performance/sustain_build.py "$study/app" --revision HEAD
+clang -Wall -Wextra -Werror apps/desktop/performance/native-process.c -o "$study/probe"
+python3 scripts/performance/sustain.py "$study/app" "$study/probe" "$study/session.jsonl"
+python3 scripts/performance/sustain_report.py "$study/session.jsonl"
+```
+
+Each phase defaults to 15 seconds of warmup and 18 intervals of 10 seconds.
+To test retention across repeated transitions, add `--cycles 5` to the
+collector command after rebuilding the instrumented app. It measures idle
+once, then alternates playback and pause on the same track in the same
+processes. Compare the ends of successive paused windows to separate
+one-time setup costs from growth. Keep playback below the one-hour fixture
+duration, including warmups. The report validates each pause and resume
+and prints each cycle separately.
+
+The collector identifies one new WebContent, GPU and Networking process.
+It checks the group between phases and after the app exits. Keep other WebKit
+apps stable to avoid ambiguous attribution. Reject incomplete traces. Screen
+lock state and the webview's initial visibility are recorded separately.
+
+The extended macOS probe reads the kernel's cumulative per-process energy
+estimate when available. Mean attributed power in mW is the change in
+nanojoules divided by elapsed seconds and one million. This excludes costs
+outside the measured processes, such as display and audio hardware. The sum
+cannot predict whole-machine battery drain. Check for advancing counters on
+the target Mac before interpreting zero readings. Compare like workloads on
+the same hardware. Footprint peaks are sampled and can miss short spikes.
+
+#### Locked-screen baseline at 8efbcd25
+
+One AC-powered run with the relay ready passed 86 guard checks. The webview
+started hidden. With 50,000 tracks, use `--warmup 10 --interval 5 --samples 12`
+to repeat the one-minute observation per phase. Totals cover all four processes.
+
+| Phase | CPU (% of one core) | Wakeups/s | Attributed mW | Start / peak / end MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 0.006 | 0.89 | 0.011 | 206.9 / 206.9 / 202.9 |
+| Playing | 2.682 | 187.42 | 3.154 | 208.7 / 208.7 / 204.6 |
+| Paused | 1.874 | 262.54 | 2.047 | 204.5 / 204.5 / 204.5 |
+
+The desktop host accounted for 262.17 wakeups/s on pause. A separate
+diagnostic sample caught WebKit display refresh callbacks in the host while
+the file worker was parked. The follow-up below isolates the hidden rendering path.
+
+
+#### Hidden playback and pause
+
+Compare `8efbcd25` with `3905fafb` using the commands above and
+`--warmup 10 --interval 10 --samples 18`. The Mac was on AC with the
+screen locked and the webview hidden. Each accepted trace passed 176
+environment checks with the runner idle. Each row covers three minutes
+after warmup in one run per build, including transient spikes.
+
+| Phase | Build | CPU % | Interrupt wakeups/s | Attributed mW | Start / peak / end MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Idle | Before | 0.005 | 0.61 | 0.003 | 208.3 / 208.3 / 204.2 |
+| Idle | After | 0.005 | 0.61 | 0.003 | 207.5 / 207.5 / 203.5 |
+| Playing | Before | 2.558 | 188.92 | 2.483 | 209.1 / 209.1 / 204.4 |
+| Playing | After | 0.315 | 4.79 | 0.496 | 208.4 / 208.4 / 203.8 |
+| Paused | Before | 1.750 | 263.28 | 1.362 | 204.3 / 204.3 / 204.2 |
+| Paused | After | 0.004 | 0.49 | 0.002 | 203.6 / 203.6 / 203.5 |
+
+In short diagnostic builds, bypassing the React pause update alone reduced
+paused wakeups from 265.15/s to 1.33/s. With the actual render deferral
+(`b48ae6a5`), all three 20-second paused windows averaged 0.68/s.
+Playback still produced 187–190/s. Coalescing elapsed-only updates before
+delivery to the hidden webview addressed the remaining playback cost.
+
+The combined build held about 4.6 MiB more than its settled footprint for
+the first half of playback. WebKit GPU and content footprints fell during
+one interval that averaged 44 wakeups/s. In both builds, the group ended
+pause within 0.1 MiB of its own idle endpoint. The native host alone ended
+about 1 MiB above idle. This workload covers minutes of local playback.
+Visible windows, Spotify streaming and multi-hour retention need separate
+measurements.
+
+#### Visible-window follow-up
+
+A separate unlocked run of the combined build started with a visible
+document. With `--cycles 5 --warmup 6 --interval 4 --samples 2`, total
+footprints at the ends of the five playing windows were 364.8, 363.1,
+364.0, 363.8 and 364.4 MiB. Paused endpoints were 236.3, 236.3, 236.8,
+237.1 and 238.5 MiB. The first transition from playing to paused released
+119.1 MiB in the WebKit GPU process. The native process ended the first
+and last pauses at 81.8 MiB. WebContent grew from 133.5 to 135.7 MiB
+across those pauses. Five transitions cannot distinguish retained caches
+from a leak. The collector recorded initial webview visibility and checked
+the screen lock periodically, so foreground rates are exploratory.
+
+Forcing a separate layer on the progress row left the GPU footprint at
+132.0 MiB at the end of the first playing window. Bypassing playback
+updates in React in a diagnostic build kept it at 15.5 MiB through
+playback. This implicates the rendering path without identifying a single
+element. Both experiments were discarded.
+
+#### Foreground progress rendering
+
+On the same Mac in a later session, the control used more GPU process
+memory than in the visible-window follow-up. Compare within this session.
+A disposable build based on `c1e9d49a` used 50,000 tracks and silent local
+playback. The webview had to start visible and a visibility-change listener
+invalidated the run on hide. AC power, an idle runner and the background
+activity checks applied to every accepted run. Each phase used six seconds
+of warmup and two four-second intervals.
+
+| Diagnostic change | WebKit GPU at end of playback (MiB) |
+| --- | ---: |
+| Original | 213.7 |
+| Hold both labels and seek position still | 14.8 |
+| Update only the labels | 214.0 |
+| Update only the seek position | 213.6 |
+| Disable title animation | 213.6 |
+
+Moving prepainted digits and the seek fill with CSS transforms kept the
+native range input and the per-second position updates. In a second
+diagnostic build, the prototype, control and repeated prototype ended
+playback at **14.8, 213.4 and 14.8 MiB** respectively in the GPU process.
+The four-process totals were **208.5, 398.8 and 208.2 MiB**. These are
+physical footprint samples, not dedicated video memory or a leak estimate.
+The implementation uses one translated seek fill with a six-pixel end
+cap in place of the prototype's two separately translated pieces.
+
+The mounted transport test also counts title reads after mount across three
+elapsed updates. Moving the subscription into the position row reduced
+those reads from four to zero while preserving both clock labels and seek
+input behavior. This is a work count, not a timing comparison.
+
+For the longer check, the final implementation (`74b6183e`) ran first,
+followed by the original rendering path (`c1e9d49a`) in the diagnostic
+build. Both used the same 50,000-track fixture and local WAV. Each phase
+had six seconds of warmup and eight measured intervals. The temporary
+collector waited nine seconds between playback samples and one second
+between idle or paused samples. Both runs passed 51 environment checks,
+kept the webview visible and paused at 79 seconds after about 73 seconds
+of measured playback.
+
+| Metric | Original | Final |
+| --- | ---: | ---: |
+| WebKit GPU at idle end (MiB) | 14.7 | 14.0 |
+| WebKit GPU at playback start / peak / end (MiB) | 214.8 / 214.8 / 213.5 | 18.4 / 18.4 / 14.2 |
+| WebKit GPU at pause end (MiB) | 14.8 | 14.2 |
+| Four processes at idle end (MiB) | 195.3 | 172.6 |
+| Four processes at playback end (MiB) | 399.4 | 157.2 |
+| Four processes at pause end (MiB) | 198.7 | 156.9 |
+| Playback CPU (% of one core) | 3.023 | 2.673 |
+| Playback interrupt wakeups/s | 209.90 | 201.38 |
+
+After the initial sample the final GPU footprint stayed at 14.19 MiB
+at all eight playback samples, including the minute boundary. The original
+stayed above 213 MiB until pause. The native and WebContent footprints
+also varied between launches. One run per build limits conclusions about
+total memory, CPU and wakeups. This comparison covers local playback on
+macOS with the synthetic library.

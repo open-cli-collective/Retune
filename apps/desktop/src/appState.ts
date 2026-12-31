@@ -2,7 +2,7 @@ import { createLibraryData, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, type TrackSelection } from './trackSelection.ts'
 import { LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, rememberSelection, restoreSelection, selectionAfterFacet } from './ui.ts'
 import type { UserMessage } from './messages.ts'
-import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, PlayerState, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
+import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
 
 export type State = {
   source: Source
@@ -53,7 +53,7 @@ export type Action =
   | { type: 'select'; facet: keyof Selection; values: string[] }
   | { type: 'query'; query: string }
   | { type: 'scope'; scope: State['scope'] }
-  | { type: 'playerState'; player: PlayerState; origin?: PlaybackOrigin }
+  | { type: 'playerState'; playing: Playing | null }
   | { type: 'hydrateSettings'; settings: Settings }
   | { type: 'settings'; settings: Partial<Settings> }
   | { type: 'browserPanes'; browserPanes: BrowserPanes }
@@ -172,12 +172,7 @@ export function reducer(state: State, action: Action): State {
     case 'scope':
       return { ...state, scope: action.scope, spotifyNavigation: undefined }
     case 'playerState':
-      return action.player.trackId === null && !action.player.name
-        ? { ...state, playing: null }
-        : {
-            ...state,
-            playing: { ...action.player, origin: action.origin },
-          }
+      return { ...state, playing: action.playing }
     case 'hydrateSettings': {
       // A persisted sort echoes the optimistic settings. Preserve the active
       // projection, unless a hidden pane still needs its selection cleared.

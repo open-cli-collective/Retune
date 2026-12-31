@@ -85,13 +85,20 @@ function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): Pla
   return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, artist, album, durationSecs, enabled }
 }
 
-function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.Dispatch<Action>) {
+function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
   const [progress] = useState(createPlaybackProgress)
   const origin = useRef<PlaybackOrigin | undefined>(undefined)
   const playGeneration = useRef(0)
-  const playingRef = useRef(playing)
+  // Importer requests and shortcuts need the live session even while WebKit is hidden.
+  const playingRef = useRef<Playing | null>(null)
+  const deferred = useRef(false)
   const volumeTimer = useRef<number>(undefined)
-  playingRef.current = playing
+  useLayoutEffect(() => subscribeDocumentVisibility(() => {
+    if (documentVisible() && deferred.current) {
+      deferred.current = false
+      dispatch({ type: 'playerState', playing: playingRef.current })
+    }
+  }), [dispatch])
 
   const onState = useCallback((player: import('./types.ts').PlayerState) => {
     if (player.external) origin.current = undefined
@@ -99,7 +106,9 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
     const current = playingRef.current
     if (onlyPlaybackProgressChanged(current, player)
       && current?.origin === origin.current) return
-    dispatch({ type: 'playerState', player, origin: origin.current })
+    playingRef.current = player.trackId === null && !player.name ? null : { ...player, origin: origin.current }
+    deferred.current = !documentVisible()
+    if (!deferred.current) dispatch({ type: 'playerState', playing: playingRef.current })
   }, [dispatch, progress])
 
   const onAuthorizationRequired = useCallback(async () => {
@@ -261,7 +270,7 @@ function App() {
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
-  const player = usePlayer(state.connection.connected, state.playing, dispatch)
+  const player = usePlayer(state.connection.connected, dispatch)
 
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
     spotifyPlayRequested: player.playRequestedTrack,
@@ -1047,9 +1056,55 @@ function TrackArtworkLightbox({ uri, name, onClose }: { uri: string; name: strin
   return <ArtworkLightbox artwork={artwork} name={name} onClose={onClose} />
 }
 
+// Paint the digits once. Moving a clipped strip avoids keeping WebKit's
+// raster buffers populated just to update two small labels every second.
+const decimalDigits = Array.from('0123456789').join('\n')
+
+function PlaybackTime({ text }: { text: string }) {
+  return <time aria-label={text}>
+    <span aria-hidden="true">{Array.from(text, (character, index) => {
+      if (character < '0' || character > '9') return character
+      return <span className="time-digit" key={index}>
+        <span style={{ transform: `translate3d(0, -${Number(character) * 10}%, 0)` }}>{decimalDigits}</span>
+      </span>
+    })}</span>
+  </time>
+}
+
 const noProgressSubscription = () => () => {}
 
-/** The transport draws again whenever the position changes. */
+function PlaybackPosition({ playing, progress, label, onSeek }: {
+  playing: Playing | null
+  progress?: ReturnType<typeof createPlaybackProgress>
+  label: string
+  onSeek: (seconds: number) => void
+}) {
+  const nativeElapsed = useSyncExternalStore(progress?.subscribe ?? noProgressSubscription, progress?.getSnapshot ?? (() => playing?.elapsed ?? 0))
+  const elapsed = !playing ? 0 : nativeElapsed
+  const duration = playing?.durationSecs ?? 0
+  const position = Math.max(0, Math.min(elapsed, duration))
+  return (
+    <div className="progress-row">
+      <PlaybackTime text={playing ? formatTime(elapsed) : '—:—'} />
+      <div className="playback-seek">
+        <div className="seek-rail" aria-hidden="true">
+          {playing && duration > 0 && <span style={{ transform: `translate3d(${(position / duration - 1) * 100}%, 0, 0)` }} />}
+        </div>
+        <input
+          aria-label={label}
+          type="range"
+          min="0"
+          max={duration || 1}
+          value={position}
+          disabled={!playing || !duration}
+          onInput={(event) => onSeek(Number(event.currentTarget.value))}
+        />
+      </div>
+      <PlaybackTime text={playing ? `-${formatTime(Math.max(0, duration - elapsed))}` : ''} />
+    </div>
+  )
+}
+
 const transportTexts = perLanguage(() => ({
   unknownTrack: tNow`Unknown Track`,
   previous: tNow`Previous track`,
@@ -1095,14 +1150,11 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
     window.clearTimeout(queryTimer.current)
     if (next !== query) onQuery(next)
   }
-  const nativeElapsed = useSyncExternalStore(progress?.subscribe ?? noProgressSubscription, progress?.getSnapshot ?? (() => playing?.elapsed ?? 0))
-  const elapsed = !playing ? 0 : nativeElapsed
   const shown = playing && {
     name: (playing.name ?? texts.unknownTrack) + (playing.external ? ' (Spotify)' : ''),
     artist: playing.artist ?? '',
     album: playing.album ?? '',
   }
-  const duration = playing?.durationSecs ?? 0
   const uri = playing?.uri
   const artwork = useArtwork(uri, 128)
   function prepareStep(event: React.MouseEvent, direction: -1 | 1) {
@@ -1140,16 +1192,7 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
       <div className="lcd-copy">
         <Marquee text={shown?.name ?? 'Retune'} strong />
         <div className="lcd-meta">{shown ? <><span className="lcd-artist">{shown.artist}</span><span className="lcd-album"> · {shown.album}</span></> : texts.notPlaying}</div>
-        <div className="progress-row"><time>{shown ? formatTime(elapsed) : '—:—'}</time><input
-          aria-label={texts.position}
-          type="range"
-          min="0"
-          max={duration || 1}
-          value={Math.min(elapsed, duration || 1)}
-          disabled={!shown || !duration}
-          style={{ '--progress': `${duration ? Math.min(100, elapsed / duration * 100) : 0}%` } as React.CSSProperties}
-          onInput={(event) => onSeek(Number(event.currentTarget.value))}
-        /><time>{shown ? `-${formatTime(Math.max(0, duration - elapsed))}` : ''}</time></div>
+        <PlaybackPosition playing={playing} progress={progress} label={texts.position} onSeek={onSeek} />
       </div>
     </div>
     <div className="search-area">

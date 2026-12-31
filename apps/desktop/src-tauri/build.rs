@@ -16,6 +16,7 @@ const APP_COMMANDS: &[&str] = &[
     "set_track_infos",
     "subscribe_main_events",
     "unsubscribe_main_events",
+    "set_main_progress_visible",
     "get_settings",
     "open_preferences",
     "audio_cache_usage",

@@ -27,6 +27,30 @@ From `a0cc4e6b` to `3e2692a7`, the median combined wait for 11 actions fell from
 
 Library search fell from 120.5 to 52 ms and Last.fm filtering from 131 to 34 ms. Playlist opening was flat, with a median paired difference of zero and p95 of 50 ms on both revisions. Playback ends at the Pause control. See the [native results](native-v1.md), [samples](native-v1.json) and [methodology](methodology.md#native-desktop-comparison).
 
+## Background playback on a locked Mac
+
+With 50,000 tracks and one silent local WAV, [#254](https://github.com/open-cli-collective/Retune/pull/254) defers hidden
+React renders and keeps elapsed-only updates in the native event channel.
+The [controlled comparison](methodology.md#hidden-playback-and-pause) covers
+the desktop and three WebKit processes. These rates are separate from the
+action latency totals.
+
+| Phase | CPU before → after (% of one core) | Interrupt wakeups/s before → after | Fewer wakeups |
+| --- | ---: | ---: | ---: |
+| Idle | 0.005 → 0.005 | 0.61 → 0.61 | unchanged |
+| Playing | 2.558 → 0.315 | 188.92 → 4.79 | 97.5% |
+| Paused | 1.750 → 0.004 | 263.28 → 0.49 | 99.8% |
+
+## Foreground playback memory
+
+In [#254](https://github.com/open-cli-collective/Retune/pull/254)'s [longer visible-window comparison](methodology.md#foreground-progress-rendering),
+WebKit's GPU process ended playback at **213.5 MiB** on `c1e9d49a` and
+**14.2 MiB** on `74b6183e`, down **199.3 MiB (93.4%)**. It returned to
+roughly 15 MiB on pause in both builds. The four-process totals ended
+playback at 399.4 and 157.2 MiB, respectively. Idle footprints differed,
+so the GPU process provides the clearest measure of the rendering change.
+These observations are separate from the cumulative latency totals.
+
 ## Controlled WebKit comparison
 
 Across 20 alternating pairs from `a0cc4e6b` to `3e2692a7`, median library search fell from **116 to 34 ms** and Last.fm review filtering fell from **132 to 32 ms**. These synthetic tests use simulated IPC and are excluded from the historical totals. See the [four actions and p95 results](webkit-search-v1.md), [samples](webkit-search-v1.json) and [methodology](methodology.md).

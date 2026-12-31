@@ -67,17 +67,26 @@ button { color: inherit; }
 .lcd.idle .lcd-copy { color: var(--dim); }
 .lcd.external .lcd-copy { opacity: .65; }
 .progress-row { height: 20px; min-width: 0; display: grid; grid-template-columns: 36px minmax(0, 1fr) 42px; align-items: center; gap: 5px; color: var(--dim); font-size: 9.5px; line-height: 10px; }
+.progress-row time { font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 12px; }
 .progress-row time:last-child { text-align: right; }
-.progress-row input { width: 100%; min-width: 0; height: 20px; margin: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; }
-.progress-row input::-webkit-slider-runnable-track { height: 3px; border-radius: 1px; background: linear-gradient(to right, var(--accent) var(--progress), var(--volume-track) var(--progress)); }
-.progress-row input::-webkit-slider-thumb { width: 6px; height: 3px; margin-top: 0; appearance: none; -webkit-appearance: none; border: 0; border-radius: 0; background: var(--accent); box-shadow: none; }
-.progress-row input::-moz-range-track { height: 3px; border: 0; border-radius: 1px; background: var(--volume-track); }
-.progress-row input::-moz-range-progress { height: 3px; border-radius: 1px; background: var(--accent); }
-.progress-row input::-moz-range-thumb { width: 6px; height: 3px; border: 0; border-radius: 0; background: var(--accent); box-shadow: none; }
-.progress-row input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.progress-row input:disabled::-webkit-slider-thumb { background: transparent; }
-.progress-row input:disabled::-moz-range-thumb { background: transparent; }
-.progress-row input:disabled { cursor: default; }
+.time-digit { display: inline-block; height: 12px; overflow: hidden; vertical-align: top; }
+.time-digit > span { display: block; white-space: pre; }
+.playback-seek { position: relative; height: 20px; }
+.seek-rail { position: absolute; inset: 8px 0 auto; height: 3px; overflow: hidden; background: var(--volume-track); }
+/* The fill moves by the thumb's travel distance. The extra 6px is the thumb. */
+.seek-rail > span { display: block; width: calc(100% - 6px); height: 100%; background: var(--accent); }
+.seek-rail > span::after { content: ''; position: absolute; top: 0; left: calc(100% - 1px); width: 7px; height: 100%; background: inherit; }
+.playback-seek input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; appearance: none; }
+@media not (forced-colors: active) {
+  .playback-seek input::-webkit-slider-thumb { appearance: none; width: 6px; height: 3px; }
+  .playback-seek input::-moz-range-thumb { width: 6px; height: 3px; border: 0; }
+}
+.playback-seek input:disabled { cursor: default; }
+.playback-seek:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .playback-seek input { opacity: 1; appearance: auto; }
+  .seek-rail { display: none; }
+}
 .search-area { width: 100%; justify-self: end; display: flex; flex-direction: column; align-items: stretch; gap: 3px; min-width: 0; }
 .search-scope { width: 100%; display: flex; align-items: center; }
 .scope-pills { box-sizing: border-box; width: 100%; height: 22px; display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 11px; background: color-mix(in srgb, var(--control) 80%, transparent); }
