@@ -51,6 +51,34 @@ saves a complete checkpoint. If reconciliation confirms the candidate after a
 save error, the application still applies its playback exclusions and the
 desktop invalidates the main window. The caller receives the original error.
 
+## Complete migration archives
+
+The file table below describes exclusions from the older portable **Export
+Library** format. **Back Up Retune** in either player uses the separate
+`retune_app::archive` format. The ordered playback worker acknowledges a
+barrier. Idle checkpoint maintenance runs before collecting two matching
+durable snapshots. Each replays the current state slot. Active cross-file
+transactions and disagreement between reads abort export. A v1 deflated ZIP
+contains the standalone library, preferences excluding volume, repeat and the
+next sync deadline, Retroamp pane and list choices without window geometry,
+playlists, Spotify membership, artist genres and the optional Last.fm files.
+The latter include the full session and its matching sidecars, cache pages
+and manifests, mapping decisions, sync cursor and backlog, deferred saves,
+receipts and pending submissions. Audio, credentials and derived indexes
+are excluded. The ZIP and expanded contents each have a 2 GiB limit.
+
+The manifest names each component with its length and SHA-256 digest. Archive
+readers accept only known entries and verify the component formats in a
+temporary directory. After confirmation the player writes the verified bytes
+to `restore-pending.zip` and quits. The next startup holds the folder lock,
+recovers earlier transactions, saves a verified safety ZIP and renames pending
+to `restore-applying.zip`. Idempotent replacement removes obsolete components
+and state slots before installing the snapshot. Startup replays an interrupted
+application before ordinary loads. The destination keeps its volume and repeat
+settings. `restored-lastfm.json` holds only the expected username and blocks
+session reuse or a different sign-in until matching authentication. The
+original scrobbling preference survives that first reconnect.
+
 ## Files
 
 | File | Contents |

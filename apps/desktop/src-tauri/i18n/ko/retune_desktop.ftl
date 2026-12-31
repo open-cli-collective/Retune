@@ -136,3 +136,9 @@ title-importer = Last.fm에서 가져오기
 player-busy = 플레이어가 응답하지 않아요.
 player-gone = 플레이어가 종료됐어요.
 player-permission = 먼저 플레이어 창에서 Spotify 재생을 허용하세요.
+
+backup-retune = Retune 백업…
+restore-retune = Retune 복원…
+backup-saved = 오디오 파일과 로그인 정보를 제외한 백업을 확인하고 저장했습니다.
+restore-detail = { $date } · { $count }곡{ $account }. 가져오기 작업을 포함한 모든 데이터를 교체할까요? Retune을 종료합니다. 다시 열어 복원을 완료하세요. 데이터 폴더에 사본이 저장됩니다.
+backup-label = Retune 백업

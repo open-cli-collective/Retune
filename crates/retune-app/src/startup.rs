@@ -114,6 +114,7 @@ pub(crate) fn load_as(
     restore::RestoreStore::new(app_data_dir)
         .recover()
         .map_err(not_loaded)?;
+    crate::archive::recover(app_data_dir).map_err(not_loaded)?;
     let store = FsOverlayStore::new(app_data_dir);
     let mut fingerprints = Default::default();
     let (library, recovery_notice, needs_save) = match store

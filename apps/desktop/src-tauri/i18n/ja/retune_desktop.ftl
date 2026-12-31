@@ -136,3 +136,9 @@ title-importer = Last.fmから取り込む
 player-busy = プレーヤーが応答しません。
 player-gone = プレーヤーが終了しました。
 player-permission = 先にプレーヤーのウインドウでSpotifyでの再生を許可してください。
+
+backup-retune = Retune をバックアップ…
+restore-retune = Retune を復元…
+backup-saved = 音声ファイルと認証情報を除いてバックアップを検証し、保存しました。
+restore-detail = { $date } · { $count } 曲{ $account }。インポート作業を含む全データを置き換えますか？Retune は終了します。再度開くと復元が完了します。データフォルダに控えを保存します。
+backup-label = Retune バックアップ

@@ -159,3 +159,39 @@ pub fn retire_displaced_decisions(
         sync.spotify_account_id.as_deref(),
     )
 }
+
+/// Run the ordinary readers only on a scratch copy. Repair is not success
+/// when evaluating whether a backup is safe to install.
+pub(crate) fn validate_backup(root: &Path) -> Result<Option<String>, String> {
+    let storage = ImportStorage::new(root);
+    let mut problems = Vec::new();
+    let sync = storage.sync.read_sync(&mut problems, true)?;
+    if sync.journal.is_some() {
+        return Err("Finish the Last.fm sync before backing up".into());
+    }
+    DeferredQueue::load(root, &sync.legacy_deferred_saves, &mut problems)?;
+    let mappings = storage.mappings.load_reporting(&mut problems)?;
+    let session = storage.sessions.read_session(&mut problems, true)?;
+    if !problems.is_empty() {
+        return Err(problems.join(" "));
+    }
+    if session.is_none()
+        && (root.join("lastfm-import-layout.json").exists()
+            || root.join("lastfm-import-matches.json").exists())
+    {
+        return Err("Missing Last.fm review checkpoint".into());
+    }
+    if sync.active.is_some() {
+        let username = sync
+            .lastfm_username
+            .as_deref()
+            .ok_or("Missing Last.fm sync owner")?;
+        storage
+            .sessions
+            .validate_cache(&incremental_cache_session(&sync, username)?)?;
+    }
+    Ok(sync
+        .lastfm_username
+        .or_else(|| session.map(|s| s.lastfm_username))
+        .or(mappings.lastfm_username))
+}

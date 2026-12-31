@@ -9,6 +9,7 @@ mod application;
 pub(crate) use application::{Application, BrowseRequest, InitialMusic, NavigationTarget};
 
 pub mod api;
+mod archive;
 mod artwork;
 mod backup;
 mod browse;

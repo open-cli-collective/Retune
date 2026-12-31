@@ -11,13 +11,18 @@ pub enum PlaybackDurableEffect {
     Listening(ListeningFact),
 }
 
+enum Work {
+    Effect(PlaybackDurableEffect),
+    Barrier(tokio::sync::oneshot::Sender<()>),
+}
+
 pub struct PlaybackEffects {
-    sender: Mutex<Option<mpsc::Sender<PlaybackDurableEffect>>>,
+    sender: Mutex<Option<mpsc::Sender<Work>>>,
     drained: watch::Receiver<bool>,
 }
 
 pub struct PlaybackWorker {
-    receiver: mpsc::Receiver<PlaybackDurableEffect>,
+    receiver: mpsc::Receiver<Work>,
     drained: watch::Sender<bool>,
 }
 
@@ -44,7 +49,7 @@ impl PlaybackEffects {
             .expect("playback effects sender mutex poisoned")
             .as_ref()
             .ok_or(unavailable)?
-            .try_send(effect)
+            .try_send(Work::Effect(effect))
             .map_err(|error| {
                 match error {
                     mpsc::error::TrySendError::Full(_) => "Playback persistence queue is full.",
@@ -52,6 +57,21 @@ impl PlaybackEffects {
                 }
                 .into()
             })
+    }
+
+    /// Wait for previously accepted plays without stopping the player.
+    pub async fn flush(&self) -> Result<(), UserMessage> {
+        let (send, drained) = tokio::sync::oneshot::channel();
+        self.sender
+            .lock()
+            .expect("playback effects sender mutex poisoned")
+            .as_ref()
+            .ok_or("Playback is shutting down.")?
+            .try_send(Work::Barrier(send))
+            .map_err(|_| "Could not flush playback. Try again after playback stops.")?;
+        drained
+            .await
+            .map_err(|_| "Playback stopped before flushing.".into())
     }
 
     /// Closing the sole sender orders all accepted work before completion.
@@ -76,7 +96,12 @@ impl PlaybackWorker {
         mut handle: impl FnMut(PlaybackDurableEffect) -> F,
     ) {
         while let Some(effect) = self.receiver.recv().await {
-            handle(effect).await;
+            match effect {
+                Work::Effect(effect) => handle(effect).await,
+                Work::Barrier(done) => {
+                    let _ = done.send(());
+                }
+            }
         }
         self.drained.send_replace(true);
     }

@@ -28,6 +28,8 @@ actions!(
         SyncSpotify,
         OpenImporter,
         AddMusic,
+        BackUpRetune,
+        RestoreRetune,
         ExportLibrary,
         RestoreLibrary,
         MergeLibrary,
@@ -73,6 +75,8 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
     cx.on_action(|_: &SyncSpotify, cx| on_player(cx, |this, _, cx| this.sync_spotify(cx)));
     cx.on_action(|_: &OpenImporter, cx| on_player(cx, |this, _, cx| this.open_importer(cx)));
     cx.on_action(|_: &AddMusic, cx| on_player(cx, |this, _, cx| this.choose_files(cx)));
+    cx.on_action(|_: &BackUpRetune, cx| on_player(cx, |this, _, cx| this.back_up_retune(cx)));
+    cx.on_action(|_: &RestoreRetune, cx| on_player(cx, |this, w, cx| this.restore_retune(w, cx)));
     cx.on_action(|_: &ExportLibrary, cx| on_player(cx, |this, _, cx| this.export_library(cx)));
     cx.on_action(|_: &RestoreLibrary, cx| {
         on_player(cx, |this, w, cx| this.import_library(true, w, cx))
@@ -128,6 +132,9 @@ fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
     file.extend([
         MenuItem::separator(),
         MenuItem::action(t!("add-files-menu"), AddMusic),
+        MenuItem::separator(),
+        MenuItem::action(t!("backup-retune"), BackUpRetune),
+        MenuItem::action(t!("restore-retune"), RestoreRetune),
         MenuItem::separator(),
         MenuItem::action(t!("export-menu"), ExportLibrary),
         MenuItem::action(t!("restore-menu"), RestoreLibrary),

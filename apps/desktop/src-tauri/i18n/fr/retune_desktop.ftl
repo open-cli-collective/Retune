@@ -128,3 +128,9 @@ title-importer = Import Last.fm
 player-busy = Le lecteur ne répond pas.
 player-gone = Le lecteur a été fermé.
 player-permission = Autorisez d’abord la lecture Spotify dans la fenêtre du lecteur.
+
+backup-retune = Sauvegarder Retune…
+restore-retune = Restaurer Retune…
+backup-saved = Sauvegarde vérifiée et enregistrée, sans fichiers audio ni identifiants.
+restore-detail = { $date } · { $count } titres{ $account }. Remplacer toutes les données de Retune, y compris les imports en cours ? Retune va quitter. Rouvrez-le pour terminer. Une copie sera conservée dans le dossier de données.
+backup-label = Sauvegarde Retune

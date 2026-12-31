@@ -72,6 +72,83 @@ impl Player {
         self.ask(sync, done, cx);
     }
 
+    pub fn back_up_retune(&mut self, cx: &mut Context<Self>) {
+        let folder = std::env::home_dir().unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&folder, Some("Retune Backup.zip"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = chosen.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.ask(
+                        move |on| async move { on.back_up_retune(path).await },
+                        |this, (), cx| this.say(t!("backup-saved"), cx),
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn restore_retune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("restore-button").into()),
+        });
+        let window = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.ask(
+                    move |on| async move { on.inspect_retune_backup(path).await },
+                    move |_, backup, cx| {
+                        let detail = t!(
+                            "restore-detail",
+                            date = backup.date.clone(),
+                            count = backup.tracks,
+                            account = backup.account_label()
+                        );
+                        let answers = [t!("replace-button"), t!("cancel-button")];
+                        let Ok(answer) = window.update(cx, |_, w, cx| {
+                            w.prompt(
+                                PromptLevel::Warning,
+                                &t!("backup-label"),
+                                Some(&detail),
+                                &answers.each_ref().map(String::as_str),
+                                cx,
+                            )
+                        }) else {
+                            return;
+                        };
+                        cx.spawn(async move |this, cx| {
+                            if answer.await == Ok(0) {
+                                let _ =
+                                    this.update(cx, |this, cx| {
+                                        this.ask(
+                                            move |on| async move {
+                                                on.stage_retune_restore(backup).await
+                                            },
+                                            |_, (), cx| cx.quit(),
+                                            cx,
+                                        )
+                                    });
+                            }
+                        })
+                        .detach();
+                    },
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+
     pub fn export_library(&mut self, cx: &mut Context<Self>) {
         let home = std::env::home_dir().unwrap_or_default();
         let documents = Some(home.join("Documents")).filter(|folder| folder.is_dir());

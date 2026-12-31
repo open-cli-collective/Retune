@@ -474,3 +474,9 @@ backup-not-read = La sauvegarde n’a pas pu être lue
 backup-invalid = Pas une sauvegarde, ou fichier endommagé
 backup-unsupported = Sauvegarde d’une autre version de Retune
 cache-not-cleared = Le cache audio n’a pas pu être vidé
+
+backup-retune = Sauvegarder Retune…
+restore-retune = Restaurer Retune…
+backup-saved = Sauvegarde vérifiée et enregistrée, sans fichiers audio ni identifiants.
+restore-detail = { $date } · { $count } titres{ $account }. Remplacer toutes les données de Retune, y compris les imports en cours ? Retune va quitter. Rouvrez-le pour terminer. Une copie sera conservée dans le dossier de données.
+backup-label = Sauvegarde Retune

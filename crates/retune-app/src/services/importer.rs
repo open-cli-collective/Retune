@@ -86,6 +86,19 @@ impl Services {
 
     pub async fn finish_lastfm(self: &Arc<Self>) -> Result<LastFmState, UserMessage> {
         self.lastfm.finish().await?;
+        let marker = self.app_data_dir.join("restored-lastfm.json");
+        let restored = crate::tasks::spawn_blocking(move || -> Result<bool, String> {
+            if !marker.try_exists().map_err(|e| e.to_string())? {
+                return Ok(false);
+            }
+            crate::durable_file::durable_remove(&marker).map_err(|e| e.to_string())?;
+            Ok(true)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let enabled = !restored || self.settings.shared().lastfm_scrobbling;
+        self.lastfm.set_enabled(enabled).await;
+        self.set_lastfm_scrobbling(enabled).await?;
         self.lastfm.activate_connection().await;
         let services = Arc::clone(self);
         crate::tasks::spawn(async move {
@@ -93,8 +106,7 @@ impl Services {
             services.resume_import().await;
             let _ = services.sync_plays().await;
         });
-        self.lastfm.set_enabled(true).await;
-        self.set_lastfm_scrobbling(true).await?;
+
         Ok(self.lastfm.state().await)
     }
 

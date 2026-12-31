@@ -136,3 +136,9 @@ title-importer = Importazione da Last.fm
 player-busy = Il player non risponde.
 player-gone = Il player è stato chiuso.
 player-permission = Prima consenti la riproduzione di Spotify nella finestra del player.
+
+backup-retune = Esegui backup di Retune…
+restore-retune = Ripristina Retune…
+backup-saved = Backup verificato e salvato senza file audio né credenziali.
+restore-detail = { $date } · { $count } brani{ $account }. Sostituire tutti i dati di Retune, comprese le importazioni? Retune si chiuderà. Riaprilo per terminare. Una copia verrà salvata nella cartella dei dati.
+backup-label = Backup di Retune

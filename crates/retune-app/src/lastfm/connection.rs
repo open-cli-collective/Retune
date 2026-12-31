@@ -131,6 +131,23 @@ type LoadedLastFm = (
     bool,
 );
 
+pub(crate) fn validate_backup(root: &Path) -> Result<Option<String>, String> {
+    let (ledger, _) = QueueStore::new(root)
+        .load_ledger_with_migration()
+        .map_err(|e| e.to_string())?;
+    let owner = queue_owner(&ledger.pending)
+        .map(str::to_owned)
+        .or(ledger.owner);
+    if ledger
+        .pending
+        .iter()
+        .any(|s| Some(&s.owner) != owner.as_ref())
+    {
+        return Err("Ambiguous owner of pending scrobbles".into());
+    }
+    Ok(owner)
+}
+
 fn load_persisted_lastfm(
     credentials_available: bool,
     session_store: Arc<dyn SessionStore>,
@@ -138,7 +155,9 @@ fn load_persisted_lastfm(
     queue_store: QueueStore,
 ) -> LoadedLastFm {
     let mut storage_problem = false;
-    let session = if credentials_available {
+    // Restored submissions must never drain into a pre-existing session.
+    let restored = queue_store.path.with_file_name("restored-lastfm.json");
+    let session = if credentials_available && !restored.try_exists().unwrap_or(true) {
         match session_store.load() {
             Ok(session) => session.filter(valid_session),
             Err(error) => {
@@ -817,6 +836,26 @@ impl Service {
     }
 
     async fn commit_session(&self, session: LastFmSession) -> Result<(), UserMessage> {
+        let marker = self.queue_store.path.with_file_name("restored-lastfm.json");
+        let restored = crate::tasks::spawn_blocking(move || -> Result<_, String> {
+            match std::fs::read(&marker) {
+                Ok(bytes) => Ok(Some(
+                    serde_json::from_slice::<String>(&bytes).map_err(|e| e.to_string())?,
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if let Some(owner) = restored {
+            if owner != session.username {
+                return Err(format!(
+                    "Reconnect Last.fm as {owner} to resume your restored history."
+                )
+                .into());
+            }
+        }
         let previous_session = self.runtime.lock().await.session.clone();
         self.save_session(session.clone()).await?;
         if let Err(error) = self.reconcile_queue_owner(&session.username).await {
@@ -3192,6 +3231,23 @@ mod tests {
             assert!(runtime.session.is_none());
             assert!(runtime.reconnect_required);
             assert_eq!(runtime.queue, queued);
+        });
+    }
+
+    #[test]
+    fn restored_account_is_checked_before_replacing_the_queue() {
+        crate::tasks::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new_for_test(directory.path(), true, true);
+            let queued = VecDeque::from([queued_scrobble(1)]);
+            service.queue_store.save(&queued).unwrap();
+            std::fs::write(directory.path().join("restored-lastfm.json"), r#""user""#).unwrap();
+            let other = LastFmSession {
+                username: "other".into(),
+                key: "session".into(),
+            };
+            assert!(service.commit_session(other).await.is_err());
+            assert_eq!(service.queue_store.load().unwrap(), queued);
         });
     }
 

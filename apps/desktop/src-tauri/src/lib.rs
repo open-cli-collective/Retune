@@ -227,6 +227,63 @@ fn import_local_files(app: &tauri::AppHandle) {
         });
 }
 
+fn full_backup(app: &tauri::AppHandle, restore: bool) {
+    let handle = app.clone();
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter(text!("backup-label"), &["zip"]);
+    let chosen = move |path: Option<tauri_plugin_dialog::FilePath>| {
+        let Some(path) = path else { return };
+        tauri::async_runtime::spawn(async move {
+            let services = Arc::clone(&handle.state::<AppState>().services);
+            let path = match path.into_path() {
+                Ok(path) => path,
+                Err(e) => return services.notify_error(e.to_string()),
+            };
+            if !restore {
+                match services.back_up_retune(path).await {
+                    Ok(()) => handle.dialog().message(text!("backup-saved")).show(|_| {}),
+                    Err(e) => services.notify_error(e),
+                }
+                return;
+            }
+            let backup = match services.inspect_retune_backup(path).await {
+                Ok(backup) => backup,
+                Err(e) => return services.notify_error(e),
+            };
+            let detail = text!(
+                "restore-detail",
+                date = backup.date.clone(),
+                count = backup.tracks,
+                account = backup.account_label()
+            );
+            handle
+                .dialog()
+                .message(detail)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    text!("replace-yes"),
+                    text!("replace-no"),
+                ))
+                .show(move |yes| {
+                    if yes {
+                        tauri::async_runtime::spawn(async move {
+                            match services.stage_retune_restore(backup).await {
+                                Ok(()) => handle.exit(0),
+                                Err(e) => services.notify_error(e),
+                            }
+                        });
+                    }
+                });
+        });
+    };
+    if restore {
+        dialog.pick_file(chosen)
+    } else {
+        dialog.set_file_name("Retune Backup.zip").save_file(chosen)
+    }
+}
+
 fn export_library(app: &tauri::AppHandle) {
     let handle = app.clone();
     app.dialog()
@@ -354,6 +411,9 @@ fn install_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::Resul
         .text("add_local_files", text!("menu-add-files"))
         .text("add_local_folder", text!("menu-add-folder"))
         .separator()
+        .text("backup_retune", text!("backup-retune"))
+        .text("restore_retune", text!("restore-retune"))
+        .separator()
         .text("export_library", text!("menu-export"))
         .separator()
         .text("restore_library", text!("menu-restore"))
@@ -467,6 +527,8 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
         }
         "add_local_files" => import_local_files(app),
         "add_local_folder" => import_local_folder(app),
+        "backup_retune" => full_backup(app, false),
+        "restore_retune" => full_backup(app, true),
         "export_library" => export_library(app),
         "restore_library" => import_library(app, true),
         "merge_library" => import_library(app, false),
