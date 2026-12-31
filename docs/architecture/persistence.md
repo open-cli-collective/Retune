@@ -73,7 +73,9 @@ stable track IDs to 32-byte digests and is limited to 64 MiB. A restored digest
 survives a subsequent backup if that track is offline. Safety copies preserve
 any existing index. Restore validates the index without opening audio files
 and clears stale indexes when restoring older backups. Relinking checks the
-candidate bytes both at preview and at confirmation.
+candidate bytes both at preview and at confirmation. Replacing a library
+from JSON clears the index during journal replay because the replacement
+can reuse IDs for different tracks.
 
 The manifest names each component with its length and SHA-256 digest. Archive
 readers accept only known entries and verify the component formats in a

@@ -792,14 +792,21 @@ impl Service {
         crate::tasks::spawn(async move {
             let _credential_io = service.credential_io.lock().await;
             if service.current_pending().await? == Some(token) {
-                service.clear_pending().await?;
-                service.runtime.lock().await.pending = None;
-                service.emit_state().await;
+                service.clear_pending_locked().await?;
             }
             Ok(())
         })
         .await
         .map_err(|error| error.to_string())?
+    }
+
+    // Caller holds credential_io and has checked that this is still the
+    // pending token. A consumed authorization cannot be completed again.
+    async fn clear_pending_locked(&self) -> Result<(), UserMessage> {
+        self.clear_pending().await?;
+        self.runtime.lock().await.pending = None;
+        self.emit_state().await;
+        Ok(())
     }
 
     pub async fn activate_connection(self: &Arc<Self>) {
@@ -850,6 +857,7 @@ impl Service {
         .map_err(|e| e.to_string())??;
         if let Some(owner) = restored {
             if owner != session.username {
+                self.clear_pending_locked().await?;
                 return Err(format!(
                     "Reconnect Last.fm as {owner} to resume your restored history."
                 )
@@ -3278,21 +3286,26 @@ mod tests {
         });
     }
 
-    #[test]
-    fn restored_account_is_checked_before_replacing_the_queue() {
-        crate::tasks::block_on(async {
-            let directory = tempfile::tempdir().unwrap();
-            let service = Service::new_for_test(directory.path(), true, true);
-            let queued = VecDeque::from([queued_scrobble(1)]);
-            service.queue_store.save(&queued).unwrap();
-            std::fs::write(directory.path().join("restored-lastfm.json"), r#""user""#).unwrap();
-            let other = LastFmSession {
-                username: "other".into(),
-                key: "session".into(),
-            };
-            assert!(service.commit_session(other).await.is_err());
-            assert_eq!(service.queue_store.load().unwrap(), queued);
-        });
+    #[tokio::test]
+    async fn restored_account_rejects_consumed_login_without_losing_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let marker = root.join("restored-lastfm.json");
+        std::fs::write(&marker, r#""user""#).unwrap();
+        let queued = VecDeque::from([queued_scrobble(1)]);
+        QueueStore::new(root).save(&queued).unwrap();
+        let (service, executor) = Service::new_with_fake_executor(root, true, true);
+        executor.queue_json(serde_json::json!({"token":"pending-token"}));
+        service.connect().await.unwrap();
+        executor.queue_json(serde_json::json!({"session":{"name":"other","key":"session"}}));
+        assert!(service.finish().await.is_err());
+        assert!(!service.state().await.pending);
+        drop(service);
+        let restarted = Service::new_for_test(root, true, true);
+        assert!(!restarted.state().await.pending);
+        assert!(restarted.state().await.username.is_none());
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), r#""user""#);
+        assert_eq!(restarted.queue_store.load().unwrap(), queued);
     }
 
     #[test]

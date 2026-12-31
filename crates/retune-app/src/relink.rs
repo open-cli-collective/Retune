@@ -400,6 +400,27 @@ mod tests {
         assert!(index.contains_key(&track.id.0));
         let second = reopened.locate_music_folder(again).await.unwrap();
         assert_eq!(reopened.relink_music(second).await.unwrap(), 1);
+        // A JSON library replacement can reuse IDs for unrelated files.
+        let replacement = root.join("Replacement/Album/other.mp3");
+        song(&replacement);
+        let mut bytes = fs::read(&replacement).unwrap();
+        bytes.extend_from_slice(&[0; 32]);
+        fs::write(&replacement, bytes).unwrap();
+        let mut other = Library::new();
+        commit_prepared(&mut other, prepare_paths([&replacement]));
+        assert_eq!(
+            other.get_by_uri(&file_uri(&replacement)).unwrap().id,
+            track.id
+        );
+        let json = root.join("other.json");
+        fs::write(&json, retune_core::io::export_json(&other)).unwrap();
+        let relocated = root.join("Relocated");
+        fs::rename(root.join("Replacement"), &relocated).unwrap();
+        let import = reopened.read_backup(json, true).await.unwrap();
+        reopened.apply_backup(import).await.unwrap();
+        assert!(!fresh.join(FINGERPRINTS).exists());
+        let plan = reopened.locate_music_folder(relocated).await.unwrap();
+        assert_eq!(reopened.relink_music(plan).await.unwrap(), 1);
         reopened.shutdown().await;
     }
 
