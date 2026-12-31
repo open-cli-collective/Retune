@@ -43,12 +43,13 @@ action latency totals.
 
 ## Foreground playback memory
 
-In a [visible-window diagnostic comparison](methodology.md#foreground-progress-rendering),
-the WebKit GPU process ended playback at **213.4 MiB** with the original
-transport and **14.8 MiB** in both trials of the prepainted progress
-prototype. The repeated prototype reduced the four-process total from
-398.8 to 208.2 MiB. These short macOS observations are separate from the
-locked-screen measurements and the cumulative latency totals.
+In the [longer visible-window comparison](methodology.md#foreground-progress-rendering),
+WebKit's GPU process ended playback at **213.5 MiB** on `c1e9d49a` and
+**14.2 MiB** on `74b6183e`, down **199.3 MiB (93.4%)**. It returned to
+roughly 15 MiB on pause in both builds. The four-process totals ended
+playback at 399.4 and 157.2 MiB, respectively. Idle footprints differed,
+so the GPU process provides the clearest measure of the rendering change.
+These observations are separate from the cumulative latency totals.
 
 ## Controlled WebKit comparison
 

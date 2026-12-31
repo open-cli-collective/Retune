@@ -350,3 +350,30 @@ The mounted transport test also counts title reads after mount across three
 elapsed updates. Moving the subscription into the position row reduced
 those reads from four to zero while preserving both clock labels and seek
 input behavior. This is a work count, not a timing comparison.
+
+For the longer check, the final implementation (`74b6183e`) ran first,
+followed by the original rendering path (`c1e9d49a`) in the diagnostic
+build. Both used the same 50,000-track fixture and local WAV. Each phase
+had six seconds of warmup and eight measured intervals. The temporary
+collector waited nine seconds between playback samples and one second
+between idle or paused samples. Both runs passed 51 environment checks,
+kept the webview visible and paused at 79 seconds after about 73 seconds
+of measured playback.
+
+| Metric | Original | Final |
+| --- | ---: | ---: |
+| WebKit GPU at idle end (MiB) | 14.7 | 14.0 |
+| WebKit GPU at playback start / peak / end (MiB) | 214.8 / 214.8 / 213.5 | 18.4 / 18.4 / 14.2 |
+| WebKit GPU at pause end (MiB) | 14.8 | 14.2 |
+| Four processes at idle end (MiB) | 195.3 | 172.6 |
+| Four processes at playback end (MiB) | 399.4 | 157.2 |
+| Four processes at pause end (MiB) | 198.7 | 156.9 |
+| Playback CPU (% of one core) | 3.023 | 2.673 |
+| Playback interrupt wakeups/s | 209.90 | 201.38 |
+
+After the initial sample the final GPU footprint stayed at 14.19 MiB
+at all eight playback samples, including the minute boundary. The original
+stayed above 213 MiB until pause. The native and WebContent footprints
+also varied between launches. One run per build limits conclusions about
+total memory, CPU and wakeups. This comparison covers local playback on
+macOS with the synthetic library.
