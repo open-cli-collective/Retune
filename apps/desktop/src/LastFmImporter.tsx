@@ -1273,7 +1273,9 @@ export default function LastFmImporter() {
   const [applyProjections] = useState(() => new WeakSet<ImportQueueItem[]>())
   const loadQueue = useCallback((generation: number, anchor = selectedPageRef.current) => loadImportQueue(
     () => isCurrentImportRefresh(generation, refreshGeneration),
-    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, states: stateWords(), archived: queueViewRef.current === 'archives', selected: anchor },
+    // An expired filter may never publish its matches. Reopen against the
+    // user's current query, including during recovery from an expired cursor.
+    { kind: 'open', sort: sortRef.current, query: filterDraft.current, states: stateWords(), archived: queueViewRef.current === 'archives', selected: anchor },
     confirmedQueue.current,
   ), [])
   const refresh = useCallback(async (strict = false, clearMissingSelection = false): Promise<ImportQueueItem[]> => {
@@ -1281,6 +1283,7 @@ export default function LastFmImporter() {
     const startingPageGeneration = pageRequestGeneration.current
     const currentSelectedPage = selectedPageRef.current
     const currentSort = sortRef.current
+    const query = filterDraft.current
     try {
       const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadQueue(requestGeneration)]), ([currentState, currentQueue]) => {
         setState(currentState)
@@ -1289,10 +1292,10 @@ export default function LastFmImporter() {
         setQueue(currentQueue)
         setPendingDefaults(currentState.defaults)
       }, strict)
-      if (!applied) return nextQueue
+      if (!applied || query !== filterDraft.current) return nextQueue
       const orderedNextQueue = sortImportQueue(nextQueue, currentSort)
       const nextViewQueue = queueViewRef.current === 'archives' ? archivedImportQueue(orderedNextQueue) : activeImportQueue(orderedNextQueue, pendingIgnores.current)
-      const navigableNextQueue = filterImportQueue(nextViewQueue, queueFilterRef.current)
+      const navigableNextQueue = filterImportQueue(nextViewQueue, query)
       const focus = reviewCursor(nextQueue[0]?.snapshot, currentSelectedPage, queueViewRef.current === 'archives')
       const targetPage = focus ? focus.selected : currentSelectedPage
       const current = targetPage == null ? undefined : navigableNextQueue.find((item) => item.page === targetPage)
@@ -1440,7 +1443,7 @@ export default function LastFmImporter() {
     // before choosing a destination, including when a second search supersedes it.
     while (pendingFilter.current && generation === pageRequestGeneration.current) await pendingFilter.current
     if (generation !== pageRequestGeneration.current || target.batchId !== selectedPageRef.current ||
-        queueViewRef.current !== queueView || queueFilterRef.current !== queueFilter || sortRef.current !== sort ||
+        queueViewRef.current !== queueView || queueFilterRef.current !== queueFilter || filterDraft.current !== queueFilter || sortRef.current !== sort ||
         (view && confirmedQueue.current[0]?.snapshot?.revision !== view.revision)) {
       if (generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current) await refresh(false, true)
       else void refreshQueueOnly()

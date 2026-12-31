@@ -1547,7 +1547,8 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(accept().disabled).toBe(false))
   })
 
-  it.each([true, false])('waits for a newer snapshot filter before advancing (match=%s)', async (match) => {
+  it.each(['match', 'empty', 'expired'])('waits for a newer snapshot filter before advancing (%s)', async (scenario) => {
+    const match = scenario !== 'empty'
     const fixtures = importerFixtures()
     const third = { ...fixtures.queue[1], page: 3, album: 'Release Three' }
     const filter = deferred<void>()
@@ -1560,6 +1561,7 @@ describe('mounted native interaction boundaries', () => {
         if (request.kind === 'filter') {
           await filter.promise
           filtered = true
+          if (scenario === 'expired') return { revision: 2, items: [] }
           return { revision: 1, items: [third], matches: match ? [3] : [], cursor: { selected: match ? 3 : null, next: null, previous: null } }
         }
         return filtered && request.query === 'Three'
