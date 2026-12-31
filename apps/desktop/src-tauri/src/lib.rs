@@ -126,7 +126,10 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
         }
         // Its importer is a window of this program, which has the settings.
         AppEvent::LastfmSettingsWanted => Ok(()),
-        AppEvent::ImportChanged => lastfm_import::commands::emit_import_invalidated(app),
+        AppEvent::ImportChanged => lastfm_import::commands::emit_import_invalidated(app, None),
+        AppEvent::ImportDetailReturned { editor, batch_id } => {
+            lastfm_import::commands::emit_import_invalidated(app, Some((&editor, batch_id)))
+        }
         AppEvent::ImportApplyFinished(result) => {
             lastfm_import::commands::emit_apply_finished(app, result)
         }

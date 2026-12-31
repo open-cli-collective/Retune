@@ -365,8 +365,8 @@ requests! { |services, progress|
     };
     /// A batch and its matches. `prepareOnly` finds matches for later, and
     /// replies without them.
-    GetImportBatch { batch: ReviewBatchKey, #[serde(default)] prepare_only: bool } -> Option<ImportPageView>
-        = services.import_page(batch, prepare_only).await;
+    GetImportBatch { batch: ReviewBatchKey, #[serde(default)] prepare_only: bool, edits: Option<ReviewEdits> } -> Option<ImportPageView>
+        = services.resume_import_page(batch, prepare_only, edits).await;
     /// Review several batches as one.
     CombineImportBatches { batches: Vec<u32> } -> Option<ImportPageView>
         = services.combine_import_batches(&batches).await;
@@ -431,9 +431,7 @@ requests! { |services, progress|
             (rows, options) => {
                 let page = services.import_page(batch.clone(), false).await?;
                 let page = page.ok_or(MessageCode::ImportBatchNotFound)?;
-                let matched = page.draft.mapped.iter();
-                let matched = matched.map(|&index| page.rows[index].source.stable_id.clone());
-                let rows = rows.unwrap_or_else(|| matched.collect());
+                let rows = rows.unwrap_or_else(|| page.review_selection().map(str::to_owned).collect());
                 (rows, options.unwrap_or(page.controls))
             }
         };

@@ -1347,6 +1347,26 @@ A sparse 12,012-row experiment saved just 1.5% of bytes and slowed decoding from
 
 Ten alternating WebKit pairs with immediate simulated replies gave a median paired saving of 0.5 ms, within frame variation. Unlike #159, this fixture withholds the next label and excludes native work. The queue timings are medians of three 31-sample Node runs per version. The mounted tests count blocking reads separately from background refresh and lookahead. These measurements leave the cumulative totals unchanged.
 
+### [#256](https://github.com/open-cli-collective/Retune/pull/256) · Review refreshes and playlist maintenance
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Apply a stable one-entry patch in a 20,445-batch queue | 0.540 ms | 0.024 ms |
+| New navigation row objects for that patch | 20,445 | 1 |
+| Parse and build the full queue | 1.151 ms | 1.110 ms |
+| Confirm an unchanged queue | 1.92 µs | 2.25 µs |
+| Distinct row objects across five overlapping revisions | 102,225 | 20,449 |
+| Extra JS heap for four older revisions after 600 edits | 11.92 MiB | 0.62 MiB |
+| Redundant detail reads after a collection preview in the same editor | 1 | 0 |
+| Automatic frontend shadow requests on authorization and four timer ticks | 5 | 0 |
+| Acquire a settled playlist snapshot, 1,000 headers (debug) | 100.04 µs | 0.38 µs |
+
+The one-entry patch takes **95.6% less time**. Full loads and unchanged reads are effectively flat. Node/Vitest compared `21b81997` with the new queue implementation using three runs per arm, five warmups and 31 measured samples per run. Values are medians of run medians. The host was on AC with the runner ready and passed the load checks before and after each accepted run.
+
+The retention test edited 600 successive rows, held the last five arrays, then dropped four and forced GC. Three runs per arm gave the same object counts and heap deltas. Both arms released all old arrays. This measures overlapping revisions in V8, not long-running WebKit RSS.
+
+A mounted interaction test counts detail reads. A virtual clock covers authorization, four 15-minute intervals, disconnect and reconnect. The periodic checks now run in Rust. The snapshot microbenchmark alternates both paths in one Rust debug binary with 31 measured pairs after five warmups. It excludes Spotify I/O and copies no track bodies in either arm.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.

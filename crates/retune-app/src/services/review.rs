@@ -6,7 +6,10 @@ use crate::lastfm::{
         AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportMatchSelection,
         ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewBatchKey,
     },
-    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
+    review::{
+        DetailIntent, QueueRequest, QueueWindow, ReviewControls, ReviewEdits,
+        LASTFM_QUEUE_PAGE_LIMIT,
+    },
 };
 use crate::message::{MessageCode, UserMessage};
 
@@ -93,6 +96,20 @@ impl Services {
         Ok(page)
     }
 
+    /// Refresh the editor without an extra read or publishing its private inputs.
+    pub async fn resume_import_page(
+        &self,
+        key: ReviewBatchKey,
+        prepare_only: bool,
+        edits: Option<ReviewEdits>,
+    ) -> Page {
+        let mut page = self.import_page(key, prepare_only).await?;
+        if let (Some(page), Some(edits)) = (&mut page, edits) {
+            page.resume_edits(edits);
+        }
+        Ok(page)
+    }
+
     pub async fn combine_import_batches(&self, batch_ids: &[u32]) -> Page {
         let page = self.importer().combine_batches(batch_ids).await?;
         self.import_changed();
@@ -153,9 +170,9 @@ impl Services {
         batch_id: u32,
         selections: Vec<ImportMatchSelection>,
     ) -> Page {
-        let page = self.importer().select_matches(batch_id, selections).await?;
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .select_import_matches(batch_id, selections)
+            .await
     }
 
     pub async fn search_import_albums(
@@ -183,21 +200,15 @@ impl Services {
         uri: &str,
         add: bool,
     ) -> Page {
-        let page = self
-            .importer()
-            .preview_or_add_collection_album(batch_id, artist, uri, add)
-            .await?;
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .try_import_album(batch_id, artist, uri, add)
+            .await
     }
 
     pub async fn remove_import_album(&self, batch_id: u32, artist: &str, uri: &str) -> Page {
-        let page = self
-            .importer()
-            .remove_collection_album(batch_id, artist, uri)
-            .await?;
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .remove_import_album(batch_id, artist, uri)
+            .await
     }
 
     pub async fn set_import_album_included(
@@ -207,19 +218,15 @@ impl Services {
         uri: &str,
         included: bool,
     ) -> Page {
-        let page = self
-            .importer()
-            .set_collection_album_import(batch_id, artist, uri, included)
-            .await?;
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .set_import_album_included(batch_id, artist, uri, included)
+            .await
     }
 
     pub async fn change_import_track(&self, batch_id: u32, id: &str, query: &str) -> Page {
-        let (page, network_search) = self.importer().change_track(batch_id, id, query).await?;
-        self.searched(network_search);
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .change_import_track(batch_id, id, query)
+            .await
     }
 
     /// `preview` gets the albums found before they are matched.
@@ -230,20 +237,16 @@ impl Services {
         query: &str,
         preview: impl FnOnce(&[SearchAlbum]) + Send,
     ) -> Page {
-        let (page, network_search) = self
-            .importer()
-            .change_album(batch_id, id, query, preview)
-            .await?;
-        self.searched(network_search);
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .change_import_album(batch_id, id, query, preview)
+            .await
     }
 
     /// Matches one artist's batch against several albums at once.
     pub async fn activate_import_collection(&self, key: ReviewBatchKey) -> Page {
-        let page = self.importer().activate_collection(key).await?;
-        self.import_changed();
-        Ok(page)
+        self.review_editor(None)
+            .activate_import_collection(key)
+            .await
     }
 
     /// Counts what `accept_all_imports` would queue.
@@ -254,5 +257,136 @@ impl Services {
         }
         self.searched(network_search);
         Ok(summary)
+    }
+}
+
+/// Only commands that return an authoritative replacement detail go through
+/// this handle. The origin is a routing hint, never an account or permission.
+pub struct ReviewEditor<'a> {
+    services: &'a Services,
+    origin: Option<&'a str>,
+}
+
+impl Services {
+    pub fn review_editor<'a>(&'a self, origin: Option<&'a str>) -> ReviewEditor<'a> {
+        ReviewEditor {
+            services: self,
+            origin,
+        }
+    }
+}
+
+fn detail_event(origin: Option<&str>, batch: Option<u32>) -> AppEvent {
+    match (origin, batch) {
+        (Some(editor), Some(batch_id)) if !editor.is_empty() => AppEvent::ImportDetailReturned {
+            editor: editor.into(),
+            batch_id,
+        },
+        _ => AppEvent::ImportChanged,
+    }
+}
+
+impl ReviewEditor<'_> {
+    fn publish(&self, page: Option<ImportPageView>) -> Page {
+        let _ = self
+            .services
+            .emit(detail_event(self.origin, page.as_ref().map(|p| p.batch_id)));
+        Ok(page)
+    }
+
+    pub async fn select_import_matches(
+        &self,
+        batch_id: u32,
+        selections: Vec<ImportMatchSelection>,
+    ) -> Page {
+        let page = self
+            .services
+            .importer()
+            .select_matches(batch_id, selections)
+            .await?;
+        self.publish(page)
+    }
+
+    pub async fn try_import_album(
+        &self,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        add: bool,
+    ) -> Page {
+        let page = self
+            .services
+            .importer()
+            .preview_or_add_collection_album(batch_id, artist, uri, add)
+            .await?;
+        self.publish(page)
+    }
+
+    pub async fn remove_import_album(&self, batch_id: u32, artist: &str, uri: &str) -> Page {
+        let page = self
+            .services
+            .importer()
+            .remove_collection_album(batch_id, artist, uri)
+            .await?;
+        self.publish(page)
+    }
+
+    pub async fn set_import_album_included(
+        &self,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        included: bool,
+    ) -> Page {
+        let page = self
+            .services
+            .importer()
+            .set_collection_album_import(batch_id, artist, uri, included)
+            .await?;
+        self.publish(page)
+    }
+
+    pub async fn change_import_track(&self, batch_id: u32, id: &str, query: &str) -> Page {
+        let (page, network_search) = self
+            .services
+            .importer()
+            .change_track(batch_id, id, query)
+            .await?;
+        self.services.searched(network_search);
+        self.publish(page)
+    }
+
+    pub async fn change_import_album(
+        &self,
+        batch_id: u32,
+        id: &str,
+        query: &str,
+        preview: impl FnOnce(&[SearchAlbum]) + Send,
+    ) -> Page {
+        let (page, network_search) = self
+            .services
+            .importer()
+            .change_album(batch_id, id, query, preview)
+            .await?;
+        self.services.searched(network_search);
+        self.publish(page)
+    }
+
+    pub async fn activate_import_collection(&self, key: ReviewBatchKey) -> Page {
+        let page = self.services.importer().activate_collection(key).await?;
+        self.publish(page)
+    }
+}
+
+#[test]
+fn only_an_addressed_detail_can_replace_a_read() {
+    assert!(
+        matches!(detail_event(Some("editor"),Some(7)),AppEvent::ImportDetailReturned{editor,batch_id:7} if editor=="editor")
+    );
+    for (origin, page) in [(None, Some(7)), (Some(""), Some(7)), (Some("editor"), None)] {
+        assert!(matches!(
+            detail_event(origin, page),
+            AppEvent::ImportChanged
+        ));
     }
 }

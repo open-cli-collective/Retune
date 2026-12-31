@@ -1,6 +1,6 @@
 import { lastfmGateway } from './lastfmGateway.ts'
 import { queueExpired } from './messages.ts'
-import { reviewCursor } from './lastfmImportState.ts'
+import { reviewCursor, queueSnapshotOf, bindQueue } from './lastfmImportState.ts'
 import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow, ReviewCursor } from './lastfmImportState.ts'
 
 const importQueuePageLimit = 1000
@@ -29,19 +29,13 @@ function navigation(window: QueueWindow, request: OpenQueue): ImportQueueItem[] 
     matches: queueMatches(window.matches),
     rows: new Map(window.items.map(item => [item.page, item])),
   }
-  return window.index.map((entry, rank) => navigationEntry(entry, rank, snapshot))
+  return bindQueue(window.index.map(navigationEntry), snapshot)
 }
 
-function navigationEntry(entry: QueueEntry, rank: number, snapshot: QueueSnapshot): ImportQueueItem {
+function navigationEntry(entry: QueueEntry, rank: number): ImportQueueItem {
   const [page, playCount, importedPlayCount = 0, remainingPlayCount = playCount, status, archived = false, remaining = true] = entry
-  return navigationRow(snapshot, rank, page, playCount, importedPlayCount, remainingPlayCount, status, archived, remaining)
-}
-
-// Every index entry has the same shape. Display-only fields live in snapshot.rows.
-function navigationRow(snapshot: QueueSnapshot, rank: number, page: number, playCount: number, importedPlayCount: number,
-  remainingPlayCount: number, status: ImportQueueItem['status'], archived: ImportQueueItem['archived'], remaining: boolean): ImportQueueItem {
   return {
-    snapshot, rank, page, playCount, importedPlayCount, remainingPlayCount, status, archived, remaining,
+    rank, page, playCount, importedPlayCount, remainingPlayCount, status, archived, remaining,
     artist: '', album: '', latest: 0, sourceCount: 0, albumEntities: 0, trackEntities: 0,
   }
 }
@@ -50,7 +44,7 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
   const patch = window.patch
   if (!patch || patch.base !== base.revision) throw queueExpired()
   if (!patch.removed.length && !patch.entries.length && window.revision === base.revision) {
-    const live = previous[0]?.snapshot
+    const live = queueSnapshotOf(previous)
     if (live && window.cursor && live.query === request.query && live.sort === request.sort) live.focus = focusFor(window, request)
     return previous
   }
@@ -64,6 +58,16 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
   }
   for (const page of touched) snapshot.rows.delete(page)
   cacheQueueRows(snapshot, window.items)
+  // Most option and matching edits leave every batch in place. Copy the
+  // contiguous reference array once and only materialize changed records.
+  const stable = !patch.removed.length && touched.size === patch.entries.length &&
+    patch.entries.every(([rank, [page]], i) => previous[rank]?.page === page &&
+      (!i || patch.entries[i - 1][0] < rank))
+  if (stable && (!base.matches || patch.entries.every(([, [page], matches]) => base.matches!.has(page) === matches))) {
+    const entries = previous.slice()
+    for (const [rank, entry] of patch.entries) entries[rank] = navigationEntry(entry, rank)
+    return bindQueue(entries, snapshot)
+  }
   // Changed rows already carry final ranks. Merge them into the untouched
   // sequence without shifting the tail for every insertion.
   const entries: ImportQueueItem[] = []
@@ -71,19 +75,18 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
   const changes = patch.entries
   function insertChanges() {
     while (changes[changed]?.[0] === entries.length) {
-      entries.push(navigationEntry(changes[changed++][1], entries.length, snapshot))
+      entries.push(navigationEntry(changes[changed++][1], entries.length))
     }
   }
   for (const item of previous) {
     if (touched.has(item.page)) continue
     if (changed < changes.length) insertChanges()
-    entries.push(navigationRow(snapshot, entries.length, item.page, item.playCount, item.importedPlayCount,
-      item.remainingPlayCount, item.status, item.archived, item.remaining))
+    entries.push(item.rank === entries.length ? item : { ...item, rank: entries.length })
   }
   insertChanges()
   if (changed !== patch.entries.length) throw new Error('Invalid Last.fm queue rank.')
   if (base.matches) snapshot.matches = queueMatches(entries.filter(({ page }) => touched.has(page) ? hits.has(page) : base.matches?.has(page)).map(item => item.page))
-  return entries
+  return bindQueue(entries, snapshot)
 }
 
 export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>): Promise<QueueWindow> {
@@ -111,10 +114,11 @@ export function loadReviewCursor(snapshot: QueueSnapshot, selected: number, arch
   return result
 }
 
-export function displayQueueRow(item: ImportQueueItem): ImportQueueItem | undefined {
-  if (!item.snapshot) return item
-  const row = item.snapshot.rows.get(item.page)
-  return row && { ...row, snapshot: item.snapshot, rank: item.rank }
+export function displayQueueRow(item: ImportQueueItem, list: ImportQueueItem[]): ImportQueueItem | undefined {
+  const snapshot = queueSnapshotOf(list)
+  if (!snapshot) return item
+  const row = snapshot.rows.get(item.page)
+  return row && { ...row, rank: item.rank }
 }
 
 export function cacheQueueRows(snapshot: QueueSnapshot, rows: ImportQueueItem[]) {
@@ -123,18 +127,19 @@ export function cacheQueueRows(snapshot: QueueSnapshot, rows: ImportQueueItem[])
   for (const row of rows) snapshot.rows.set(row.page, row)
 }
 
-export async function resolveQueueRow(item: ImportQueueItem): Promise<ImportQueueItem> {
-  const current = displayQueueRow(item)
-  if (current || !item.snapshot) return current ?? item
-  const { items } = await readQueueWindow({ kind: 'rows', revision: item.snapshot.revision, pages: [item.page] })
+export async function resolveQueueRow(item: ImportQueueItem, list: ImportQueueItem[]): Promise<ImportQueueItem> {
+  const snapshot = queueSnapshotOf(list)
+  const current = displayQueueRow(item, list)
+  if (current || !snapshot) return current ?? item
+  const { items } = await readQueueWindow({ kind: 'rows', revision: snapshot.revision, pages: [item.page] })
   if (items[0]?.page !== item.page) throw new Error('Missing Last.fm batch.')
-  return { ...items[0], snapshot: item.snapshot, rank: item.rank }
+  return { ...items[0], rank: item.rank }
 }
 
 // Hosts without an exact cached Spotify identity keep the local paged reader.
 export async function loadImportQueue(isCurrent: () => boolean, request?: OpenQueue, previous: ImportQueueItem[] = []): Promise<ImportQueueItem[]> {
   // Capture the filter membership before an in-flight search can replace it.
-  const snapshot = previous[0]?.snapshot
+  const snapshot = queueSnapshotOf(previous)
   const base = snapshot && request && snapshot.sort === request.sort && snapshot.query === request.query && snapshot.states === request.states ? { ...snapshot } : undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const items: ImportQueueItem[] = []

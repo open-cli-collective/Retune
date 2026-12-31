@@ -21,10 +21,78 @@ pub struct ImportPageItem {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewDraft {
+    /// Explicit picks in gesture order. Absence means use mapped rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<usize>>,
     pub mapped: Vec<usize>,
     pub missing: Vec<usize>,
     pub album_row: Option<usize>,
     pub toggle: Option<ReviewAction>,
+}
+
+/// Transient input from one editor. Never stored in the importer or shared
+/// with other views. Only a matching account, batch and source set may resume.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewEdits {
+    pub controls: ReviewControls,
+    pub genre_edited: bool,
+    pub selected_ids: Option<Vec<String>>,
+}
+
+impl ReviewEdits {
+    fn resume(
+        self,
+        controls: &mut ReviewControls,
+        draft: &mut ReviewDraft,
+        rows: &[ImportPageItem],
+    ) {
+        if self.controls.scope != controls.scope {
+            return;
+        }
+        let mut local = self.controls;
+        if !self.genre_edited {
+            local.genre = std::mem::take(&mut controls.genre);
+        }
+        local.whole_album &= local.import_content && draft.album_row.is_some();
+        *controls = local;
+        draft.selected = self.selected_ids.map(|ids| {
+            if ids.is_empty() {
+                return Vec::new();
+            }
+            let mut eligible: HashMap<_, _> = draft
+                .mapped
+                .iter()
+                .chain(&draft.missing)
+                .map(|&i| (rows[i].source.stable_id.as_str(), i))
+                .collect();
+            ids.iter()
+                .filter_map(|id| eligible.remove(id.as_str()))
+                .collect()
+        });
+    }
+}
+
+impl ImportPageView {
+    /// Rebase editor input on this projection without changing saved options.
+    pub fn resume_edits(&mut self, edits: ReviewEdits) {
+        edits.resume(&mut self.controls, &mut self.draft, &self.rows);
+    }
+
+    /// Accept only mapped rows, in page order, even if explicit picks include
+    /// unmapped rows a user is still correcting.
+    pub fn review_selection(&self) -> impl Iterator<Item = &str> {
+        let selected = self
+            .draft
+            .selected
+            .as_ref()
+            .map(|indices| indices.iter().copied().collect::<HashSet<_>>());
+        self.draft
+            .mapped
+            .iter()
+            .filter(move |i| selected.as_ref().is_none_or(|s| s.contains(*i)))
+            .map(|&i| self.rows[i].source.stable_id.as_str())
+    }
 }
 
 impl ReviewDraft {

@@ -197,7 +197,11 @@ impl Services {
     }
 
     pub(super) async fn publish_connection(&self) -> Result<(), UserMessage> {
-        self.emit(AppEvent::ConnectionChanged(self.connection().await?))?;
+        let connection = self.connection().await?;
+        let authorized = connection.connected && connection.playback_authorized;
+        self.shadow_authorized
+            .send_if_modified(|previous| std::mem::replace(previous, authorized) != authorized);
+        self.emit(AppEvent::ConnectionChanged(connection))?;
         self.emit(AppEvent::SyncStatusChanged)?;
         Ok(())
     }

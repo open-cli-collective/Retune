@@ -129,7 +129,8 @@ returned neighbors immediately while optimistically hiding pending edits.
 The portable queue view owns a read-only snapshot, ordered navigation entries
 and bounded row lookups by batch ID. Pending batches with every play still
 outstanding need only an ID and play count. A filter response includes the
-first 64 matching display rows. Entries include counts and eligibility so
+first 64 matching display rows. Display rows allocate no buffer for the
+normalized source text held in the session. Entries include counts and eligibility so
 selection and progress cover offscreen results. A revision and the session and
 account identities scope each lookup. Mutations still check the live session.
 The snapshot caches each requested order and sends a sequence of batch IDs
@@ -802,6 +803,35 @@ and the `Uncategorized` sentinel do not prefill. Saved non-empty import genres w
 and typing or clearing the field protects that draft from subsequent page
 refreshes. A suggested genre is only applied through the normal explicit import
 or options action. Ratings are displayed without preselecting an import rating.
+
+### Queue snapshot lifetime
+
+Each materialized list owns one revision, label cache and cursor through a
+weak-key association. Active, archived, filtered and optimistic views inherit
+their source snapshot. A new revision reuses unchanged navigation records at
+the same rank. A record never references a previous label cache. Row reads
+use the list they were rendered from, including during a concurrent refresh.
+
+### Review notifications
+
+A host may identify the calling editor with `Services::review_editor` for
+collection and matching commands. Only a successful page replacement emits
+`ImportDetailReturned` to an identified caller. The adapter sends the batch
+number to that editor and a general invalidation to other windows. The editor
+still updates queue totals and state and can skip the detail read if the batch
+is still selected. Missing pages and anonymous callers use `ImportChanged`.
+Editor identifiers are ephemeral routing hints and confer no authority.
+
+### Resuming a review draft
+
+A host can include transient `edits` in `getImportBatch`. The application checks
+the projected account and batch scope before carrying controls and explicit
+picks across a refresh. It keeps a typed genre, allows an untouched suggestion
+to change, and clears whole-album intent when the album disappears. Stable
+source IDs resolve to actionable row indices in gesture order. An explicit
+empty selection stays empty. Without a selection the mapped rows are the
+default. These inputs never write options or change what another editor sees.
+Accept still validates the frozen choices against current data.
 
 ## Acceptance and reusable mappings
 

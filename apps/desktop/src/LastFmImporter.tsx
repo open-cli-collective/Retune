@@ -9,10 +9,10 @@ import { SpotifyAlbumPresentation, type SpotifyAlbumPresentationData } from './s
 import { ErrorNotice, ModalDialog } from './viewShared.tsx'
 import type { Appearance, LastFmImportDefaults, LastFmImportState, SearchAlbum } from './types.ts'
 import { libraryGateway } from './libraryGateway.ts'
-import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewReceipt } from './lastfmGateway.ts'
+import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewEdits, type ReviewReceipt } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stateWords, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { queueSnapshotOf, bindQueue, reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, batchState, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, queueSearchTexts, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stateWords, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
 import { filledIn, formatDate, formatMoment, formatNumber, formatSigned, perLanguage } from './formats.ts'
 import { albumTypeName } from './labels.ts'
 import { showLanguage } from './language.ts'
@@ -604,7 +604,14 @@ function BatchNameEditor({ value, target, surface, editing, error, disabled, onB
   return <span className="import-batch-name-display"><span>{value}</span><button type="button" className="import-batch-name-pencil" aria-label={t`Rename ${value}`} title={t`Rename batch`} disabled={disabled} onClick={(event) => { event.stopPropagation(); onBegin() }}>✎</button></span>
 }
 
-function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, onNext, onApplied, onPrevious, onArchiveBatch, onIgnoreBatch, onError, onCollectionPage, onTabToQueue, onShortcuts, onStatus, onMutation, batchNameEdit, batchNameError, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { playback: ImporterPlayback | null; page: PageView; onApply: (page: PageView, ids: string[], options: ReviewState, archiveRemainder: boolean) => Promise<ReviewReceipt | undefined>; failed: boolean; showQueries: boolean; onRefresh: (strict?: boolean) => Promise<ImportQueueItem[]>; onNext: (queue?: ImportQueueItem[], focusQueue?: boolean) => void; onApplied: (receipt: ReviewReceipt) => Promise<void>; onPrevious: () => void; onArchiveBatch: () => void; onIgnoreBatch: () => void; onError: (error: unknown) => void; onCollectionPage: (page: PageView) => void; onTabToQueue: () => boolean; onShortcuts: () => void; onStatus: ShortcutStatus; onMutation: (running: boolean) => void; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
+type Editor = {
+  scope: string
+  batchId: number
+  read: () => ReviewEdits
+  resume: (page: PageView) => void
+}
+
+function ImportPage({ genreSuggestions, editor, playback, page, onApply, failed, showQueries, onRefresh, onNext, onApplied, onPrevious, onArchiveBatch, onIgnoreBatch, onError, onCollectionPage, onTabToQueue, onShortcuts, onStatus, onMutation, batchNameEdit, batchNameError, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { genreSuggestions: string[]; editor: RefObject<Editor | null>; playback: ImporterPlayback | null; page: PageView; onApply: (page: PageView, ids: string[], options: ReviewState, archiveRemainder: boolean) => Promise<ReviewReceipt | undefined>; failed: boolean; showQueries: boolean; onRefresh: (strict?: boolean) => Promise<ImportQueueItem[]>; onNext: (queue?: ImportQueueItem[], focusQueue?: boolean) => void; onApplied: (receipt: ReviewReceipt) => Promise<void>; onPrevious: () => void; onArchiveBatch: () => void; onIgnoreBatch: () => void; onError: (error: unknown) => void; onCollectionPage: (page: PageView) => void; onTabToQueue: () => boolean; onShortcuts: () => void; onStatus: ShortcutStatus; onMutation: (running: boolean) => void; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
   const { t } = useLingui()
   const selectedAlbumItem = selectedAlbumRow(page)
   const selectedAlbumUri = selectedAlbumItem?.matchResult?.selectedUri
@@ -623,7 +630,6 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const [collectionDialogOpen, setCollectionDialogOpen] = useState(false)
   const [collectionPreviewUri, setCollectionPreviewUri] = useState<string>()
   const [selectedAlbumsExpanded, setSelectedAlbumsExpanded] = useState(true)
-  const [genreSuggestions, setGenreSuggestions] = useState<string[]>([])
   const selectedAlbums = useRef<HTMLDetailsElement>(null)
   const [separateSourceIds, setSeparateSourceIds] = useState<Set<string>>(new Set())
   const [collapsedFuzzy, setCollapsedFuzzy] = useState<Set<string>>(new Set())
@@ -631,27 +637,39 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const [rowSelection, setRowSelection] = useState<ImportRowSelection>({ ids: new Set(), anchor: null })
   const [selectionTouched, setSelectionTouched] = useState(false)
   const [rowSort, setRowSort] = useState<ImportRowSort>('plays')
-  const reviewKey = useRef(page.controls.scope)
-  useEffect(() => {
-    const incoming = page.controls
-    const changed = reviewKey.current !== incoming.scope
-    if (changed) {
-      genreEdited.current = false
-      genreDraft.current = incoming.genre
+  // Capture only when refreshing this detail. New gestures replace the
+  // handle so a late read cannot restore an older selection or option.
+  useLayoutEffect(() => {
+    editor.current = {
+      scope: reviewDraft.scope,
+      batchId: page.batchId,
+      read: () => ({
+        controls: { ...reviewDraft, genre: genreDraft.current },
+        genreEdited: genreEdited.current,
+        selectedIds: selectionTouched ? [...rowSelection.ids] : undefined,
+      }),
+      resume: next => {
+        if (next.controls.scope !== reviewDraft.scope) return
+        setReview(genreEdited.current ? { ...next.controls, genre: genreDraft.current } : next.controls)
+        if (next.draft.selected) {
+          const ids = new Set(next.draft.selected.map(i => next.rows[i].source.stableId))
+          setRowSelection(({ anchor }) => ({ ids, anchor: anchor && ids.has(anchor) ? anchor : null }))
+        }
+      },
     }
-    const edited = genreEdited.current
-    setReview(current => mergeReviewBatchDraft(current, incoming, edited, Boolean(selectedAlbumUri)))
-    reviewKey.current = incoming.scope
-    setApplyState('ready')
-    if (changed) { setSeparateSourceIds(new Set()); setCollapsedFuzzy(new Set()); setPageError(undefined) }
-    if (!page.collection) { setCollectionDialogOpen(false); setCollectionPreviewUri(undefined) }
-  }, [page, selectedAlbumUri])
-  useEffect(() => { setRowSelection({ ids: new Set(), anchor: null }); setSelectionTouched(false) }, [page.controls.scope])
+    return () => { editor.current = null }
+  }, [editor, page.batchId, reviewDraft, selectionTouched, rowSelection])
   useEffect(() => {
-    let active = true
-    libraryGateway.genreValues().then((values) => { if (active) setGenreSuggestions(values) }).catch((error) => { if (active) onError(error) })
-    return () => { active = false }
-  }, [onError])
+    // A new scope remounts this editor. Command responses within the same
+    // scope may change album availability or suggest an untouched genre.
+    setReview(current => {
+      const genre = genreEdited.current ? current.genre : page.controls.genre
+      const wholeAlbum = current.wholeAlbum && Boolean(selectedAlbumUri)
+      return genre === current.genre && wholeAlbum === current.wholeAlbum ? current : { ...current, genre, wholeAlbum }
+    })
+    setApplyState('ready')
+    if (!page.collection) { setCollectionDialogOpen(false); setCollectionPreviewUri(undefined) }
+  }, [page.controls, page.collection, selectedAlbumUri])
   const withGenreDraft = (next: ReviewState): ReviewState => next.genre === genreDraft.current ? next : { ...next, genre: genreDraft.current }
   const saveOptions = (next: ReviewState) => optionWrites.save(page, withGenreDraft(next))
   const persist = async (next: ReviewState, refreshQueue = false) => {
@@ -1040,7 +1058,7 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
   const range = useMemo(() => importQueueVisibleRange(items.length, viewport.scrollTop, viewport.height, IMPORT_QUEUE_ROW_HEIGHT, IMPORT_QUEUE_OVERSCAN), [items.length, viewport])
   const [windowVersion, setWindowVersion] = useState(0)
   useEffect(() => {
-    const snapshot = items[0]?.snapshot
+    const snapshot = queueSnapshotOf(items)
     if (!snapshot) return
     const visible = items.slice(range.start, range.end)
     if (visible.every(item => snapshot.rows.has(item.page))) return
@@ -1126,7 +1144,7 @@ function VirtualQueue({ items, onRowsReady, onQueueError, selectedPage, selected
     <div className="import-queue-canvas" style={{ height: range.contentHeight }}>
       <div className="import-queue-window" style={{ transform: `translateY(${range.offsetTop}px)` }}>
         {items.slice(range.start, range.end).map((entry, index) => {
-          const item = displayQueueRow(entry)
+          const item = displayQueueRow(entry, items)
           if (!item) return <div key={entry.page} className="import-queue-entry" aria-hidden="true" style={{ height: IMPORT_QUEUE_ROW_HEIGHT }} />
           const absoluteIndex = range.start + index
           const title = importPageTitle(item)
@@ -1194,11 +1212,12 @@ export default function LastFmImporter() {
   const [selection, setSelected] = useState<ImportQueueItem | null>(null)
   // A hidden selection still anchors Next after sorting or refreshing.
   const selected = useMemo(() => {
-    if (!selection || !queue[0]?.snapshot || selection.snapshot === queue[0].snapshot) return selection
+    if (!selection || !queueSnapshotOf(queue) || queue[selection.rank ?? -1]?.page === selection.page) return selection
     const entry = queue.find(item => item.page === selection.page)
-    return entry ? { ...selection, rank: entry.rank, snapshot: entry.snapshot } : selection
+    return entry ? { ...selection, rank: entry.rank } : selection
   }, [selection, queue])
   const [page, setPage] = useState<PageView | null>(null)
+  const editor = useRef<Editor | null>(null)
   const [busy, setBusy] = useState(false)
   const [pageLoading, setPageLoading] = useState(false)
   const [error, setError] = useState<DisplayError | null>(null)
@@ -1212,6 +1231,14 @@ export default function LastFmImporter() {
   const [batchNameEdit, setBatchNameEdit] = useState<BatchNameEdit | null>(null)
   const [batchNameError, setBatchNameError] = useState<string | null>(null)
   const reportError = useCallback((_reason: unknown) => setError({ text: importErrors.operation }), [])
+  const [genreSuggestions, setGenreSuggestions] = useState<string[] | null>(null)
+  const needsGenres = page !== null && genreSuggestions === null
+  useEffect(() => {
+    if (!needsGenres) return
+    let active = true
+    libraryGateway.genreValues().then((values) => { if (active) setGenreSuggestions(values) }).catch((error) => { if (active) reportError(error) })
+    return () => { active = false }
+  }, [needsGenres, reportError])
   useEffect(() => {
     let active = true
     const subscription = subscribeThenSnapshot(
@@ -1298,21 +1325,21 @@ export default function LastFmImporter() {
       const orderedNextQueue = sortImportQueue(nextQueue, currentSort)
       const nextViewQueue = queueViewRef.current === 'archives' ? archivedImportQueue(orderedNextQueue) : activeImportQueue(orderedNextQueue, pendingIgnores.current)
       const navigableNextQueue = filterImportQueue(nextViewQueue, query)
-      const focus = reviewCursor(nextQueue[0]?.snapshot, currentSelectedPage, queueViewRef.current === 'archives')
+      const focus = reviewCursor(queueSnapshotOf(nextQueue), currentSelectedPage, queueViewRef.current === 'archives')
       const targetPage = focus ? focus.selected : currentSelectedPage
       const current = targetPage == null ? undefined : navigableNextQueue.find((item) => item.page === targetPage)
       const firstRemaining = navigableNextQueue[0]
       const target = current ?? ((nextState.phase === 'review' || nextState.phase === 'done') ? firstRemaining : undefined)
       if (startingPageGeneration !== pageRequestGeneration.current) return nextQueue
       if (target) {
-        const row = displayQueueRow(target) ?? await resolveQueueRow(target)
+        const row = displayQueueRow(target, nextQueue) ?? await resolveQueueRow(target, nextQueue)
         if (startingPageGeneration !== pageRequestGeneration.current || !isCurrentImportRefresh(requestGeneration, refreshGeneration)) return nextQueue
-        const read = () => lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album })
+        const batch = { batchId: row.page, artist: row.artist, album: row.album }
         if (afterAccept) {
           // Publish the replacement and its detail together. A new search can
           // still supersede this read without taking a new page generation.
           if (query !== filterDraft.current) return nextQueue
-          const detail = await read()
+          const detail = await lastfmGateway.page(batch)
           if (query !== filterDraft.current || startingPageGeneration !== pageRequestGeneration.current ||
               !isCurrentImportRefresh(requestGeneration, refreshGeneration)) return nextQueue
           pageRequestGeneration.current++
@@ -1321,7 +1348,11 @@ export default function LastFmImporter() {
         } else {
           setSelected(row)
           const pageGeneration = ++pageRequestGeneration.current
-          await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, read(), (nextPage) => setPage(pageWithQueuePosition(nextPage, navigableNextQueue)))
+          const active = editor.current?.batchId === row.page ? editor.current : null
+          await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, lastfmGateway.page(batch, active?.read()), nextPage => {
+            if (nextPage && active && active === editor.current) active.resume(nextPage)
+            setPage(pageWithQueuePosition(nextPage, navigableNextQueue))
+          })
         }
       } else if (isCurrentImportRefresh(requestGeneration, refreshGeneration) && (afterAccept || (nextState.phase !== 'review' && nextState.phase !== 'done'))) {
         setSelected(null)
@@ -1378,17 +1409,17 @@ export default function LastFmImporter() {
     if (hasCode(error, QUEUE_EXPIRED)) void refreshQueueOnly()
     else reportError(error)
   }, [refreshQueueOnly, reportError])
-  const snapshot = queue[0]?.snapshot
+  const snapshot = queueSnapshotOf(queue)
   useEffect(() => {
     if (!snapshot || snapshot.sort === sort) return
     let current = true
     void readQueueWindow({ kind: 'sort', revision: snapshot.revision, sort }).then(({ order }) => {
       if (!current || !order) return
       setQueue(entries => {
-        if (entries[0]?.snapshot !== snapshot) return entries
+        if (queueSnapshotOf(entries) !== snapshot) return entries
         const reordered = { ...snapshot, sort }
         const byPage = new Map(entries.map(entry => [entry.page, entry]))
-        return order.map((page, rank) => ({ ...byPage.get(page)!, rank, snapshot: reordered }))
+        return bindQueue(order.map((page, rank) => ({ ...byPage.get(page)!, rank })), reordered)
       })
     }).catch(error => {
       if (!current) return
@@ -1450,6 +1481,12 @@ export default function LastFmImporter() {
     applyFilter(filterDraft.current)
     return () => { filterGeneration.current += 1; pendingFilter.current = null }
   }, [applyFilter])
+  const installReviewReply = (next: PageView) => {
+    if (selectedPageRef.current !== next.batchId || editor.current?.scope !== next.controls.scope) return
+    pageRequestGeneration.current++
+    setPage(current => current?.controls.scope === next.controls.scope
+      ? pageWithQueuePosition(next, filteredQueue) : current)
+  }
   const submitApply = async (target: PageView, ids: string[], options: ReviewState, archiveRemainder: boolean) => {
     const generation = pageRequestGeneration.current
     const view = snapshot && queueView === 'active' && snapshot.sort === sort &&
@@ -1457,7 +1494,7 @@ export default function LastFmImporter() {
       ? { revision: snapshot.revision, sort, query: queueFilter, states: snapshot.states }
       : undefined
     const neighbor = !view && nextRemainingImportQueue(filteredQueue, selected, sort)
-    const row = neighbor && displayQueueRow(neighbor)
+    const row = neighbor && displayQueueRow(neighbor, filteredQueue)
     const receipt = await lastfmGateway.apply(target, ids, true, archiveRemainder, options,
       view ?? (row ? { batchId: row.page, artist: row.artist, album: row.album } : undefined))
     const current = () => generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current
@@ -1472,7 +1509,7 @@ export default function LastFmImporter() {
       }
       if (queueViewRef.current === queueView && queueFilterRef.current === queueFilter &&
           filterDraft.current === queueFilter && sortRef.current === sort &&
-          (!view || confirmedQueue.current[0]?.snapshot?.revision === view.revision)) return receipt
+          (!view || queueSnapshotOf(confirmedQueue.current)?.revision === view.revision)) return receipt
 
       // A search may supersede even the replacement open. Keep the accepted
       // controls frozen and never take selection back from newer navigation.
@@ -1513,7 +1550,7 @@ export default function LastFmImporter() {
     try {
       await lastfmGateway.renameBatch(target, name)
       if (snapshot) await refreshQueueOnly()
-      else setQueue((current) => current.map((item) => item.page === target.batchId ? { ...item, name } : item))
+      else setQueue((current) => bindQueue(current.map((item) => item.page === target.batchId ? { ...item, name } : item), current))
       setSelected((current) => current?.page === target.batchId ? { ...current, name } : current)
       setPage((current) => current?.batchId === target.batchId ? { ...current, name } : current)
       setBatchNameEdit(null)
@@ -1547,9 +1584,12 @@ export default function LastFmImporter() {
     const refreshSafely = (request: () => Promise<unknown>) => {
       void request().catch((reason) => { if (active) reportError(reason) })
     }
-    const subscription = listen<ImportStateView>(lastfmEvents.changed, () => {
-      if (!active || !shouldRefreshImportEvent(acceptAllRunning.current, queueMutationRunning.current || pendingIgnores.current.size > 0 || pendingArchives.current.size > 0)) return
-      refreshSafely(refresh)
+    const subscription = listen<number | null>(lastfmEvents.changed, ({ payload }) => {
+      // Only the originating editor gets a batch number. Its reply already
+      // contains the detail, but the sidebar totals can still change.
+      const returned = typeof payload === 'number' && payload === selectedPageRef.current
+      if (!active || !shouldRefreshImportEvent(acceptAllRunning.current, (!returned && queueMutationRunning.current) || pendingIgnores.current.size > 0 || pendingArchives.current.size > 0)) return
+      refreshSafely(returned ? refreshQueueOnly : refresh)
     })
     const completions = listen<unknown>(lastfmEvents.applyFinished, (event) => {
       if (!active) return
@@ -1584,7 +1624,7 @@ export default function LastFmImporter() {
     if (prefetchedTransition.current === transition) return
     prefetchedTransition.current = transition
     // ponytail: one-batch lookahead; widen only if measured navigation still stalls.
-    void resolveQueueRow(next).then(row => lastfmGateway.preparePage({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
+    void resolveQueueRow(next, filteredQueue).then(row => lastfmGateway.preparePage({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
       if (prefetchedTransition.current === transition) prefetchedTransition.current = ''
     })
   }, [filteredQueue, page, pageLoading, selected, sort])
@@ -1622,8 +1662,8 @@ export default function LastFmImporter() {
     const requestGeneration = pageRequestGeneration.current + 1
     setPageLoading(true)
     try {
-      await loadSelectedImportPage(pageRequestGeneration, displayQueueRow(item) ?? item, async (entry) => {
-        const target = displayQueueRow(entry) ?? await resolveQueueRow(entry)
+      await loadSelectedImportPage(pageRequestGeneration, displayQueueRow(item, queueSnapshot) ?? item, async (entry) => {
+        const target = displayQueueRow(entry, queueSnapshot) ?? await resolveQueueRow(entry, queueSnapshot)
         if (pageRequestGeneration.current !== requestGeneration) return null
         setSelected(target)
         return lastfmGateway.page({ batchId: target.page, artist: target.artist, album: target.album })
@@ -1659,13 +1699,13 @@ export default function LastFmImporter() {
     setSelected(null)
     setPage(null)
     setSelectedBatchPages((current) => { const next = new Set(current); next.delete(target.page); return next })
-    const navigable = filteredQueue.filter((item) => !pendingIgnores.current.has(item.page))
+    const navigable = bindQueue(filteredQueue.filter((item) => !pendingIgnores.current.has(item.page)), filteredQueue)
     const next = nextRemainingImportQueue(navigable, target, sort)
     if (next) void openQueueItem(next, navigable, true)
     else setPageLoading(false)
     try {
       const nextState = await lastfmGateway.review({ batchId: target.page, action: 'ignore-album', artist: target.artist, album: target.album })
-      setQueue((current) => current.map((item) => item.page === target.page ? { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album', error: null } : item))
+      setQueue((current) => bindQueue(current.map((item) => item.page === target.page ? { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album', error: null } : item), current))
       setState(nextState)
     } catch (reason) {
       reportError(`Could not ignore ${target.album || 'Singles'}: ${String(reason)}`)
@@ -1683,7 +1723,7 @@ export default function LastFmImporter() {
     pendingArchives.current.add(target.page)
     refreshGeneration.current += 1
     pageRequestGeneration.current += 1
-    const projection = queue.map((item) => item.page === target.page ? { ...item, archived: true, remaining: false, error: null } : item)
+    const projection = bindQueue(queue.map((item) => item.page === target.page ? { ...item, archived: true, remaining: false, error: null } : item), queue)
     const navigable = filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
     setQueue(projection)
     setSelected(null)
@@ -1718,7 +1758,7 @@ export default function LastFmImporter() {
       if (!combined) throw new Error('The combined Last.fm batch is no longer available.')
       const navigable = activeImportQueue(sortImportQueue(nextQueue, sort), pendingIgnores.current)
       const entry = navigable.find((item) => item.page === combined.batchId)
-      setSelected(entry ? await resolveQueueRow(entry) : null)
+      setSelected(entry ? await resolveQueueRow(entry, navigable) : null)
       setPage(pageWithQueuePosition(combined, navigable))
       setBatchNameError(null)
       setBatchNameEdit({ batchId: combined.batchId, surface: 'queue', draft: importPageTitle(combined), selectAll: true })
@@ -1739,7 +1779,7 @@ export default function LastFmImporter() {
     target.scrollIntoView({ block: 'nearest' })
   }, [pageLoading, selected])
   const navigateReview = (items: ImportQueueItem[], direction: 'next' | 'previous', focusQueue = false) => {
-    const current = items[0]?.snapshot
+    const current = queueSnapshotOf(items)
     if (!current || selectedPage === undefined) return false
     const archived = queueView === 'archives'
     // Optimistic removals may not yet exist in the session. Prefer the
@@ -1749,7 +1789,7 @@ export default function LastFmImporter() {
     const generation = pageRequestGeneration.current
     const valid = () => generation === pageRequestGeneration.current && selectedPageRef.current === selectedPage &&
       queueViewRef.current === queueView && queueFilterRef.current === queueFilter && sortRef.current === sort &&
-      confirmedQueue.current[0]?.snapshot?.revision === current.revision
+      queueSnapshotOf(confirmedQueue.current)?.revision === current.revision
     void loadReviewCursor(current, selectedPage, archived).then(cursor => {
       const page = cursor[direction]
       if (!valid() || page === null) return
@@ -1763,7 +1803,7 @@ export default function LastFmImporter() {
     const view = queueView === 'archives' ? archivedImportQueue(ordered) : activeImportQueue(ordered, pendingIgnores.current)
     const navigableSnapshot = filterImportQueue(view, queueFilter)
     if (navigateReview(navigableSnapshot, 'next', focusQueue)) return
-    if (!navigableSnapshot.length && queueView === 'archives' && queueSnapshot[0]?.snapshot) return
+    if (!navigableSnapshot.length && queueView === 'archives' && queueSnapshotOf(queueSnapshot)) return
     const next = queueView === 'archives' ? nextArchivedImportQueue(navigableSnapshot, selected) : nextRemainingImportQueue(navigableSnapshot, selected, sort)
     if (next) {
       void openQueueItem(next, navigableSnapshot, focusQueue)
@@ -1779,12 +1819,12 @@ export default function LastFmImporter() {
     const hint = snapshot && advance?.revision === snapshot.revision && advance.applied === appliedPage &&
       !pendingIgnores.current.size && !pendingArchives.current.size ? advance : undefined
     const navigableProjection = hint
-      ? filteredQueue.filter(item => item.page !== appliedPage)
+      ? bindQueue(filteredQueue.filter(item => item.page !== appliedPage), filteredQueue)
       : filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
     const next = hint
       ? navigableProjection.find(item => item.page === hint.next?.page)
       : nextRemainingImportQueue(navigableProjection, selected, sort)
-    if (next?.snapshot && hint?.next) cacheQueueRows(next.snapshot, [hint.next])
+    if (next && snapshot && hint?.next) cacheQueueRows(snapshot, [hint.next])
     applyProjections.add(projection)
     setQueue(projection)
     setSelectedBatchPages(current => {
@@ -1793,7 +1833,7 @@ export default function LastFmImporter() {
       pages.delete(appliedPage)
       return pages
     })
-    const row = next && displayQueueRow(next)
+    const row = next && displayQueueRow(next, navigableProjection)
     try {
       // Only consume the hint when it still matches the post-accept destination.
       if (prepared && row && prepared.batchId === row.page && prepared.artist === row.artist && prepared.album === row.album) {
@@ -1878,7 +1918,7 @@ export default function LastFmImporter() {
   return <main className="lastfm-importer" aria-label={t`Last.fm importer`} onKeyDownCapture={handleImporterShortcut}>
     <header className="import-toolbar"><div><p className="eyebrow"><Trans>LAST.FM HISTORY</Trans></p><h1><Trans>Last.fm importer</Trans></h1><p className="import-status" aria-live="polite">{state.applyingAll ? t`Applying confirmed Last.fm imports` : state.syncing ? t`Syncing new Last.fm plays` : importStatusText(state.phase, state.username, state.syncProblem)}{showsImportRemaining(state.phase) && state.remaining ? ` · ${t({ message: plural(state.remaining, { one: '# left', other: '# left' }), comment: 'Tracks of the Last.fm history that are not reviewed yet' })}` : ''}{state.pendingReview && !state.remaining ? ` · ${t({ message: plural(state.pendingReview, { one: '# pending review', other: '# pending review' }), comment: 'New Last.fm plays that need review' })}` : ''}{state.pendingSpotifySaves ? ` · ${t({ message: plural(state.pendingSpotifySaves, { one: '# waiting to save to Spotify', other: '# waiting to save to Spotify' }), comment: 'Tracks and albums' })}` : ''}</p></div><div className="import-toolbar-actions"><a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(reportError) }}><Trans>Powered by Last.fm</Trans></a><button type="button" aria-keyshortcuts="?" disabled={acceptAllOpen} onClick={() => setShortcutsOpen(true)}><Trans>Keyboard shortcuts (?)</Trans></button>{reviewReady && <><span className="import-sort-label"><Trans comment="Label before the choices of an order">Sort</Trans></span><div className="import-sort-control" role="group" aria-label={t`Queue sort`}>{([['plays', t`Most to import`], ['artist', t`Artist A–Z`], ['batch', t`Batch size`], ['lastPlayed', t`Last played`]] as const).map(([value, label]) => <button type="button" key={value} disabled={interactionBusy} aria-pressed={sort === value} className={sort === value ? 'active' : ''} onClick={() => setSort(value)}>{label}</button>)}</div><label className="import-query-toggle"><input type="checkbox" aria-label={t`Show Spotify search terms`} checked={showQueries} disabled={interactionBusy} onChange={(event) => void setSearchTerms(event.target.checked)} /> <Trans>Show Spotify search terms</Trans></label><button type="button" disabled={interactionBusy || state.applyingAll || !state.remaining} onClick={() => void prepareAcceptAll()}><Trans>Accept All Imports…</Trans></button></>}</div></header>
     {error ? <ErrorNotice className="import-error" onDismiss={() => setError(null)}><span>{error.text()}</span>{errorLimit && <SpotifyLimitNotice retryAt={errorLimit.resumeAt} />}</ErrorNotice> : selected?.problem ? <div className="import-error import-durable-error" role="status"><span><Trans>You accepted this batch, but it hasn’t been saved yet. Retune will keep retrying it, or you can retry it now.</Trans></span>{selectedLimit && <SpotifyLimitNotice retryAt={state.spotifyLimit?.deadline ?? selectedLimit.resumeAt} />}</div> : state.spotifyLimit && <div className="import-limit" role="status"><span>{state.spotifyLimit.kind === 'quota' ? t`Spotify Development Mode quota is cooling down.` : t`Spotify is rate limited.`}</span><SpotifyLimitNotice retryAt={state.spotifyLimit.deadline} /></div>}
-    {initialLoad === 'loading' ? <ImportLoadingPane /> : initialLoad === 'error' ? <section className="import-empty"><strong><Trans>Couldn’t load Last.fm batches</Trans></strong><button type="button" onClick={() => { setInitialLoad('loading'); setError(null); void refresh() }}><Trans>Try again</Trans></button></section> : state.phase === 'downloading' || state.phase === 'aggregating' || state.phase === null || state.phase === 'suspended' ? <DownloadPane state={state} defaults={pendingDefaults} busy={busy} onDefaults={setPendingDefaults} onStart={() => void start()} /> : <div className="import-workspace" aria-busy={pageLoading || state.applyingAll || pageMutationRunning}><aside className="import-queue" aria-label={queueView === 'archives' ? t`Archived batches` : t`Import queue`}><div className="import-queue-header"><select aria-label={t`Queue view`} value={queueView} disabled={interactionBusy} onChange={(event) => showQueueView(event.currentTarget.value as 'active' | 'archives')}><option value="active">{t`Import queue (${activeCount})`}</option><option value="archives">{t`Archives (${archivedCount})`}</option></select></div><div className="import-queue-filter"><ImportQueueFilter key={queueFilterReset} value={queueFilter} onValue={applyFilter} />{queueView === 'active' && <div className="import-queue-bulk-actions"><label><input ref={selectAllBatches} type="checkbox" aria-label={t`Select all filtered batches`} checked={allFilteredSelected} disabled={interactionBusy || !selectableFilteredQueue.length} onChange={(event) => setBatchSelection(selectableFilteredQueue.map((item) => item.page), event.currentTarget.checked)} /> {plural(selectableFilteredQueue.length, { one: 'Select # result', other: 'Select all # results' })}</label><button type="button" disabled={interactionBusy || selectedBatchIds.length < 2} onClick={() => void combineSelectedBatches()}><Trans>Combine selected ({selectedCount})</Trans></button></div>}</div>{filteredQueue.length || !queueFilter.trim() ? <VirtualQueue items={filteredQueue} onRowsReady={focusOpenedRow} onQueueError={handleQueueError} selectedPage={selected?.page ?? null} selectedBatchPages={selectedBatchPages} selectable={queueView === 'active'} disabled={interactionBusy || state.applyingAll} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onOpen={(item) => void openQueueItem(item, filteredQueue, true)} onSelect={(batchPage, checked) => setBatchSelection([batchPage], checked)} onSkip={(item) => void skipQueueItem(item)} onTab={focusMappingFromQueue} onShortcuts={() => setShortcutsOpen(true)} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <p className="import-queue-empty" role="status">{queueView === 'archives' ? t`No archived batches.` : t`No matching batches.`}</p>}<div className="import-queue-progress"><progress max={queueSummary.importedPlays + queueSummary.remainingPlays || 1} value={queueSummary.importedPlays} aria-label={t`Imported play progress`} /><span>{plural(queueSummary.importedPlays + queueSummary.remainingPlays, { one: `${importedPlays} of # non-archived play imported`, other: `${importedPlays} of # non-archived plays imported` })}</span></div></aside>{state.applyingAll ? <section className="import-empty"><strong><Trans>Applying confirmed imports…</Trans></strong><span><Trans>You can close this window; Retune will resume the queue after a restart.</Trans></span></section> : page ? <ImportPage key={page.batchId} playback={playback} page={page} onApply={submitApply} failed={selected?.status === 'failed'} showQueries={showQueries} onRefresh={refresh} onNext={nextQueueItem} onApplied={appliedAndAdvance} onPrevious={previousQueueItem} onArchiveBatch={() => void archiveBatch()} onIgnoreBatch={() => void ignoreBatch()} onError={reportError} onCollectionPage={(nextPage) => setPage(pageWithQueuePosition(nextPage, filteredQueue))} onTabToQueue={focusQueueTarget} onShortcuts={() => setShortcutsOpen(true)} onStatus={showStatus} onMutation={(running) => { queueMutationRunning.current = running; setPageMutationRunning(running) }} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <section className="import-empty"><strong>{queueView === 'archives' ? t`No archived batches` : emptyPage.title}</strong><span>{queueView === 'archives' ? t`Archive a batch to move it out of the import queue.` : emptyPage.detail}</span></section>}</div>}
+    {initialLoad === 'loading' ? <ImportLoadingPane /> : initialLoad === 'error' ? <section className="import-empty"><strong><Trans>Couldn’t load Last.fm batches</Trans></strong><button type="button" onClick={() => { setInitialLoad('loading'); setError(null); void refresh() }}><Trans>Try again</Trans></button></section> : state.phase === 'downloading' || state.phase === 'aggregating' || state.phase === null || state.phase === 'suspended' ? <DownloadPane state={state} defaults={pendingDefaults} busy={busy} onDefaults={setPendingDefaults} onStart={() => void start()} /> : <div className="import-workspace" aria-busy={pageLoading || state.applyingAll || pageMutationRunning}><aside className="import-queue" aria-label={queueView === 'archives' ? t`Archived batches` : t`Import queue`}><div className="import-queue-header"><select aria-label={t`Queue view`} value={queueView} disabled={interactionBusy} onChange={(event) => showQueueView(event.currentTarget.value as 'active' | 'archives')}><option value="active">{t`Import queue (${activeCount})`}</option><option value="archives">{t`Archives (${archivedCount})`}</option></select></div><div className="import-queue-filter"><ImportQueueFilter key={queueFilterReset} value={queueFilter} onValue={applyFilter} />{queueView === 'active' && <div className="import-queue-bulk-actions"><label><input ref={selectAllBatches} type="checkbox" aria-label={t`Select all filtered batches`} checked={allFilteredSelected} disabled={interactionBusy || !selectableFilteredQueue.length} onChange={(event) => setBatchSelection(selectableFilteredQueue.map((item) => item.page), event.currentTarget.checked)} /> {plural(selectableFilteredQueue.length, { one: 'Select # result', other: 'Select all # results' })}</label><button type="button" disabled={interactionBusy || selectedBatchIds.length < 2} onClick={() => void combineSelectedBatches()}><Trans>Combine selected ({selectedCount})</Trans></button></div>}</div>{filteredQueue.length || !queueFilter.trim() ? <VirtualQueue items={filteredQueue} onRowsReady={focusOpenedRow} onQueueError={handleQueueError} selectedPage={selected?.page ?? null} selectedBatchPages={selectedBatchPages} selectable={queueView === 'active'} disabled={interactionBusy || state.applyingAll} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onOpen={(item) => void openQueueItem(item, filteredQueue, true)} onSelect={(batchPage, checked) => setBatchSelection([batchPage], checked)} onSkip={(item) => void skipQueueItem(item)} onTab={focusMappingFromQueue} onShortcuts={() => setShortcutsOpen(true)} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <p className="import-queue-empty" role="status">{queueView === 'archives' ? t`No archived batches.` : t`No matching batches.`}</p>}<div className="import-queue-progress"><progress max={queueSummary.importedPlays + queueSummary.remainingPlays || 1} value={queueSummary.importedPlays} aria-label={t`Imported play progress`} /><span>{plural(queueSummary.importedPlays + queueSummary.remainingPlays, { one: `${importedPlays} of # non-archived play imported`, other: `${importedPlays} of # non-archived plays imported` })}</span></div></aside>{state.applyingAll ? <section className="import-empty"><strong><Trans>Applying confirmed imports…</Trans></strong><span><Trans>You can close this window; Retune will resume the queue after a restart.</Trans></span></section> : page ? <ImportPage genreSuggestions={genreSuggestions ?? []} key={page.controls.scope} editor={editor} playback={playback} page={page} onApply={submitApply} failed={selected?.status === 'failed'} showQueries={showQueries} onRefresh={refresh} onNext={nextQueueItem} onApplied={appliedAndAdvance} onPrevious={previousQueueItem} onArchiveBatch={() => void archiveBatch()} onIgnoreBatch={() => void ignoreBatch()} onError={reportError} onCollectionPage={installReviewReply} onTabToQueue={focusQueueTarget} onShortcuts={() => setShortcutsOpen(true)} onStatus={showStatus} onMutation={(running) => { queueMutationRunning.current = running; setPageMutationRunning(running) }} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <section className="import-empty"><strong>{queueView === 'archives' ? t`No archived batches` : emptyPage.title}</strong><span>{queueView === 'archives' ? t`Archive a batch to move it out of the import queue.` : emptyPage.detail}</span></section>}</div>}
     <LastFmSync state={state} />
     <footer className="import-footer">{initialLoad === 'ready' && reviewReady && <span className="import-footer-counts" aria-live="polite">{plural(queueSummary.importedPlays, { one: '# play imported', other: '# plays imported' })} / {plural(queueSummary.remainingPlays, { one: '# play remaining', other: '# plays remaining' })} · {plural(queueSummary.importedBatches, { one: '# batch imported', other: '# batches imported' })} / {plural(queueSummary.remaining, { one: '# batch remains', other: '# batches remain' })}</span>}<span role="status" aria-live="polite">{ignoringBatches.size ? plural(ignoringBatches.size, { one: 'Saving # ignored batch…', other: 'Saving # ignored batches…' }) : shortcutStatus?.text() ?? (username ? t`Last.fm: ${username}` : t`Account not connected`)}</span></footer>
     {acceptAllOpen && acceptAllSummary && <AcceptAllDialog albumEntities={acceptAllSummary.albumEntities} trackEntities={acceptAllSummary.trackEntities} busy={interactionBusy} onCancel={() => { setAcceptAllOpen(false); setAcceptAllSummary(null) }} onConfirm={() => void acceptAll()} />}

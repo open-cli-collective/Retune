@@ -92,8 +92,17 @@ export type QueueSnapshot = {
   rows: Map<number, ImportQueueItem>
 }
 
+// A revision owns its labels and cursor. Row records can be shared by
+// multiple revisions without keeping earlier snapshots alive.
+const snapshots = new WeakMap<ImportQueueItem[], QueueSnapshot>()
+export const queueSnapshotOf = (rows: ImportQueueItem[]) => snapshots.get(rows)
+export function bindQueue(rows: ImportQueueItem[], source: ImportQueueItem[] | QueueSnapshot) {
+  const snapshot = Array.isArray(source) ? queueSnapshotOf(source) : source
+  if (snapshot) snapshots.set(rows, snapshot)
+  return rows
+}
+
 export type ImportQueueItem = {
-  snapshot?: QueueSnapshot
   rank?: number
   sourceSearch?: string
   page: number
@@ -140,11 +149,11 @@ export function importQueueHighlightIndex(items: Pick<ImportQueueItem, 'page'>[]
 }
 
 export function activeImportQueue(items: ImportQueueItem[], pendingIgnores?: ReadonlySet<number>): ImportQueueItem[] {
-  return items.filter((item) => !item.archived && !pendingIgnores?.has(item.page) && (item.remaining || item.status === 'failed'))
+  return bindQueue(items.filter((item) => !item.archived && !pendingIgnores?.has(item.page) && (item.remaining || item.status === 'failed')), items)
 }
 
 export function archivedImportQueue(items: ImportQueueItem[]): ImportQueueItem[] {
-  return items.filter((item) => item.archived)
+  return bindQueue(items.filter((item) => item.archived), items)
 }
 
 export const stateWords = perLanguage((): StateWords => ({
@@ -170,10 +179,10 @@ function queueTerm(value: string): string {
 export const queueSearchTexts = perLanguage(() => new WeakMap<ImportQueueItem, string>())
 
 export function filterImportQueue(items: ImportQueueItem[], query: string, cache?: WeakMap<ImportQueueItem, string>): ImportQueueItem[] {
-  const snapshot = items[0]?.snapshot
+  const snapshot = queueSnapshotOf(items)
   if (snapshot) {
     const matches = query.trim() && snapshot.matches
-    return matches ? items.filter(item => matches.has(item.page)) : items
+    return matches ? bindQueue(items.filter(item => matches.has(item.page)), items) : items
   }
   const terms = query.split(/\s+/u).map(queueTerm).filter(Boolean)
   if (!terms.length) return items
@@ -405,13 +414,6 @@ export type ReviewState = {
   rating: number | null
 }
 
-export function mergeReviewBatchDraft(current: ReviewState, incoming: ReviewState, editedGenre: boolean, hasAlbum: boolean): ReviewState {
-  if (current.scope !== incoming.scope) return incoming
-  const genre = editedGenre ? current.genre : incoming.genre
-  const wholeAlbum = current.wholeAlbum && hasAlbum
-  return genre === current.genre && wholeAlbum === current.wholeAlbum ? current : { ...current, genre, wholeAlbum }
-}
-
 export function validImportIntent(importContent: boolean, includeHistoricalPlayCounts: boolean): boolean {
   return importContent || includeHistoricalPlayCounts
 }
@@ -462,7 +464,7 @@ export function importCountMergePresentation(rows: ImportSourceRow[], mode: Coun
 }
 
 export function sortImportQueue(items: ImportQueueItem[], sort: ImportSort): ImportQueueItem[] {
-  if (items[0]?.snapshot) return items
+  if (queueSnapshotOf(items)) return items
   return [...items].sort((left, right) => {
     const waiting = Number(right.status === 'failed') - Number(left.status === 'failed')
     if (waiting) return waiting
@@ -479,8 +481,8 @@ export function reviewCursor(snapshot: QueueSnapshot | undefined, page: number |
 }
 
 export function nextRemainingImportQueue(items: ImportQueueItem[], current: ImportQueueItem | null, sort: ImportSort): ImportQueueItem | null {
-  if (items[0]?.snapshot) {
-    const next = reviewCursor(items[0].snapshot, current?.page, false)?.next
+  if (queueSnapshotOf(items)) {
+    const next = reviewCursor(queueSnapshotOf(items), current?.page, false)?.next
     if (next === null) return null
     if (next !== undefined) {
       const row = items.find(item => item.page === next && item.remaining)
@@ -504,7 +506,7 @@ export function nextArchivedImportQueue(items: ImportQueueItem[], current: Impor
 }
 
 export function projectAcknowledgedImportApply(items: ImportQueueItem[], appliedPage: number, archived = false): ImportQueueItem[] {
-  return items.map((item) => item.page === appliedPage ? { ...item, remaining: false, archived, status: 'done', error: null } : item)
+  return bindQueue(items.map((item) => item.page === appliedPage ? { ...item, remaining: false, archived, status: 'done', error: null } : item), items)
 }
 
 export type ImportQueueVisibleRange = { start: number; end: number; offsetTop: number; contentHeight: number }

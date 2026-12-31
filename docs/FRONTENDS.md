@@ -122,6 +122,9 @@ with Retune and Retroamp, in the menu View > Player.
   for the last frontend to quit, and `Services::start(Background::Full)` goes on
   with its music, unless the user plays something else first. Any other program
   that opens the folder meanwhile, such as the CLI, neither waits nor takes it.
+- Full background mode also checks saved Spotify shadows on authorization and
+  every 15 minutes while authorized. Frontends only request checks on open
+  or an explicit refresh. On-demand hosts run no periodic shadow checks.
 - `Services::remember_frontend` makes this the frontend that opens next time.
   Call it when the window is there. One that cannot open is then never
   remembered, and one that crashes before this is not opened the next time.

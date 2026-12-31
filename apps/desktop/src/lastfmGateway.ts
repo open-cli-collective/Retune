@@ -9,7 +9,9 @@ export type CollectionMatchView = { cachedAlbums: AlbumCandidate[]; selectedAlbu
 export type MatchResult = { sourceId: string; searchTerm: string; confidence: 'exact' | 'likely' | 'low' | null; selectedUri: string | null; candidates: AlbumCandidate[]; trackMatches: Record<string, string> }
 export type PageItem = { source: ImportSourceRow; decision: { status: 'pending' | 'done' | 'skipped' | 'ignored-album' | 'ignored-artist' }; matchResult: MatchResult | null; confidence?: ImportConfidence; suggestion?: number; ambiguousChoices?: Array<{ album: number; track: number; projectedMatches: number; recommended: boolean }> }
 export type LibraryMatchInfo = { inLibrary: boolean; albumInLibrary: boolean; genres: string[]; playCount: number | null; rating: number | null }
+export type ReviewEdits = { controls: ReviewState; genreEdited: boolean; selectedIds?: string[] }
 export type ReviewDraft = {
+  selected?: number[]
   mapped: number[]
   missing: number[]
   albumRow: number | null
@@ -59,7 +61,7 @@ export function createLastFmGateway(invoke: Invoker) {
     state: () => invoke<LastFmImportState>('lastfm_import_state'),
     queueView: (view: QueueRequest) => invoke<QueueWindow | ImportQueuePage>('lastfm_import_queue', { cursor: 0, view }),
     queue: (cursor: number, limit: number) => invoke<ImportQueuePage>('lastfm_import_queue', { cursor, limit }),
-    page: ({ batchId, artist, album }: Batch) => requestPage('lastfm_import_page', { batchId, artist, album }),
+    page: ({ batchId, artist, album }: Batch, edits?: ReviewEdits) => requestPage('lastfm_import_page', { batchId, artist, album, ...(edits && { edits }) }),
     preparePage: ({ batchId, artist, album }: Batch) => invoke<null>('lastfm_import_page', { batchId, artist, album, prepareOnly: true }),
     combineBatches: (batchIds: number[]) => requestPage('lastfm_import_combine_batches', { batchIds }),
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),

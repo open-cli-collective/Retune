@@ -14478,7 +14478,10 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
     let revision = open.revision;
     assert_eq!(open.index.unwrap()[0].0, 120);
     assert_eq!(open.items.len(), 65);
-    assert!(open.items.iter().all(|row| row.source_search.is_empty()));
+    assert!(open
+        .items
+        .iter()
+        .all(|row| row.source_search.capacity() == 0));
     let rows = || QueueRequest::Rows {
         revision,
         pages: vec![2, 1],
@@ -15439,6 +15442,55 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     );
     let archived = ReviewDraft::project(&rows, true);
     assert!(archived.mapped.is_empty() && archived.missing.is_empty() && archived.toggle.is_none());
+}
+
+#[test]
+fn refreshed_draft_is_private_scoped_and_preserves_explicit_empty_picks() {
+    let session = apply_test_session();
+    let load = || {
+        QueueRowHints::default()
+            .detail_page(&session, &[], 1, "Artist", "Album")
+            .unwrap()
+    };
+    let mut page = load();
+    let saved = page.controls.clone();
+    let mut controls = saved.clone();
+    controls.rating = Some(4);
+    controls.genre = "Holiday".into();
+    controls.whole_album = true;
+    let edits = |selected_ids| ReviewEdits {
+        controls: controls.clone(),
+        genre_edited: true,
+        selected_ids,
+    };
+    page.draft.album_row = None;
+    page.resume_edits(edits(Some(vec![
+        "gone".into(),
+        "source".into(),
+        "source".into(),
+    ])));
+    assert_eq!(page.draft.selected, Some(vec![0]));
+    assert!(!page.controls.whole_album);
+    assert_eq!(page.controls.genre, "Holiday");
+    assert_eq!(page.controls.rating, Some(4));
+    assert_eq!(load().controls, saved);
+    page.draft.mapped = vec![0];
+    assert_eq!(page.review_selection().collect::<Vec<_>>(), ["source"]);
+    page.resume_edits(edits(Some(vec![])));
+    assert_eq!(page.review_selection().count(), 0);
+    let mut foreign = edits(None);
+    foreign.controls.scope.push('x');
+    foreign.controls.genre = "Wrong".into();
+    page.resume_edits(foreign);
+    assert_eq!(page.controls.genre, "Holiday");
+    assert_eq!(page.draft.selected, Some(vec![]));
+    page.controls.genre = "Suggested".into();
+    page.resume_edits(ReviewEdits {
+        genre_edited: false,
+        ..edits(None)
+    });
+    assert_eq!(page.controls.genre, "Suggested");
+    assert_eq!(page.review_selection().count(), 1);
 }
 
 #[test]

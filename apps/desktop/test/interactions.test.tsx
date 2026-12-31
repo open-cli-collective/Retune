@@ -1681,10 +1681,13 @@ describe('mounted native interaction boundaries', () => {
     const page = { ...fixtures.pages.get(1)!, options: { ...fixtures.pages.get(1)!.options, wholeAlbum: true } }
     const saves = [deferred<void>(), deferred<void>(), deferred<void>()]
     let saveIndex = 0
-    invokeMock.mockImplementation(async (command) => {
+    invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
-      if (command === 'lastfm_import_page') return page
+      if (command === 'lastfm_import_page') {
+        const draft = args?.edits as { controls: { wholeAlbum: boolean } } | undefined
+        return draft ? { ...page, options: { ...page.options, wholeAlbum: draft.controls.wholeAlbum } } : page
+      }
       if (command === 'lastfm_import_options') return saves[saveIndex++].promise
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
@@ -3138,6 +3141,7 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('[data-import-nav="queue"]')?.textContent).not.toContain('Release One')
     await act(async () => ignore().click())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Three'))
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'genre_values')).toHaveLength(1)
     expect(view.textContent).toContain('Saving 2 ignored batches')
     expect([...view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')].every((button) => !button.disabled)).toBe(true)
     await emitNativeEvent('lastfm-import-changed', null)
@@ -3953,9 +3957,32 @@ describe('mounted native interaction boundaries', () => {
   })
 })
 
-// Opt-in characterization for docs/lastfm-interaction-audit.md; no timing claims from jsdom.
-describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audit', () => {
-  it('refreshes state, queue and page on a collection command event despite its page response', async () => {
+describe('Last.fm detail notifications', () => {
+  it('keeps the picker reply when an older detail refresh finishes last', async () => {
+    const fixtures = importerFixtures()
+    const stale = deferred<unknown>()
+    let reads = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
+      if (command === 'lastfm_import_page') return ++reads === 1 ? fixtures.collectionPage : stale.promise
+      if (command === 'lastfm_import_collection_preview_album') return fixtures.collectionPage
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('.import-selected-album-card')).not.toBeNull())
+    await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Manage Albums…')!.click())
+    await emitNativeEvent('lastfm-import-changed', null)
+    await waitFor(() => expect(reads).toBe(2))
+    await act(async () => view.querySelector<HTMLButtonElement>('.import-collection-dialog .import-selected-album button')!.click())
+    expect(invokeMock.mock.calls.some(([command]) => command === 'lastfm_import_collection_preview_album')).toBe(true)
+    await act(async () => stale.resolve({ ...fixtures.collectionPage, collection: null }))
+    expect(view.querySelector('.import-selected-album-card')).not.toBeNull()
+  })
+
+  it.each([null, 1, 2])('only reuses the reply addressed to this batch (returned=%s)', async (returned) => {
     const fixtures = importerFixtures()
     const preview = deferred<unknown>()
     invokeMock.mockImplementation(async (command) => {
@@ -3972,13 +3999,13 @@ describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audi
     await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Manage Albums…')!.click())
     const before = invokeMock.mock.calls.length
     await act(async () => view.querySelector<HTMLButtonElement>('.import-collection-dialog .import-selected-album button')!.click())
-    await emitNativeEvent('lastfm-import-changed', null)
-    await waitFor(() => expect(invokeMock.mock.calls.slice(before).map(([command]) => command)).toContain('lastfm_import_page'))
+    await emitNativeEvent('lastfm-import-changed', returned)
+    await waitFor(() => expect(invokeMock.mock.calls.slice(before).map(([command]) => command)).toContain('lastfm_import_queue'))
     const calls = invokeMock.mock.calls.slice(before).map(([command]) => command)
     expect(calls).toContain('lastfm_import_state')
     expect(calls).toContain('lastfm_import_queue')
     await act(async () => preview.resolve(fixtures.collectionPage))
-    console.log('AUDIT: collection preview + its invalidation event invoke', calls.join(', '))
+    expect(calls.filter(command => command === 'lastfm_import_page')).toHaveLength(returned === 1 ? 0 : 1)
   })
 
 })

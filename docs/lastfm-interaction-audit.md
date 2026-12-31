@@ -10,11 +10,13 @@ I would adopt your proposed contract for review metadata: acknowledge accepted i
 
 ## Evidence and limits
 
-Three opt-in tests mount the real React importer with deferred IPC promises. They demonstrate actual control state and calls, not browser frame times:
+At the audited revision, three opt-in tests mounted the real React importer with deferred IPC promises. They demonstrate actual control state and calls, not browser frame times:
 
 1. Clicking Include immediately changes the checkbox, but disables queue navigation until **both** `lastfm_import_options` and the subsequent queue refresh finish. Pressing Space on the source row submits another options request while those mouse controls are disabled.
 2. Exclusion updates before acknowledgement and keeps Undo enabled. Queue navigation remains disabled while the request is pending.
 3. A collection preview's invalidation event invokes `lastfm_import_state`, `lastfm_import_queue`, and `lastfm_import_page`, even though the preview command itself returns the updated page.
+
+The current notification tests cover the optimized path. A preview returned to the active editor now skips the duplicate page read. Notifications from another editor still trigger a full refresh.
 
 An opt-in Rust benchmark calls the real service and filesystem stores in an optimized release build. Each fixture has three source rows per release, one album candidate per row, three tracks per candidate, and no queued jobs or network. Medians of three successive measurements on this Mac:
 
@@ -167,16 +169,16 @@ The diagnostic cases reuse existing test fixtures. They are opt-in characterizat
 From the repository root:
 
 ```sh
-rtk proxy cargo test -p retune-desktop --lib --release audit_lastfm_interaction_costs -- --ignored --nocapture
-rtk proxy cargo test -p retune-desktop --lib --release aborted_import_session_save_finishes_disk_and_memory_publication -- --nocapture
+rtk proxy cargo test -p retune-app --lib --release audit_lastfm_interaction_costs -- --ignored --nocapture
+rtk proxy cargo test -p retune-app --lib --release aborted_import_session_save_finishes_disk_and_memory_publication -- --nocapture
 ```
 
-From `apps/desktop`:
+Run the current notification regression check from `apps/desktop`:
 
 ```sh
-rtk proxy env RETUNE_INTERACTION_AUDIT=1 npm test
+rtk proxy npm test -- -t 'Last.fm detail notifications'
 ```
 
-Benchmark source: [integration_tests.rs](../crates/retune-app/src/lastfm/importer/integration_tests.rs), `audit_lastfm_interaction_costs`. UI probes: [interactions.test.tsx](../apps/desktop/test/interactions.test.tsx), `Last.fm interaction audit`.
+Benchmark source: [integration_tests.rs](../crates/retune-app/src/lastfm/importer/integration_tests.rs), `audit_lastfm_interaction_costs`. The three historical UI probes for the audited revision are in [the original audit suite](https://github.com/open-cli-collective/Retune/blob/15c14c7a/apps/desktop/test/interactions.test.tsx) under `Last.fm interaction audit`. The current notification tests cover reply routing only.
 
 Validation: all 95 frontend helper/gateway tests and all 19 mounted interaction tests passed, including the three audit probes. The optimized service benchmark and held-save publication test passed. Frontend production build and strict lint passed. Rust formatting and strict Clippy checks passed.
