@@ -41,6 +41,15 @@ action latency totals.
 | Playing | 2.558 → 0.315 | 188.92 → 4.79 | 97.5% |
 | Paused | 1.750 → 0.004 | 263.28 → 0.49 | 99.8% |
 
+## Foreground playback memory
+
+In a [visible-window diagnostic comparison](methodology.md#foreground-progress-rendering),
+the WebKit GPU process ended playback at **213.4 MiB** with the original
+transport and **14.8 MiB** in both trials of the prepainted progress
+prototype. The repeated prototype reduced the four-process total from
+398.8 to 208.2 MiB. These short macOS observations are separate from the
+locked-screen measurements and the cumulative latency totals.
+
 ## Controlled WebKit comparison
 
 Across 20 alternating pairs from `a0cc4e6b` to `3e2692a7`, median library search fell from **116 to 34 ms** and Last.fm review filtering fell from **132 to 32 ms**. These synthetic tests use simulated IPC and are excluded from the historical totals. See the [four actions and p95 results](webkit-search-v1.md), [samples](webkit-search-v1.json) and [methodology](methodology.md).

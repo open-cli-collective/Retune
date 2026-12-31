@@ -318,3 +318,35 @@ Forcing a separate layer on the progress row left the GPU footprint at
 updates in React in a diagnostic build kept it at 15.5 MiB through
 playback. This implicates the rendering path without identifying a single
 element. Both experiments were discarded.
+
+#### Foreground progress rendering
+
+On the same Mac in a later session, the control used more GPU process
+memory than in the visible-window follow-up. Compare within this session.
+A disposable build based on `c1e9d49a` used 50,000 tracks and silent local
+playback. The webview had to start visible and a visibility-change listener
+invalidated the run on hide. AC power, an idle runner and the background
+activity checks applied to every accepted run. Each phase used six seconds
+of warmup and two four-second intervals.
+
+| Diagnostic change | WebKit GPU at end of playback (MiB) |
+| --- | ---: |
+| Original | 213.7 |
+| Hold both labels and seek position still | 14.8 |
+| Update only the labels | 214.0 |
+| Update only the seek position | 213.6 |
+| Disable title animation | 213.6 |
+
+Moving prepainted digits and the seek fill with CSS transforms kept the
+native range input and the per-second position updates. In a second
+diagnostic build, the prototype, control and repeated prototype ended
+playback at **14.8, 213.4 and 14.8 MiB** respectively in the GPU process.
+The four-process totals were **208.5, 398.8 and 208.2 MiB**. These are
+physical footprint samples, not dedicated video memory or a leak estimate.
+The implementation uses one translated seek fill with a six-pixel end
+cap in place of the prototype's two separately translated pieces.
+
+The mounted transport test also counts title reads after mount across three
+elapsed updates. Moving the subscription into the position row reduced
+those reads from four to zero while preserving both clock labels and seek
+input behavior. This is a work count, not a timing comparison.
