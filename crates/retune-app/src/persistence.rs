@@ -20,6 +20,12 @@ pub trait OverlayStore: Send + Sync + 'static {
     fn load(&self) -> Result<Option<Library>, Self::Error>;
     fn save(&self, library: &Library) -> Result<(), Self::Error>;
 
+    /// Fold committed edits into their checkpoint without changing the live
+    /// library. Stores with no sidecar have nothing to do.
+    fn checkpoint_if_dirty(&self, _minimum_age: std::time::Duration) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn save_history(
         &self,
         next: &Library,
@@ -75,6 +81,8 @@ impl<S, P> Clone for LibraryOwner<S, P> {
 struct LibraryTransactionState {
     active: Mutex<bool>,
     changed: Condvar,
+    #[cfg(test)]
+    edit_waiting: tokio::sync::Notify,
 }
 
 impl Default for LibraryTransactionState {
@@ -82,6 +90,8 @@ impl Default for LibraryTransactionState {
         Self {
             active: Mutex::new(false),
             changed: Condvar::new(),
+            #[cfg(test)]
+            edit_waiting: Default::default(),
         }
     }
 }
@@ -198,6 +208,28 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         self.owner().mutate(mutation)
     }
 
+    // A maintenance write may already hold the disk gate. Do not block
+    // transaction admission while waiting for it. A transaction may start
+    // during that wait, so always recheck admission in the original order.
+    fn edit_guards(&self) -> Result<(MutexGuard<'_, bool>, MutexGuard<'_, ()>), UserMessage> {
+        loop {
+            let active = wait_for_transaction(&self.transaction)?;
+            if let Ok(gate) = self.write_gate.try_lock() {
+                self.restore_mutations.ensure_allowed()?;
+                return Ok((active, gate));
+            }
+            drop(active);
+            #[cfg(test)]
+            self.transaction.edit_waiting.notify_one();
+            drop(self.write_gate.lock().expect("library write gate poisoned"));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn edit_waiting(&self) {
+        self.transaction.edit_waiting.notified().await;
+    }
+
     pub fn click_track_star(&self, id: TrackId, rating: Rating) -> Result<(), UserMessage> {
         self.edit_track(id, |track| track.click_star(rating))
     }
@@ -211,9 +243,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         id: TrackId,
         update: impl FnOnce(&mut TrackState),
     ) -> Result<(), UserMessage> {
-        let _transaction = wait_for_transaction(&self.transaction)?;
-        let _gate = self.write_gate.lock().expect("library write gate poisoned");
-        self.restore_mutations.ensure_allowed()?;
+        let (_transaction, _gate) = self.edit_guards()?;
         let before = self.read_snapshot();
         let position = before
             .track_position(id)
@@ -288,9 +318,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         key: AlbumKey,
         rating: Option<Rating>,
     ) -> Result<(), UserMessage> {
-        let _transaction = wait_for_transaction(&self.transaction)?;
-        let _gate = self.write_gate.lock().expect("library write gate poisoned");
-        self.restore_mutations.ensure_allowed()?;
+        let (_transaction, _gate) = self.edit_guards()?;
         let before = self.read_snapshot();
         if before.album_rating(&key) == rating {
             return Ok(());
@@ -407,9 +435,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
     }
 
     pub fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, UserMessage> {
-        let _transaction_state = wait_for_transaction(&self.transaction)?;
-        let _write_gate = self.write_gate.lock().expect("library write gate poisoned");
-        self.restore_mutations.ensure_allowed()?;
+        let (_transaction, _gate) = self.edit_guards()?;
         let snapshot = self.browse_snapshot(None);
         let position = snapshot.play_position(uri);
         let before = snapshot.shared_library();
@@ -443,6 +469,43 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
             )?;
         }
         Ok(true)
+    }
+
+    /// The same lock order as ordinary edits, but maintenance must not
+    /// compete with a transaction or cause a sync to return LibraryBusy.
+    pub(crate) fn checkpoint_if_idle(
+        &self,
+        minimum_age: std::time::Duration,
+    ) -> Result<(), UserMessage> {
+        let Ok(active) = self.transaction.active.try_lock() else {
+            return Ok(());
+        };
+        if *active {
+            return Ok(());
+        }
+        let Ok(_gate) = self.write_gate.try_lock() else {
+            return Ok(());
+        };
+        // Allow async transactions to start preparing their changes while
+        // maintenance owns the disk. Their blocking writes take the same gate.
+        drop(active);
+        self.restore_mutations.ensure_allowed()?;
+        self.store
+            .checkpoint_if_dirty(minimum_age)
+            .map_err(|error| MessageCode::ChangeNotSaved.saying(error.to_string()))
+    }
+
+    /// Multi-file commits write outside the overlay store. Join the same
+    /// writer queue as maintenance before touching the library on disk.
+    pub(crate) fn commit_gate(&self) -> Result<MutexGuard<'_, ()>, UserMessage> {
+        let gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        Ok(gate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_for_test(&self) -> &S {
+        &self.store
     }
 
     pub fn begin_restore(&self) -> Result<LibraryRestore<'_, S, P>, UserMessage> {
@@ -486,13 +549,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
         mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), UserMessage>,
         classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
     ) -> Result<Publication<T>, UserMessage> {
-        let _transaction_state = wait_for_transaction(self.0.transaction.as_ref())?;
-        let write_gate = self
-            .0
-            .write_gate
-            .lock()
-            .expect("library write gate poisoned");
-        self.0.restore_mutations.ensure_allowed()?;
+        let (_transaction, write_gate) = self.0.edit_guards()?;
         let current = published_library(&self.0.current);
         let mut next = current.as_ref().clone();
         let (value, record) = mutation(&mut next)?;

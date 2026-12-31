@@ -23,6 +23,21 @@ use std::{
     time::Duration,
 };
 
+const CHECKPOINT_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECKPOINT_POLL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Default)]
+pub(super) struct Maintenance {
+    player: bool,
+    closed: bool,
+}
+
+enum Flush {
+    Catalog,
+    Daily,
+    Exit,
+}
+
 /// Kept from `open` until `start`.
 pub(super) struct Boot {
     pub(super) recovery_notice: Option<UserMessage>,
@@ -53,6 +68,10 @@ impl Services {
         }
         let handed_over = boot.handover.is_some();
         if background == Background::Full {
+            self.maintenance
+                .lock()
+                .expect("maintenance mutex poisoned")
+                .player = true;
             let session = boot.handover.and_then(|handover| handover.session);
             if let Some(Err(error)) = session.map(|left| self.playback.expect_session(left)) {
                 let cause = error.into();
@@ -109,10 +128,18 @@ impl Services {
         self.hydration_done();
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         interval.tick().await;
+        // Reuse the catalog worker and its wakeups. The first check is after
+        // startup, so a long-closed player can catch up without slowing launch.
+        let mut next_check = tokio::time::Instant::now();
         loop {
             interval.tick().await;
-            let services = Arc::clone(&self);
-            match crate::tasks::spawn_blocking(move || services.flush_spotify_catalog()).await {
+            let flush = if tokio::time::Instant::now() >= next_check {
+                next_check = tokio::time::Instant::now() + CHECKPOINT_POLL;
+                Flush::Daily
+            } else {
+                Flush::Catalog
+            };
+            match self.spawn_flush(flush).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     log::warn!("Could not persist Spotify catalog: {error}");
@@ -304,11 +331,49 @@ impl Services {
         }
         self.importer_window.shutdown().await;
         self.lastfm.shutdown().await;
-        let services = Arc::clone(self);
-        match crate::tasks::spawn_blocking(move || services.flush_spotify_catalog()).await {
+        match self.spawn_flush(Flush::Exit).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("Could not persist Spotify catalog at exit: {error}"),
             Err(error) => log::warn!("Spotify catalog exit task failed: {error}"),
+        }
+    }
+
+    fn spawn_flush(self: &Arc<Self>, flush: Flush) -> tokio::task::JoinHandle<Result<(), String>> {
+        // Aborting the timer cannot cancel a queued or running blocking job.
+        // Exit drains a running job and bars late jobs from taking the folder.
+        let gate = Arc::clone(&self.maintenance);
+        let services = Arc::downgrade(self);
+        crate::tasks::spawn_blocking(move || {
+            let mut maintenance = gate.lock().expect("maintenance mutex poisoned");
+            if maintenance.closed {
+                return Ok(());
+            }
+            let Some(services) = services.upgrade() else {
+                return Ok(());
+            };
+            maintenance.closed = matches!(flush, Flush::Exit);
+            let result = services.flush_spotify_catalog();
+            if maintenance.player {
+                match flush {
+                    Flush::Catalog => {}
+                    Flush::Daily => services.maintain_checkpoint(CHECKPOINT_AGE),
+                    Flush::Exit => services.maintain_checkpoint(Duration::ZERO),
+                }
+            }
+            result
+        })
+    }
+
+    fn maintain_checkpoint(&self, minimum_age: Duration) {
+        if self.sync_orchestrator.running()
+            || self.local_import_active.load(Ordering::Acquire)
+            || self.lastfm_import.is_working()
+            || Arc::strong_count(&self.apply_workers) > 1
+        {
+            return;
+        }
+        if let Err(error) = self.library.checkpoint_if_idle(minimum_age) {
+            log::warn!("Could not consolidate library edits: {error}");
         }
     }
 
@@ -642,6 +707,128 @@ mod tests {
             scheduled_sync_deadline(None, Some(1_000)),
             Some(1_000 + 24 * 60 * 60)
         );
+    }
+
+    async fn open_player(directory: &tempfile::TempDir, mode: Background) -> Arc<Services> {
+        // Do not race the unrelated metadata backfill that saves a new
+        // checkpoint on the first full startup with a demo library.
+        use crate::store::{FsOverlayStore, OverlayStore};
+        let mut library = crate::fixture::library();
+        local_files::backfill_metadata(&mut library);
+        assert!(!local_files::needs_backfill(&library));
+        FsOverlayStore::new(directory.path())
+            .save(&library)
+            .unwrap();
+        let files = crate::startup::load(directory.path(), Default::default()).unwrap();
+        let host = crate::services::Host {
+            version: "test".into(),
+            development_credentials: true,
+            lastfm: None,
+            events: Arc::new(|_| Ok(())),
+            open_url: Arc::new(|_| Ok(())),
+        };
+        let services = Services::open(files, host).unwrap();
+        services.start(mode);
+        services.ready().await;
+        services
+    }
+
+    #[tokio::test]
+    async fn exit_drains_maintenance_while_transactions_can_start_but_not_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let services = open_player(&directory, Background::Full).await;
+        let uri = services.library.read_snapshot().tracks()[0].uri.clone();
+        services.library.record_play(&uri, 10).unwrap();
+        let path = directory.path().join("library.json");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86400))
+            .unwrap();
+        let hook = crate::store::SaveHook::new(false);
+        services
+            .library
+            .store_for_test()
+            .arm_save(Arc::clone(&hook));
+        let periodic = services.spawn_flush(Flush::Daily);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !hook.is_reached() {
+                assert!(!periodic.is_finished());
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        hook.wait_until_reached();
+        // Queue a normal edit first. Even a no-op must wait for the writer
+        // before checking the track, without monopolizing transaction admission.
+        let editor = services.library.clone();
+        let edit = tokio::task::spawn_blocking(move || {
+            let snapshot = editor.read_snapshot();
+            let track = &snapshot.tracks()[0];
+            editor.set_track_enabled(track.id, track.enabled).unwrap();
+        });
+        let queued =
+            tokio::time::timeout(Duration::from_secs(2), services.library.edit_waiting()).await;
+        let (send, admitted) = tokio::sync::oneshot::channel();
+        let writer = services.library.clone();
+        let commit = tokio::task::spawn_blocking(move || {
+            let _transaction = writer.begin_transaction().unwrap();
+            let _ = send.send(());
+            let _gate = writer.commit_gate().unwrap();
+        });
+        let responsive = tokio::time::timeout(Duration::from_secs(2), admitted).await;
+        let player = Arc::clone(&services);
+        let mut exit = tokio::spawn(async move { player.shutdown().await });
+        let waiting = tokio::time::timeout(Duration::from_millis(200), &mut exit)
+            .await
+            .is_err();
+        let write_blocked = !commit.is_finished() && !edit.is_finished();
+        hook.release();
+        queued.unwrap();
+        responsive.unwrap().unwrap();
+        assert!(waiting && write_blocked);
+        commit.await.unwrap();
+        edit.await.unwrap();
+        periodic.await.unwrap().unwrap();
+        exit.await.unwrap();
+        assert!(services.maintenance.lock().unwrap().closed);
+        assert_eq!(
+            retune_core::io::import(&fs::read(path).unwrap()).unwrap(),
+            services.library.snapshot()
+        );
+    }
+
+    #[tokio::test]
+    async fn only_players_consolidate_dirty_state_at_exit_and_defer_while_busy() {
+        for mode in [Background::Full, Background::OnDemand] {
+            let directory = tempfile::tempdir().unwrap();
+            let services = open_player(&directory, mode).await;
+            let path = directory.path().join("library.json");
+            let before = fs::read(&path).unwrap();
+            let uri = services.library.read_snapshot().tracks()[0].uri.clone();
+            assert!(services.library.record_play(&uri, 10).unwrap());
+            let worker = Arc::clone(&services.apply_workers);
+            services.maintain_checkpoint(Duration::ZERO);
+            drop(worker);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            let sync = services.sync_orchestrator.begin().unwrap();
+            services.maintain_checkpoint(Duration::ZERO);
+            drop(sync);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            services.shutdown().await;
+            let after = fs::read(path).unwrap();
+            if mode == Background::Full {
+                assert_ne!(after, before);
+                assert_eq!(
+                    retune_core::io::import(&after).unwrap(),
+                    services.library.snapshot()
+                );
+            } else {
+                assert_eq!(after, before);
+            }
+        }
     }
 
     #[tokio::test]

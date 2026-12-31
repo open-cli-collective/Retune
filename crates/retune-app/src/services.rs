@@ -144,6 +144,7 @@ pub struct Services {
     spotify_catalog_flush_gate: Arc<Mutex<()>>,
     /// What would otherwise run, and keep the services alive, without end.
     background: Mutex<Vec<tokio::task::AbortHandle>>,
+    maintenance: Arc<Mutex<startup::Maintenance>>,
     /// Shared with every running apply worker, to tell when none is left.
     apply_workers: Arc<()>,
     playback_effects: PlaybackEffects,
@@ -300,6 +301,7 @@ impl Services {
             spotify_session,
             sync_orchestrator: SyncOrchestrator::default(),
             background: Default::default(),
+            maintenance: Default::default(),
             apply_workers: Default::default(),
             local_import_active: Arc::new(AtomicBool::new(false)),
             restore_mutations,
@@ -386,6 +388,7 @@ impl Services {
             spotify_session: SpotifySession::default(),
             sync_orchestrator: SyncOrchestrator::default(),
             background: Default::default(),
+            maintenance: Default::default(),
             apply_workers: Default::default(),
             local_import_active: Default::default(),
             restore_mutations,

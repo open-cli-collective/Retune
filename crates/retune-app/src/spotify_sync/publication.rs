@@ -88,6 +88,7 @@ pub async fn commit_sync_state<P: WritePolicy>(
         }
         let previous = membership.published();
         let policy = restore_mutations.clone();
+        let writer = library.clone();
         let (next_membership, next_library, next_settings) =
             tokio::task::spawn_blocking(move || {
                 let before_membership = previous.state().clone();
@@ -105,6 +106,7 @@ pub async fn commit_sync_state<P: WritePolicy>(
                         after: next_settings,
                     },
                 );
+                let _gate = writer.commit_gate()?;
                 store
                     .commit(journal, policy.as_ref())
                     .map(|(state, library, settings)| {

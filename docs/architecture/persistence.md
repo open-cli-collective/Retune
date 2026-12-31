@@ -751,6 +751,26 @@ It waits for the sync before atomically replacing the checkpoint. Cleanup
 of the obsolete slot is best effort. Only the referenced
 generation is live, even after an interrupted replacement.
 
+Players started with `Background::Full` also consolidate outstanding edits after
+24 hours and on clean shutdown, including handover to another player. The
+existing catalog worker checks after its first 30-second interval and then
+every 15 minutes. The modification time of `library.json` supplies the age,
+so every full replacement resets the clock across launches. Shutdown ignores
+the age after waiting up to three seconds for playback persistence. If the
+drain fails or times out, the checkpoint can miss late writes. Shutdown
+waits for running maintenance and prevents queued jobs from reopening the
+folder. On-demand commands skip library maintenance.
+
+Maintenance runs on a blocking worker and yields to active syncs, imports,
+library transactions and writes. The recovery latch still applies. An empty
+slot needs no rewrite. A nonempty compacted base counts as dirty even with
+no later frames. Under the write gate the store reloads the durable library,
+replays the selected slot, then uses the same atomic checkpoint replacement
+as a full save. This leaves the live session and its subscriptions alone.
+Busy or failed attempts can retry at the next check. An interrupted shutdown
+can still leave edits in the active slot. Use Backup/Export for portable
+copies, even when the checkpoint is recent.
+
 Live plays, star clicks, album ratings, enabled toggles, local removals,
 restores, merges and merge undos append to the
 selected slot under the write gate. The first line is a compact JSON snapshot.
