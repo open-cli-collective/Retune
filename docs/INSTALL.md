@@ -190,3 +190,30 @@ sudo pacman -Syu retune
 Launch Retune from the desktop application menu. Pacman installs the WebKitGTK,
 GTK, audio, and D-Bus runtime dependencies and upgrades Retune with the system.
 Packages become available after a release finishes repository publication.
+
+## Move Retune to another computer
+
+In either player choose **File → Back Up Retune…** and select a destination
+outside the application data folder. Wait for confirmation. Keep the ZIP in
+a private location off the computer. It contains listening history, account
+names and file paths and is not encrypted. Keep a separate copy of your
+music. Audio files and sign-in credentials are never included.
+
+On the new installation choose **File → Restore Retune…**, select the ZIP
+and check its date, track count and any Last.fm username. Confirm only if
+you want to replace your current library, playlists, portable preferences and
+import data. Volume, repeat mode and the Spotify client ID stay unchanged.
+The player quits. Reopen Retune to finish. A copy of the previous
+state named `before-restore-*.zip` stays in the application data folder.
+Sign in to the original accounts to resume connected features. Last.fm is
+optional. Restore also works offline.
+
+To add tracks from an older JSON export, use **Merge Library…**. To replace
+the library from that export use **Restore Library…**. These operations
+do not restore an unfinished Last.fm review.
+
+If your local music moved, select the new top-level music folder when
+prompted after restore or use **File → Relink Music Folder…** later. Review
+the counts and example path before confirming. Repeat for other drives.
+Unmatched or conflicting tracks keep their existing records. The operation
+does not move, copy or add music.

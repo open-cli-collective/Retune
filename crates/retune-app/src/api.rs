@@ -4,6 +4,7 @@
 #[cfg(feature = "media-keys")]
 pub use crate::media_keys::MediaKeys;
 pub use crate::{
+    archive::FullRestore,
     artwork::Cover,
     durable_file::atomic_write,
     handover::{chosen_frontend, data_folder, installed_frontend, saved_language, start_frontend},
@@ -44,6 +45,7 @@ pub use crate::{
         ShadowView,
     },
     playlists::Shadow,
+    relink::RelinkPlan,
     request::{
         method_names, schema, Artwork, BackupReply, Following, InvalidRequest, OnProgress,
         PlayReply, Progress, Request, TrackId,

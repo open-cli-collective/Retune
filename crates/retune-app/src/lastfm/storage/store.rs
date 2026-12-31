@@ -468,6 +468,14 @@ impl IncrementalStore {
     /// Load the file, repairing what it can. Adds a message for the user for
     /// anything that could not be kept.
     pub fn load_reporting(&self, problems: &mut Vec<String>) -> Result<LastFmSyncState, String> {
+        self.read_sync(problems, false)
+    }
+
+    pub(super) fn read_sync(
+        &self,
+        problems: &mut Vec<String>,
+        strict: bool,
+    ) -> Result<LastFmSyncState, String> {
         const NAME: &str = "the Last.fm sync state";
         let fresh = || LastFmSyncState {
             version: LASTFM_SYNC_VERSION,
@@ -495,6 +503,9 @@ impl IncrementalStore {
             },
         };
         if let Err(reason) = validate_incremental_cache_id(&state) {
+            if strict {
+                return Err(reason);
+            }
             // The next sync asks for the same plays again from `synced_through`.
             log::warn!("Restarting the unfinished Last.fm sync: {reason}");
             state.active = None;
@@ -713,6 +724,14 @@ impl ImportSessionStore {
         &self,
         problems: &mut Vec<String>,
     ) -> Result<Option<LastFmImportSessionV2>, String> {
+        self.read_session(problems, false)
+    }
+
+    pub(super) fn read_session(
+        &self,
+        problems: &mut Vec<String>,
+        strict: bool,
+    ) -> Result<Option<LastFmImportSessionV2>, String> {
         const NAME: &str = "the saved Last.fm import";
         let before = super::summary::identity(self);
         let bytes = match fs::read(&self.path) {
@@ -763,6 +782,9 @@ impl ImportSessionStore {
         };
         let mut changed = lost.summary().is_some();
         if let Err(reason) = validate_snapshot_cache_id(&session) {
+            if strict {
+                return Err(reason);
+            }
             log::warn!("Corrected the saved Last.fm import's cache ID: {reason}");
             session.cache_id = snapshot_cache_id(&session.lastfm_username, session.history_to);
             changed = true;
@@ -776,6 +798,9 @@ impl ImportSessionStore {
         ) || suspended_source_phase(&session)
         {
             if let Err(reason) = self.validate_cache(&session) {
+                if strict {
+                    return Err(reason);
+                }
                 self.rewind_download(&mut session, &reason);
                 changed = true;
             }

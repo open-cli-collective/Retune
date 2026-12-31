@@ -177,6 +177,9 @@ fn main() -> ExitCode {
         cx.spawn(async move |cx| match opened.await {
             Ok(window) => {
                 let _ = window.update(cx, |player, _, _| player.use_media_keys());
+                if opening.missing_after_restore() {
+                    let _ = window.update(cx, |player, w, cx| player.offer_relink(w, cx));
+                }
                 let remember = async move { opening.remember_frontend().await };
                 if let Ok(Err(error)) = tasks::spawn(remember).await {
                     eprintln!("{error}");

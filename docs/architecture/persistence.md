@@ -51,6 +51,45 @@ saves a complete checkpoint. If reconciliation confirms the candidate after a
 save error, the application still applies its playback exclusions and the
 desktop invalidates the main window. The caller receives the original error.
 
+## Complete migration archives
+
+The file table below describes exclusions from the older portable **Export
+Library** format. **Back Up Retune** in either player uses the separate
+`retune_app::archive` format. The ordered playback worker acknowledges a
+barrier. Idle checkpoint maintenance runs before collecting two matching
+durable snapshots. Each replays the current state slot. Active cross-file
+transactions and disagreement between reads abort export. A v1 deflated ZIP
+contains the standalone library, preferences excluding volume, repeat, Spotify client ID and the
+next sync deadline, Retroamp pane and list choices without window geometry,
+playlists, Spotify membership, artist genres and the optional Last.fm files.
+The latter include the full session and its matching sidecars, cache pages
+and manifests, mapping decisions, sync cursor and backlog, deferred saves,
+receipts and pending submissions. Audio, credentials and derived indexes
+are excluded. The ZIP and expanded contents each have a 2 GiB limit.
+
+After comparing both snapshots, explicit backups stream each readable local
+track once to compute SHA-256. The optional `local-file-sha256.json` maps
+stable track IDs to 32-byte digests and is limited to 64 MiB. A restored digest
+survives a subsequent backup if that track is offline. Safety copies preserve
+any existing index. Restore validates the index without opening audio files
+and clears stale indexes when restoring older backups. Relinking checks the
+candidate bytes both at preview and at confirmation. Replacing a library
+from JSON clears the index during journal replay because the replacement
+can reuse IDs for different tracks.
+
+The manifest names each component with its length and SHA-256 digest. Archive
+readers accept only known entries and verify the component formats in a
+temporary directory. After confirmation the player writes the verified bytes
+to `restore-pending.zip` and quits. The next startup holds the folder lock,
+recovers earlier transactions, saves a verified safety ZIP and renames pending
+to `restore-applying.zip`. Idempotent replacement removes obsolete components
+and state slots before installing the snapshot. Startup replays an interrupted
+application before ordinary loads. The destination keeps its volume, repeat mode and Spotify
+client ID. `restored-lastfm.json` blocks session reuse until explicit sign-in.
+It holds the required username or JSON null when any account can connect.
+Dormant mappings retain their own account checks without restricting sign-in. The
+original scrobbling preference survives that first reconnect.
+
 ## Files
 
 | File | Contents |

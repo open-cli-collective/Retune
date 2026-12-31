@@ -179,6 +179,10 @@ impl JournalStore for RestoreStore {
     }
 
     fn replay(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
+        // Replace Library installs a new ID namespace. Invalidate the old
+        // index under the same journal on both commit and crash recovery.
+        durable_remove(&self.app_data_dir.join(crate::relink::FINGERPRINTS))
+            .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         FsOverlayStore::new(&self.app_data_dir)
             .save(&journal.library.after)
             .map_err(|error| RestoreError::Persistence(error.to_string()))?;

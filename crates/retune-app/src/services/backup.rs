@@ -112,3 +112,50 @@ impl Services {
         )
     }
 }
+
+impl Services {
+    pub async fn back_up_retune(self: &Arc<Self>, path: PathBuf) -> Result<(), UserMessage> {
+        self.ready().await;
+        self.playback_effects.flush().await?;
+        let services = Arc::clone(self);
+        crate::tasks::spawn_blocking(move || {
+            services
+                .library
+                .checkpoint_if_idle(std::time::Duration::ZERO)?;
+            crate::archive::export(&services.app_data_dir, &path)
+                .map_err(|e| UserMessage::from(e.to_string()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub async fn inspect_retune_backup(
+        &self,
+        path: PathBuf,
+    ) -> Result<crate::archive::FullRestore, UserMessage> {
+        crate::tasks::spawn_blocking(move || {
+            crate::archive::FullRestore::read(&path).map_err(|e| UserMessage::from(e.to_string()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Call only after confirmation, then quit the player normally.
+    pub async fn stage_retune_restore(
+        &self,
+        backup: crate::archive::FullRestore,
+    ) -> Result<(), UserMessage> {
+        let root = self.app_data_dir.clone();
+        let _guard = self
+            .switching
+            .try_lock()
+            .map_err(|_| "A player switch or restore is already in progress.")?;
+        crate::tasks::spawn_blocking(move || {
+            backup
+                .stage(&root)
+                .map_err(|e| UserMessage::from(e.to_string()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}

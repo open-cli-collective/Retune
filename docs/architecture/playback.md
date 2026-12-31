@@ -579,8 +579,8 @@ The ceiling applies to the aggregate declared bytes of every embedded picture,
 not only to each picture independently.
 APE-tagged MPEG and comment-encoded FLAC pictures are rejected explicitly, as
 are picture-capable AAC, AIFF, WAV, APE, Musepack, Ogg, Speex, and WavPack
-containers until they have equally bounded parser paths. Moving a file changes
-its identity and leaves the old record unavailable.
+containers until they have equally bounded parser paths. Moving a file leaves the old path unavailable until the user
+relinks it with **File → Relink Music Folder…**.
 Missing files fail cleanly and playback advances according to controller policy.
 Audiobook chapter playback is not currently supported.
 

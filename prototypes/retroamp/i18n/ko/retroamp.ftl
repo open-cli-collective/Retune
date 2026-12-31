@@ -445,3 +445,16 @@ backup-not-read = 백업을 읽지 못함
 backup-invalid = 백업이 아니거나 손상됨
 backup-unsupported = 다른 버전의 백업이에요
 cache-not-cleared = 캐시를 지우지 못함
+
+backup-retune = Retune 백업…
+restore-retune = Retune 복원…
+backup-saved = 오디오 파일과 로그인 정보를 제외한 백업을 확인하고 저장했습니다.
+restore-detail = { $date } · { $count }곡{ $account }. 가져오기 작업을 포함한 모든 데이터를 교체할까요? Retroamp을 종료합니다. 다시 열어 복원을 완료하세요. 데이터 폴더에 사본이 저장됩니다.
+backup-label = Retune 백업
+
+relink-folder = 음악 폴더 다시 연결…
+relink-detail = 일치 { $matched }, 누락 { $missing }, 충돌 { $conflicts }. 일치하는 참조만 변경합니다. 파일을 이동하거나 복사하지 않습니다.
+relink-done = { $count }곡을 다시 연결했습니다.
+relink-action = 다시 연결
+
+relink-question = 일부 음악 파일을 찾을 수 없습니다. 지금 음악 폴더를 선택할까요?

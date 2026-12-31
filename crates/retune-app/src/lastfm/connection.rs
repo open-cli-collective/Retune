@@ -131,6 +131,23 @@ type LoadedLastFm = (
     bool,
 );
 
+pub(crate) fn validate_backup(root: &Path) -> Result<Option<String>, String> {
+    let (ledger, _) = QueueStore::new(root)
+        .load_ledger_with_migration()
+        .map_err(|e| e.to_string())?;
+    let owner = ledger
+        .owner
+        .or_else(|| queue_owner(&ledger.pending).map(str::to_owned));
+    if ledger
+        .pending
+        .iter()
+        .any(|s| Some(&s.owner) != owner.as_ref())
+    {
+        return Err("Ambiguous owner of pending scrobbles".into());
+    }
+    Ok(owner)
+}
+
 fn load_persisted_lastfm(
     credentials_available: bool,
     session_store: Arc<dyn SessionStore>,
@@ -138,7 +155,9 @@ fn load_persisted_lastfm(
     queue_store: QueueStore,
 ) -> LoadedLastFm {
     let mut storage_problem = false;
-    let session = if credentials_available {
+    // Restored submissions must never drain into a pre-existing session.
+    let restored = queue_store.path.with_file_name("restored-lastfm.json");
+    let session = if credentials_available && !restored.try_exists().unwrap_or(true) {
         match session_store.load() {
             Ok(session) => session.filter(valid_session),
             Err(error) => {
@@ -773,14 +792,21 @@ impl Service {
         crate::tasks::spawn(async move {
             let _credential_io = service.credential_io.lock().await;
             if service.current_pending().await? == Some(token) {
-                service.clear_pending().await?;
-                service.runtime.lock().await.pending = None;
-                service.emit_state().await;
+                service.clear_pending_locked().await?;
             }
             Ok(())
         })
         .await
         .map_err(|error| error.to_string())?
+    }
+
+    // Caller holds credential_io and has checked that this is still the
+    // pending token. A consumed authorization cannot be completed again.
+    async fn clear_pending_locked(&self) -> Result<(), UserMessage> {
+        self.clear_pending().await?;
+        self.runtime.lock().await.pending = None;
+        self.emit_state().await;
+        Ok(())
     }
 
     pub async fn activate_connection(self: &Arc<Self>) {
@@ -817,6 +843,27 @@ impl Service {
     }
 
     async fn commit_session(&self, session: LastFmSession) -> Result<(), UserMessage> {
+        let marker = self.queue_store.path.with_file_name("restored-lastfm.json");
+        let restored = crate::tasks::spawn_blocking(move || -> Result<_, String> {
+            match std::fs::read(&marker) {
+                Ok(bytes) => {
+                    serde_json::from_slice::<Option<String>>(&bytes).map_err(|e| e.to_string())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if let Some(owner) = restored {
+            if owner != session.username {
+                self.clear_pending_locked().await?;
+                return Err(format!(
+                    "Reconnect Last.fm as {owner} to resume your restored history."
+                )
+                .into());
+            }
+        }
         let previous_session = self.runtime.lock().await.session.clone();
         self.save_session(session.clone()).await?;
         if let Err(error) = self.reconcile_queue_owner(&session.username).await {
@@ -3193,6 +3240,72 @@ mod tests {
             assert!(runtime.reconnect_required);
             assert_eq!(runtime.queue, queued);
         });
+    }
+
+    #[test]
+    fn ownerless_restore_suppresses_existing_session_until_explicit_login() {
+        crate::tasks::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let service = Service::new_for_test(root, true, true);
+            service
+                .session_store
+                .save(&LastFmSession {
+                    username: "old".into(),
+                    key: "key".into(),
+                })
+                .unwrap();
+            drop(service);
+            assert!(Service::new_for_test(root, true, true)
+                .runtime
+                .lock()
+                .await
+                .session
+                .is_some());
+            std::fs::write(root.join("restored-lastfm.json"), b"null").unwrap();
+            let restored = Service::new_for_test(root, true, true);
+            assert!(restored.runtime.lock().await.session.is_none());
+            restored
+                .commit_session(LastFmSession {
+                    username: "new".into(),
+                    key: "new-key".into(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                restored
+                    .runtime
+                    .lock()
+                    .await
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .username,
+                "new"
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn restored_account_rejects_consumed_login_without_losing_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let marker = root.join("restored-lastfm.json");
+        std::fs::write(&marker, r#""user""#).unwrap();
+        let queued = VecDeque::from([queued_scrobble(1)]);
+        QueueStore::new(root).save(&queued).unwrap();
+        let (service, executor) = Service::new_with_fake_executor(root, true, true);
+        executor.queue_json(serde_json::json!({"token":"pending-token"}));
+        service.connect().await.unwrap();
+        executor.queue_json(serde_json::json!({"session":{"name":"other","key":"session"}}));
+        assert!(service.finish().await.is_err());
+        assert!(!service.state().await.pending);
+        drop(service);
+        let restarted = Service::new_for_test(root, true, true);
+        assert!(!restarted.state().await.pending);
+        assert!(restarted.state().await.username.is_none());
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), r#""user""#);
+        assert_eq!(restarted.queue_store.load().unwrap(), queued);
     }
 
     #[test]

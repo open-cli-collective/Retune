@@ -155,7 +155,8 @@ pub struct Services {
     switching: tokio::sync::Mutex<()>,
     hydrated: tokio::sync::watch::Sender<u8>,
     first_view: Mutex<Option<FirstView>>,
-    app_data_dir: PathBuf,
+    missing_after_restore: bool,
+    pub(crate) app_data_dir: PathBuf,
     development_credentials: bool,
     events: EventSink,
     open_url: UrlOpener,
@@ -163,6 +164,10 @@ pub struct Services {
 }
 
 impl Services {
+    pub fn missing_after_restore(&self) -> bool {
+        self.missing_after_restore
+    }
+
     /// Connects the services. Does no network work and emits nothing.
     pub fn open(
         files: StartupFiles,
@@ -180,6 +185,7 @@ impl Services {
             })
         };
         let StartupFiles {
+            missing_after_restore,
             app_data_dir,
             lock,
             library,
@@ -310,6 +316,7 @@ impl Services {
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(Some(FirstView::Reserved(initial_music))),
             app_data_dir: app_data_dir.to_owned(),
+            missing_after_restore,
             development_credentials: host.development_credentials,
             player,
             events,
@@ -398,6 +405,7 @@ impl Services {
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(None),
             app_data_dir: app_data_dir.to_owned(),
+            missing_after_restore: false,
             development_credentials: true,
             player: Player::watch(),
             events: Arc::new(|_| Ok(())),

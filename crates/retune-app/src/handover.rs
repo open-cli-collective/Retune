@@ -211,6 +211,9 @@ pub fn saved_language(data_folder: &Path) -> Option<String> {
 
 /// A text in the settings, without opening them.
 fn saved_setting(data_folder: &Path, name: &str) -> Option<String> {
+    if let Some(value) = crate::archive::staged_setting(data_folder, name) {
+        return (!value.is_empty()).then_some(value);
+    }
     let settings = fs::read(data_folder.join("settings.json")).ok()?;
     let settings: serde_json::Value = serde_json::from_slice(&settings).ok()?;
     Some(settings.get(name)?.as_str()?.to_owned())

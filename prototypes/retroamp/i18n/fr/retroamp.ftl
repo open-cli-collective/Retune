@@ -474,3 +474,16 @@ backup-not-read = La sauvegarde n’a pas pu être lue
 backup-invalid = Pas une sauvegarde, ou fichier endommagé
 backup-unsupported = Sauvegarde d’une autre version de Retune
 cache-not-cleared = Le cache audio n’a pas pu être vidé
+
+backup-retune = Sauvegarder Retune…
+restore-retune = Restaurer Retune…
+backup-saved = Sauvegarde vérifiée et enregistrée, sans fichiers audio ni identifiants.
+restore-detail = { $date } · { $count } titres{ $account }. Remplacer toutes les données de Retune, y compris les imports en cours ? Retroamp va quitter. Rouvrez-le pour terminer. Une copie sera conservée dans le dossier de données.
+backup-label = Sauvegarde Retune
+
+relink-folder = Relier le dossier de musique…
+relink-detail = Correspondances { $matched }. Introuvables { $missing }. Conflits { $conflicts }. Seuls les liens trouvés changent. Aucun fichier déplacé ou copié.
+relink-done = { $count } titres reliés.
+relink-action = Relier
+
+relink-question = Des fichiers audio sont introuvables. Choisir un dossier de musique maintenant ?
