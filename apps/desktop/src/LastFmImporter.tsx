@@ -1182,6 +1182,7 @@ export default function LastFmImporter() {
   const filterDraft = useRef('')
   const filterGeneration = useRef(0)
   const pendingFilter = useRef<Promise<void> | null>(null)
+  const reconcilingAccept = useRef(false)
   const [queueFilterReset, setQueueFilterReset] = useState(0)
   const pendingIgnores = useRef(new Set<number>())
   const pendingArchives = useRef(new Set<number>())
@@ -1278,7 +1279,7 @@ export default function LastFmImporter() {
     { kind: 'open', sort: sortRef.current, query: filterDraft.current, states: stateWords(), archived: queueViewRef.current === 'archives', selected: anchor },
     confirmedQueue.current,
   ), [])
-  const refresh = useCallback(async (strict = false, clearMissingSelection = false): Promise<ImportQueueItem[]> => {
+  const refresh = useCallback(async (strict = false, afterAccept = false): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     const startingPageGeneration = pageRequestGeneration.current
     const currentSelectedPage = selectedPageRef.current
@@ -1286,6 +1287,7 @@ export default function LastFmImporter() {
     const query = filterDraft.current
     try {
       const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadQueue(requestGeneration)]), ([currentState, currentQueue]) => {
+        if (afterAccept && query !== filterDraft.current) return
         setState(currentState)
         setShowQueries(currentState.searchTerms)
         confirmedQueue.current = currentQueue
@@ -1305,10 +1307,23 @@ export default function LastFmImporter() {
       if (target) {
         const row = displayQueueRow(target) ?? await resolveQueueRow(target)
         if (startingPageGeneration !== pageRequestGeneration.current || !isCurrentImportRefresh(requestGeneration, refreshGeneration)) return nextQueue
-        setSelected(row)
-        const pageGeneration = ++pageRequestGeneration.current
-        await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album }), (nextPage) => setPage(pageWithQueuePosition(nextPage, navigableNextQueue)))
-      } else if (isCurrentImportRefresh(requestGeneration, refreshGeneration) && (clearMissingSelection || (nextState.phase !== 'review' && nextState.phase !== 'done'))) {
+        const read = () => lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album })
+        if (afterAccept) {
+          // Publish the replacement and its detail together. A new search can
+          // still supersede this read without taking a new page generation.
+          if (query !== filterDraft.current) return nextQueue
+          const detail = await read()
+          if (query !== filterDraft.current || startingPageGeneration !== pageRequestGeneration.current ||
+              !isCurrentImportRefresh(requestGeneration, refreshGeneration)) return nextQueue
+          pageRequestGeneration.current++
+          setSelected(row)
+          setPage(pageWithQueuePosition(detail, navigableNextQueue))
+        } else {
+          setSelected(row)
+          const pageGeneration = ++pageRequestGeneration.current
+          await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, read(), (nextPage) => setPage(pageWithQueuePosition(nextPage, navigableNextQueue)))
+        }
+      } else if (isCurrentImportRefresh(requestGeneration, refreshGeneration) && (afterAccept || (nextState.phase !== 'review' && nextState.phase !== 'done'))) {
         setSelected(null)
         setPage(null)
       }
@@ -1316,6 +1331,10 @@ export default function LastFmImporter() {
       return nextQueue
     } catch (reason) {
       if (isCurrentImportRefresh(requestGeneration, refreshGeneration)) {
+        if (afterAccept && startingPageGeneration === pageRequestGeneration.current && query === filterDraft.current) {
+          setSelected(null)
+          setPage(null)
+        }
         reportError(reason)
         setInitialLoad((current) => current === 'ready' ? current : 'error')
       }
@@ -1420,7 +1439,11 @@ export default function LastFmImporter() {
       snapshot.states = states
       if (response.cursor && selected !== undefined) snapshot.focus = { anchor: selected, archived, sort: snapshot.sort, query, cursor: response.cursor }
       show()
-    }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })
+    }).catch(error => {
+      // Acceptance owns the replacement open while it waits for this search.
+      if (generation !== filterGeneration.current || (reconcilingAccept.current && hasCode(error, QUEUE_EXPIRED))) return
+      handleQueueError(error)
+    })
       .finally(() => { if (generation === filterGeneration.current) pendingFilter.current = null })
   }, [snapshot, queueView, states, handleQueueError])
   useEffect(() => {
@@ -1437,19 +1460,31 @@ export default function LastFmImporter() {
     const row = neighbor && displayQueueRow(neighbor)
     const receipt = await lastfmGateway.apply(target, ids, true, archiveRemainder, options,
       view ?? (row ? { batchId: row.page, artist: row.artist, album: row.album } : undefined))
+    const current = () => generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current
     // The frozen draft stays disabled until the worker publishes its new page.
-    if (receipt.step === 'stay' && generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current) return receipt
-    // A filter can be newer than the last rendered search. Wait for membership
-    // before choosing a destination, including when a second search supersedes it.
-    while (pendingFilter.current && generation === pageRequestGeneration.current) await pendingFilter.current
-    if (generation !== pageRequestGeneration.current || target.batchId !== selectedPageRef.current ||
-        queueViewRef.current !== queueView || queueFilterRef.current !== queueFilter || filterDraft.current !== queueFilter || sortRef.current !== sort ||
-        (view && confirmedQueue.current[0]?.snapshot?.revision !== view.revision)) {
-      if (generation === pageRequestGeneration.current && target.batchId === selectedPageRef.current) await refresh(false, true)
-      else void refreshQueueOnly()
+    if (receipt.step === 'stay' && current()) return receipt
+    reconcilingAccept.current = true
+    try {
+      while (pendingFilter.current && current()) await pendingFilter.current
+      if (!current()) {
+        void refreshQueueOnly()
+        return undefined
+      }
+      if (queueViewRef.current === queueView && queueFilterRef.current === queueFilter &&
+          filterDraft.current === queueFilter && sortRef.current === sort &&
+          (!view || confirmedQueue.current[0]?.snapshot?.revision === view.revision)) return receipt
+
+      // A search may supersede even the replacement open. Keep the accepted
+      // controls frozen and never take selection back from newer navigation.
+      let query: string
+      do {
+        query = filterDraft.current
+        await refresh(false, true)
+      } while (current() && query !== filterDraft.current)
       return undefined
+    } finally {
+      reconcilingAccept.current = false
     }
-    return receipt
   }
   const beginBatchRename = useCallback((target: BatchNameTarget, surface: BatchNameSurface) => {
     const current = queue.find((item) => item.page === target.batchId)

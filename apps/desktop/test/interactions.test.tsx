@@ -1547,13 +1547,15 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(accept().disabled).toBe(false))
   })
 
-  it.each(['match', 'empty', 'expired'])('waits for a newer snapshot filter before advancing (%s)', async (scenario) => {
+  it.each(['match', 'empty', 'expired', 'changed again'])('waits for a newer snapshot filter before advancing (%s)', async (scenario) => {
     const match = scenario !== 'empty'
     const fixtures = importerFixtures()
     const third = { ...fixtures.queue[1], page: 3, album: 'Release Three' }
     const filter = deferred<void>()
     const ack = deferred<void>()
     let filtered = false
+    const opened = deferred<void>()
+    const queries: string[] = []
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') {
@@ -1564,6 +1566,11 @@ describe('mounted native interaction boundaries', () => {
           if (scenario === 'expired') return { revision: 2, items: [] }
           return { revision: 1, items: [third], matches: match ? [3] : [], cursor: { selected: match ? 3 : null, next: null, previous: null } }
         }
+        if (request.kind === 'open' && filtered) {
+          queries.push(request.query!)
+          if (scenario === 'changed again' && request.query === 'Three') await opened.promise
+        }
+        if (request.query === 'absent') return { revision: 3, items: [], matches: [], index: [[3, 1]], cursor: { selected: null, next: null, previous: null } }
         return filtered && request.query === 'Three'
           ? { revision: 2, items: [third], matches: match ? [3] : [], index: [[3, 1]], cursor: { selected: match ? 3 : null, next: null, previous: null } }
           : { revision: 1, items: [...fixtures.queue, third], index: [[1, 3], [2, 2], [3, 1]], cursor: { selected: 1, next: 2, previous: 3 } }
@@ -1588,6 +1595,15 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => ack.resolve())
     expect(title()).toContain('Release One')
     await act(async () => filter.resolve())
+    if (scenario === 'changed again') {
+      await typeInput(input, 'absent')
+      await act(async () => key(input, 'Enter'))
+      await act(async () => opened.resolve())
+      await waitFor(() => expect(title()).toBeUndefined())
+      expect(queries).toEqual(['Three', 'absent'])
+      return
+    }
+    expect(queries).toEqual(['Three'])
     if (match) await waitFor(() => expect(title()).toContain('Release Three'))
     else await waitFor(() => expect(title()).toBeUndefined())
   })
