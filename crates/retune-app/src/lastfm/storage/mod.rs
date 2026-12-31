@@ -190,8 +190,20 @@ pub(crate) fn validate_backup(root: &Path) -> Result<Option<String>, String> {
             .sessions
             .validate_cache(&incremental_cache_session(&sync, username)?)?;
     }
-    Ok(sync
-        .lastfm_username
-        .or_else(|| session.map(|s| s.lastfm_username))
-        .or(mappings.lastfm_username))
+    // Dormant mappings are retained across account switches and checked
+    // against both owners on reuse. They do not select the reconnect account.
+    let mut owner = sync.lastfm_username;
+    for username in [
+        session.map(|s| s.lastfm_username),
+        mappings.lastfm_username.filter(|_| !mappings.dormant),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if owner.as_ref().is_some_and(|known| known != &username) {
+            return Err("Last.fm import components belong to different accounts.".into());
+        }
+        owner = Some(username);
+    }
+    Ok(owner)
 }

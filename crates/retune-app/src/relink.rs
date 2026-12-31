@@ -15,7 +15,8 @@ use std::{
 
 pub(crate) const FINGERPRINTS: &str = "local-file-sha256.json";
 pub(crate) const INDEX_LIMIT: u64 = 64 * 1024 * 1024;
-pub(crate) type Fingerprints = BTreeMap<String, [u8; 32]>;
+// Track IDs survive path changes, including a second move while offline.
+pub(crate) type Fingerprints = BTreeMap<u64, [u8; 32]>;
 
 fn fingerprint(path: &Path) -> Option<[u8; 32]> {
     if !path.is_file() {
@@ -41,8 +42,8 @@ pub(crate) fn fingerprints(library: &Library, previous: &Fingerprints) -> Finger
         .filter_map(|t| {
             let path = path_from_file_uri(&t.uri).ok()?;
             // Keep the last known digest if a restored volume is still offline.
-            let digest = fingerprint(&path).or_else(|| previous.get(&t.uri).copied())?;
-            Some((t.uri.clone(), digest))
+            let digest = fingerprint(&path).or_else(|| previous.get(&t.id.0).copied())?;
+            Some((t.id.0, digest))
         })
         .collect()
 }
@@ -169,7 +170,7 @@ fn preview(
             continue;
         }
         // A saved digest is authoritative even if the user edited the library tags.
-        if let Some(expected) = hashes.get(&track.uri) {
+        if let Some(expected) = hashes.get(&track.id.0) {
             if fingerprint(&canonical).as_ref() != Some(expected) {
                 plan.conflicts += 1;
                 continue;
@@ -386,6 +387,20 @@ mod tests {
             .unwrap();
         assert_eq!(track.play_count, 1);
         assert_eq!(track.art, "Library-only artist");
+        drop(restored);
+        let again = root.join("Again");
+        fs::rename(&new, &again).unwrap();
+        let reopened = open(&fresh);
+        let offline = root.join("offline.zip");
+        reopened.back_up_retune(offline.clone()).await.unwrap();
+        let mut zip = zip::ZipArchive::new(fs::File::open(offline).unwrap()).unwrap();
+        let index: Fingerprints =
+            serde_json::from_reader(zip.by_name(FINGERPRINTS).unwrap()).unwrap();
+        assert_eq!(index, load_fingerprints(&fresh).unwrap());
+        assert!(index.contains_key(&track.id.0));
+        let second = reopened.locate_music_folder(again).await.unwrap();
+        assert_eq!(reopened.relink_music(second).await.unwrap(), 1);
+        reopened.shutdown().await;
     }
 
     #[test]

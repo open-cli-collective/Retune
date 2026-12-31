@@ -135,9 +135,9 @@ pub(crate) fn validate_backup(root: &Path) -> Result<Option<String>, String> {
     let (ledger, _) = QueueStore::new(root)
         .load_ledger_with_migration()
         .map_err(|e| e.to_string())?;
-    let owner = queue_owner(&ledger.pending)
-        .map(str::to_owned)
-        .or(ledger.owner);
+    let owner = ledger
+        .owner
+        .or_else(|| queue_owner(&ledger.pending).map(str::to_owned));
     if ledger
         .pending
         .iter()
@@ -839,9 +839,9 @@ impl Service {
         let marker = self.queue_store.path.with_file_name("restored-lastfm.json");
         let restored = crate::tasks::spawn_blocking(move || -> Result<_, String> {
             match std::fs::read(&marker) {
-                Ok(bytes) => Ok(Some(
-                    serde_json::from_slice::<String>(&bytes).map_err(|e| e.to_string())?,
-                )),
+                Ok(bytes) => {
+                    serde_json::from_slice::<Option<String>>(&bytes).map_err(|e| e.to_string())
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.to_string()),
             }
@@ -3231,6 +3231,50 @@ mod tests {
             assert!(runtime.session.is_none());
             assert!(runtime.reconnect_required);
             assert_eq!(runtime.queue, queued);
+        });
+    }
+
+    #[test]
+    fn ownerless_restore_suppresses_existing_session_until_explicit_login() {
+        crate::tasks::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let service = Service::new_for_test(root, true, true);
+            service
+                .session_store
+                .save(&LastFmSession {
+                    username: "old".into(),
+                    key: "key".into(),
+                })
+                .unwrap();
+            drop(service);
+            assert!(Service::new_for_test(root, true, true)
+                .runtime
+                .lock()
+                .await
+                .session
+                .is_some());
+            std::fs::write(root.join("restored-lastfm.json"), b"null").unwrap();
+            let restored = Service::new_for_test(root, true, true);
+            assert!(restored.runtime.lock().await.session.is_none());
+            restored
+                .commit_session(LastFmSession {
+                    username: "new".into(),
+                    key: "new-key".into(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                restored
+                    .runtime
+                    .lock()
+                    .await
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .username,
+                "new"
+            );
         });
     }
 

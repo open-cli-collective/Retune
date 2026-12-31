@@ -201,8 +201,9 @@ music. Audio files and sign-in credentials are never included.
 
 On the new installation choose **File → Restore Retune…**, select the ZIP
 and check its date, track count and any Last.fm username. Confirm only if
-you want to replace all current library, playlist, preference and import
-data. The player quits. Reopen Retune to finish. A copy of the previous
+you want to replace your current library, playlists, portable preferences and
+import data. Volume, repeat mode and the Spotify client ID stay unchanged.
+The player quits. Reopen Retune to finish. A copy of the previous
 state named `before-restore-*.zip` stays in the application data folder.
 Sign in to the original accounts to resume connected features. Last.fm is
 optional. Restore also works offline.

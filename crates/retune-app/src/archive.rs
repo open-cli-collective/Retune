@@ -116,7 +116,7 @@ fn cache_files(root: &Path) -> Result<Vec<String>> {
 fn preferences(mut settings: Settings) -> Result<Vec<u8>> {
     settings.next_spotify_sync = None;
     let mut json = serde_json::to_value(settings)?;
-    for key in ["repeat", "volume"] {
+    for key in ["repeat", "volume", "spotifyClientId"] {
         json.as_object_mut().unwrap().remove(key);
     }
     Ok(serde_json::to_vec(&json)?)
@@ -263,7 +263,14 @@ fn validate(files: &Files) -> Result<(usize, Option<String>)> {
     }
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    write_files(root, files)?;
+    // These readers need a directory, but the scratch copy never survives validation.
+    for (name, data) in files {
+        let path = root.join(name);
+        if name.starts_with("lastfm-import-cache/") {
+            fs::create_dir_all(path.parent().unwrap())?;
+        }
+        fs::write(path, data)?;
+    }
     let settings = FsSettingsStore::new(root)
         .load()?
         .ok_or("Missing settings")?;
@@ -276,14 +283,22 @@ fn validate(files: &Files) -> Result<(usize, Option<String>)> {
     if let Some(data) = files.get("artist-genres.json") {
         serde_json::from_slice::<BTreeMap<String, Vec<String>>>(data)?;
     }
-    let owner = storage::validate_backup(root)?;
-    let ledger = connection::validate_backup(root)?;
-    if matches!((&owner,&ledger),(Some(a),Some(b)) if a!=b) {
-        return Err("The Last.fm queue and history belong to different accounts.".into());
+    let mut owner = None;
+    for username in [
+        storage::validate_backup(root)?,
+        connection::validate_backup(root)?,
+        settings.lastfm_scrobbling_profile.map(|p| p.username),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if owner.as_ref().is_some_and(|known| known != &username) {
+            return Err(
+                "The Last.fm history, queue and profile belong to different accounts.".into(),
+            );
+        }
+        owner = Some(username);
     }
-    let owner = owner
-        .or(ledger)
-        .or(settings.lastfm_scrobbling_profile.map(|p| p.username));
     Ok((tracks, owner))
 }
 
@@ -359,7 +374,19 @@ impl FullRestore {
         if root.join(PENDING).try_exists()? || root.join(APPLYING).try_exists()? {
             return Err("Restart Retune to finish the previous restore".into());
         }
-        atomic_write(&root.join(PENDING), &self.bytes, Some(0o600))?;
+        let pending = root.join(PENDING);
+        if let Err(error) = atomic_write(&pending, &self.bytes, Some(0o600)) {
+            // A failed directory sync can follow a successful rename. If the
+            // confirmed bytes are visible, tell the caller to quit as usual.
+            if !matches!(crate::durable_file::read_limited(&pending, LIMIT), Ok(data) if data == self.bytes)
+            {
+                durable_remove(&pending)?;
+                return Err(error.into());
+            }
+            if let Err(e) = sync_parent(&pending) {
+                log::warn!("Restore staged but directory sync failed: {e}");
+            }
+        }
         Ok(())
     }
 }
@@ -404,10 +431,32 @@ fn apply(root: &Path) -> Result<bool> {
     if !resume && !regular(&pending)? {
         return Ok(false);
     }
-    let bytes =
-        crate::durable_file::read_limited(if resume { &applying } else { &pending }, LIMIT)?;
-    let (_, mut files) = unpack(&bytes)?;
+    let read_archive = |path: &Path| -> Result<_> {
+        let bytes = crate::durable_file::read_limited(path, LIMIT)?;
+        let (_, files) = unpack(&bytes)?;
+        Ok((ring::digest::digest(&ring::digest::SHA256, &bytes), files))
+    };
+    let (digest, mut files) = read_archive(if resume { &applying } else { &pending })?;
     let (_, owner) = validate(&files)?;
+    if !resume {
+        // Keep only the validated identity while creating the safety copy.
+        drop(files);
+        let backup = verified(collect(root)?)?;
+        let safety = root.join(format!(
+            "before-restore-{}-{}.zip",
+            crate::unix_now(),
+            rand::random::<u32>()
+        ));
+        atomic_write(&safety, &backup, Some(0o600))?;
+        drop(backup);
+        let (reopened, incoming) = read_archive(&pending)?;
+        if digest.as_ref() != reopened.as_ref() {
+            return Err("Staged backup changed during restore".into());
+        }
+        files = incoming;
+        fs::rename(&pending, &applying)?;
+        sync_parent(&applying)?;
+    }
     let current = FsSettingsStore::new(root).load()?.unwrap_or_default();
     let mut settings: Settings = serde_json::from_slice(&files["settings.json"])?;
     settings.normalize();
@@ -416,23 +465,13 @@ fn apply(root: &Path) -> Result<bool> {
         "library.json".into(),
         retune_core::io::export_json(&retune_core::io::import(&files["library.json"])?),
     );
+    settings.spotify_client_id = current.spotify_client_id;
     settings.volume = current.volume;
     settings.repeat = current.repeat;
     settings.next_spotify_sync = None;
     files.insert("settings.json".into(), serde_json::to_vec(&settings)?);
     if let Some(data) = files.get_mut("retroamp.json") {
         *data = layout(data)?
-    }
-    if !resume {
-        let backup = verified(collect(root)?)?;
-        let safety = root.join(format!(
-            "before-restore-{}-{}.zip",
-            crate::unix_now(),
-            rand::random::<u32>()
-        ));
-        atomic_write(&safety, &backup, Some(0o600))?;
-        fs::rename(&pending, &applying)?;
-        sync_parent(&applying)?;
     }
     for name in OPTIONAL
         .iter()
@@ -453,15 +492,12 @@ fn apply(root: &Path) -> Result<bool> {
     ] {
         durable_remove(&root.join(name))?;
     }
-    if let Some(username) = owner {
-        atomic_write(
-            &root.join("restored-lastfm.json"),
-            &serde_json::to_vec(&username)?,
-            Some(0o600),
-        )?;
-    } else {
-        durable_remove(&root.join("restored-lastfm.json"))?
-    }
+    // JSON null still suppresses the destination session until explicit sign-in.
+    atomic_write(
+        &root.join("restored-lastfm.json"),
+        &serde_json::to_vec(&owner)?,
+        Some(0o600),
+    )?;
     write_files(root, &files)?;
     durable_remove(&applying)?;
     Ok(true)
@@ -485,6 +521,7 @@ mod tests {
         let original = load(&source, FirstLibrary::Demo)?.library;
         let settings = Settings {
             volume: 12,
+            spotify_client_id: "source-client".into(),
             play_threshold_percent: 75,
             language: Some("fr".into()),
             ..Default::default()
@@ -497,17 +534,23 @@ mod tests {
             br#"{"places":{},"library":{"open":true,"width":80}}"#,
         )?;
         export(&source, &path)?;
-        let (_, files) = unpack(&fs::read(&path)?)?;
+        let (_, mut files) = unpack(&fs::read(&path)?)?;
         assert!(!files.contains_key(FINGERPRINTS));
         assert!(!files.contains_key("dev-tokens.json") && !files.contains_key("song.mp3"));
         assert!(!String::from_utf8_lossy(&files["settings.json"]).contains("\"volume\""));
         assert_eq!(files["retroamp.json"], br#"{"library":{"open":true}}"#);
+        let mut legacy: serde_json::Value = serde_json::from_slice(&files["settings.json"])?;
+        assert!(legacy.get("spotifyClientId").is_none());
+        legacy["spotifyClientId"] = "foreign-client".into();
+        files.insert("settings.json".into(), serde_json::to_vec(&legacy)?);
+        fs::write(&path, encode(&files)?)?;
         let backup = FullRestore::read(&path)?;
         assert!(backup.lastfm.is_none());
         drop(load(&dest, FirstLibrary::Empty)?);
         fs::write(dest.join(FINGERPRINTS), b"{}")?;
         FsSettingsStore::new(&dest).save(&Settings {
             volume: 33,
+            spotify_client_id: "destination-client".into(),
             ..Default::default()
         })?;
         storage::ImportSessionStore::new(&dest).save(&LastFmImportSessionV2::new(
@@ -520,6 +563,8 @@ mod tests {
         assert_eq!(restored.library, original);
         assert!(!dest.join(FINGERPRINTS).exists());
         assert_eq!(restored.settings.volume, 33);
+        assert_eq!(restored.settings.spotify_client_id, "destination-client");
+        assert_eq!(fs::read(dest.join("restored-lastfm.json"))?, b"null");
         assert_eq!(restored.settings.play_threshold_percent, 75);
         assert!(!dest.join("lastfm-import.json").exists());
         assert!(fs::read_dir(&dest)?.flatten().any(|f| f
@@ -527,6 +572,66 @@ mod tests {
             .to_string_lossy()
             .starts_with("before-restore-")));
         Ok(())
+    }
+
+    #[test]
+    fn parent_sync_failure_still_reports_visible_restore_as_staged() -> Result<()> {
+        use crate::durable_file::{fail_next_atomic_write, FailureStage};
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("source");
+        let dest = tmp.path().join("dest");
+        let archive = tmp.path().join("music.zip");
+        let expected = load(&source, FirstLibrary::Demo)?.library;
+        drop(load(&dest, FirstLibrary::Empty)?);
+        export(&source, &archive)?;
+        fail_next_atomic_write(&dest.join(PENDING), FailureStage::ParentSync);
+        FullRestore::read(&archive)?.stage(&dest)?;
+        assert_eq!(load(&dest, FirstLibrary::Empty)?.library, expected);
+        assert!(!dest.join(PENDING).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn dormant_mappings_do_not_bind_restore_but_conflicting_work_is_rejected() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        drop(load(root, FirstLibrary::Demo)?);
+        let mappings = storage::MappingsStore::new(root);
+        let mut saved = mappings.load()?;
+        saved.lastfm_username = Some("old".into());
+        saved.dormant = true;
+        mappings.save(&saved)?;
+        assert_eq!(validate(&collect(root)?)?.1, None);
+        let mut session = LastFmImportSessionV2::new("listener".into(), "spotify".into(), 500);
+        session.phase = ImportPhase::Review;
+        storage::ImportSessionStore::new(root).save(&session)?;
+        assert_eq!(validate(&collect(root)?)?.1.as_deref(), Some("listener"));
+        let path = root.join("mixed.zip");
+        let mixed = || -> Result<()> {
+            fs::write(&path, encode(&collect(root)?)?)?;
+            assert!(FullRestore::read(&path).is_err());
+            Ok(())
+        };
+        saved.dormant = false;
+        mappings.save(&saved)?;
+        mixed()?;
+        saved.dormant = true;
+        mappings.save(&saved)?;
+        FsSettingsStore::new(root).save(&Settings {
+            lastfm_scrobbling_profile: Some(crate::settings::LastFmScrobblingProfile {
+                username: "other".into(),
+                started_at: 500,
+            }),
+            ..Default::default()
+        })?;
+        mixed()?;
+        FsSettingsStore::new(root).save(&Settings::default())?;
+        storage::IncrementalStore::new(root).save(&storage::model::LastFmSyncState {
+            version: 1,
+            lastfm_username: Some("other".into()),
+            ..Default::default()
+        })?;
+        mixed()
     }
 
     #[test]
