@@ -310,7 +310,7 @@ fn request(command: &str, args: &Value) -> Option<(&'static str, Value)> {
         "lastfm_import_queue" => ("searchImportBatches", json!({ "request": args["view"] })),
         "lastfm_import_page" => (
             "getImportBatch",
-            json!({ "batch": batch(), "prepareOnly": args["prepareOnly"] == true }),
+            json!({ "batch": batch(), "prepareOnly": args["prepareOnly"] == true, "edits": args["edits"] }),
         ),
         "lastfm_import_combine_batches" => (
             "combineImportBatches",
@@ -510,6 +510,23 @@ mod tests {
             "selections": [{"id": "row", "uri": "u"}], "query": "words", "enabled": true,
             "selectedIds": ["row"], "archiveBatch": true, "archiveRemainder": false,
         })
+    }
+
+    #[test]
+    fn standalone_detail_preserves_explicit_empty_picks_and_absent_edits() {
+        let mut args = sample();
+        for edits in [
+            Value::Null,
+            json!({"controls":args["options"], "genreEdited":true, "selectedIds":[]}),
+        ] {
+            if !edits.is_null() {
+                args["edits"] = edits.clone();
+            }
+            let (method, params) = request("lastfm_import_page", &args).unwrap();
+            assert_eq!(method, "getImportBatch");
+            assert_eq!(params["edits"], edits);
+            assert!(Request::read(method, params).is_ok());
+        }
     }
 
     #[test]
