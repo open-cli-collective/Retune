@@ -29,7 +29,7 @@ Library search fell from 120.5 to 52 ms and Last.fm filtering from 131 to 34 ms.
 
 ## Background playback on a locked Mac
 
-With 50,000 tracks and one silent local WAV, the desktop now defers hidden
+With 50,000 tracks and one silent local WAV, [#254](https://github.com/open-cli-collective/Retune/pull/254) defers hidden
 React renders and keeps elapsed-only updates in the native event channel.
 The [controlled comparison](methodology.md#hidden-playback-and-pause) covers
 the desktop and three WebKit processes. These rates are separate from the
@@ -43,7 +43,7 @@ action latency totals.
 
 ## Foreground playback memory
 
-In the [longer visible-window comparison](methodology.md#foreground-progress-rendering),
+In [#254](https://github.com/open-cli-collective/Retune/pull/254)'s [longer visible-window comparison](methodology.md#foreground-progress-rendering),
 WebKit's GPU process ended playback at **213.5 MiB** on `c1e9d49a` and
 **14.2 MiB** on `74b6183e`, down **199.3 MiB (93.4%)**. It returned to
 roughly 15 MiB on pause in both builds. The four-process totals ended
