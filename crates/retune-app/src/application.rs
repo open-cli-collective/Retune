@@ -27,6 +27,10 @@ pub(crate) struct LibraryPlan {
 
 impl LibraryPlan {
     #[cfg(test)]
+    pub(crate) fn shares_source(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source, &other.source)
+    }
+    #[cfg(test)]
     pub(crate) fn uses_source_order(&self) -> bool {
         self.order.is_none()
     }

@@ -396,3 +396,23 @@ async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_posit
     assert_eq!(uris(&playing), uris(&native));
     assert_eq!(services.playback.queue().await.index(), Some(2));
 }
+
+#[tokio::test]
+async fn complete_library_lists_reuse_source_rows_after_a_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = library(50_001);
+    catalog.remove_uris(&["file:///missing/0.mp3".into()]);
+    let services = services(dir.path(), catalog);
+    let first = services.track_list(ListSource::Library).await.unwrap();
+    let second = services.track_list(ListSource::Library).await.unwrap();
+    let (Rows::Library(a), Rows::Library(b)) = (&first.rows, &second.rows) else {
+        panic!()
+    };
+    assert_eq!(first.len(), 50_000);
+    assert!(a.uses_source_order() && b.uses_source_order());
+    assert!(a.shares_source(b));
+    assert_eq!(
+        first.get(49_999).unwrap().uri,
+        second.get(49_999).unwrap().uri
+    );
+}

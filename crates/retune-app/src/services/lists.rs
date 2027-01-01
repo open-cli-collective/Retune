@@ -200,6 +200,7 @@ enum Rows {
     Playlist {
         queue: PlaylistQueue,
         rows: Vec<PlaylistEntry>,
+        order: Option<Vec<u32>>,
     },
 }
 
@@ -273,8 +274,8 @@ impl TrackList {
         }
         match &self.rows {
             Rows::Library(plan) => plan.source_row(index),
-            Rows::Playlist { queue, .. } => match &queue.positions {
-                Some(order) => order.get(index).copied(),
+            Rows::Playlist { order, .. } => match order {
+                Some(order) => order.get(index).map(|&row| row as usize),
                 None => Some(index),
             },
             Rows::Queue(_) => Some(index),
@@ -542,21 +543,26 @@ impl Services {
         })
     }
 
-    /// Keep the order in the queue used by play_list, including duplicate rows.
+    /// Keep a compact display order for play_list, including duplicate rows.
     pub async fn playlist_list(
         self: &Arc<Self>,
         id: String,
         sort: Sort,
     ) -> Result<TrackList, UserMessage> {
         let mut list = self.track_list(ListSource::Playlist(id)).await?;
-        let Rows::Playlist { queue, rows } = &mut list.rows else {
+        let Rows::Playlist {
+            queue,
+            rows,
+            order: display,
+        } = &mut list.rows
+        else {
             return Err("The playlist could not be read.".into());
         };
         if let Some(order) = self.sorted_positions(queue, sort).await? {
             if order.len() != rows.len() || order.iter().any(|&at| at as usize >= rows.len()) {
                 return Err("The playlist changed while sorting.".into());
             }
-            queue.positions = Some(order.into_iter().map(|at| at as usize).collect());
+            *display = Some(order);
         }
         Ok(list)
     }
@@ -686,7 +692,14 @@ impl Services {
                             .collect::<Option<_>>()
                             .ok_or("The playlist could not be read.")?;
                         let queue = reply.queue;
-                        Ok(TrackList::new(library, Rows::Playlist { queue, rows }))
+                        Ok(TrackList::new(
+                            library,
+                            Rows::Playlist {
+                                queue,
+                                rows,
+                                order: None,
+                            },
+                        ))
                     },
                 )
                 .await
@@ -741,7 +754,13 @@ impl Services {
                 return self.play_queued(queue.revision(), index).await;
             }
             Rows::Library(plan) => QueueRequest::Library(plan.queue()),
-            Rows::Playlist { queue, .. } => QueueRequest::Playlist(queue.clone()),
+            Rows::Playlist { queue, order, .. } => {
+                let mut queue = queue.clone();
+                queue.positions = order
+                    .as_ref()
+                    .map(|order| order.iter().map(|&at| at as usize).collect());
+                QueueRequest::Playlist(queue)
+            }
         };
         self.play(PlayRequest { queue, start }, None).await
     }
