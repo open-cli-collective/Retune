@@ -932,7 +932,10 @@ coordinates both paths and journal recovery under one reconciliation lock.
 The portable downloader owns incremental page checkpoints. Desktop supplies
 account identities, transport, storage and notifications.
 
-Desktop polls connected Last.fm accounts every five minutes. A new checkpoint
+The full player polls connected Last.fm accounts on the first shared 30-second
+maintenance boundary at least five minutes after the last poll. The catalog,
+playlist shadows and importer share a clock phase. Each worker waits independently
+so slow I/O cannot stall another worker or accumulate missed polls. A new checkpoint
 starts at activation, then new windows end ten minutes behind wall time to allow
 for submissions timestamped at playback start. Older offline submissions that
 arrive after their window closes can still be missed. Saved ranges retain their

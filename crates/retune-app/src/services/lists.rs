@@ -1,5 +1,6 @@
 //! Lists of tracks to show and to play from, the same for every source.
 use super::{views::validate_browse_input, Services};
+use crate::library::BrowseSnapshot;
 use crate::{
     library_view::{BrowseTracks, Projection, RatingView, SelectionDto, TrackView},
     message::UserMessage,
@@ -11,14 +12,10 @@ use crate::{
     track_order::{SortColumn, TrackSort},
     BrowseRequest,
 };
-use retune_core::model::{Library, SourceId, TrackId};
+use retune_core::model::{SourceId, TrackId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
-use std::{
-    collections::HashMap,
-    future::Future,
-    sync::{Arc, OnceLock},
-};
+use std::{future::Future, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListSource {
@@ -194,11 +191,9 @@ pub struct ListRow<'a> {
 /// A list as it was when it was read. Reading a row copies nothing, so a
 /// frontend can keep the list and only ask for the rows in view.
 pub struct TrackList {
-    library: Arc<Library>,
+    snapshot: BrowseSnapshot,
     rows: Rows,
     duration_secs: u64,
-    /// Only made when queue rows are read.
-    positions: OnceLock<HashMap<u64, usize>>,
 }
 
 enum Rows {
@@ -227,8 +222,8 @@ struct Outside {
 }
 
 impl TrackList {
-    fn new(library: Arc<Library>, rows: Rows) -> Self {
-        let position = |&position: &usize| library.tracks()[position].duration.as_secs();
+    fn new(snapshot: BrowseSnapshot, rows: Rows) -> Self {
+        let position = |&position: &usize| snapshot.library().tracks()[position].duration.as_secs();
         let duration_secs = match &rows {
             Rows::Queue(queue) => queue.duration_secs(),
             Rows::Library { positions, .. } => positions.iter().map(position).sum(),
@@ -241,10 +236,9 @@ impl TrackList {
                 .sum(),
         };
         Self {
-            library,
+            snapshot,
             rows,
             duration_secs,
-            positions: OnceLock::new(),
         }
     }
 
@@ -278,10 +272,9 @@ impl TrackList {
             Rows::Queue(queue) => queue.get(index).map(|track| ListRow {
                 // A queue numbers tracks outside the library too.
                 id: Some(track.id).filter(|id| {
-                    let positions = self.positions.get_or_init(|| positions(&self.library));
-                    positions
-                        .get(id)
-                        .is_some_and(|&row| self.library.tracks()[row].uri == track.uri)
+                    self.snapshot
+                        .visible_position(*id)
+                        .is_some_and(|row| self.snapshot.library().tracks()[row].uri == track.uri)
                 }),
                 uri: &track.uri,
                 name: &track.name,
@@ -317,7 +310,7 @@ impl TrackList {
     }
 
     fn library_row(&self, position: usize) -> ListRow<'_> {
-        let track = &self.library.tracks()[position];
+        let track = &self.snapshot.library().tracks()[position];
         ListRow {
             id: Some(track.id.0),
             uri: &track.uri,
@@ -330,27 +323,18 @@ impl TrackList {
     }
 }
 
-/// Looking up many tracks one by one can scan the library for each.
-fn positions(library: &Library) -> HashMap<u64, usize> {
-    let ids = library.tracks().iter().map(|track| track.id.0);
-    ids.enumerate().map(|(row, id)| (id, row)).collect()
-}
-
-fn resources(library: &Library, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackResource>, String> {
+fn resources(
+    snapshot: &BrowseSnapshot,
+    tracks: Vec<TrackRef>,
+) -> Result<Vec<PlaybackResource>, String> {
+    let library = snapshot.library();
     // One track is found soonest by looking for it. Many need an index.
     let many = tracks.len() > 1;
-    let any = |uri: bool| {
-        many && tracks
-            .iter()
-            .any(|track| matches!(track, TrackRef::Uri(_)) == uri)
-    };
-    let by_uri = any(true).then(|| library.tracks_by_uri());
-    let by_id = any(false).then(|| positions(library));
     let resource = |(index, track): (usize, TrackRef)| match track {
         TrackRef::Id(id) => {
-            let row = by_id.as_ref().and_then(|rows| rows.get(&id));
+            let row = many.then(|| snapshot.visible_position(id)).flatten();
             // The library also knows the IDs that tracks had before a merge.
-            row.and_then(|&row| library.tracks().get(row))
+            row.and_then(|row| library.tracks().get(row))
                 .or_else(|| library.get(TrackId(id)))
                 .map(|track| PlaybackResource {
                     id,
@@ -359,9 +343,10 @@ fn resources(library: &Library, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackRes
                 .ok_or_else(|| format!("unknown track id {id}"))
         }
         TrackRef::Uri(uri) => {
-            let track = match &by_uri {
-                Some(tracks) => tracks.get(uri.as_str()).copied(),
-                None => library.get_by_uri(&uri),
+            let track = if many {
+                snapshot.resolved_track(&uri)
+            } else {
+                snapshot.play_position(&uri).map(|at| &library.tracks()[at])
             };
             let id = track.map_or(OUTSIDE_LIBRARY + index as u64, |track| track.id.0);
             Ok(PlaybackResource { id, uri })
@@ -635,7 +620,7 @@ impl Services {
     }
 
     async fn resources(&self, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackResource>, String> {
-        let library = self.library.read_snapshot();
+        let library = self.library.browse_snapshot(None);
         crate::tasks::spawn_blocking(move || resources(&library, tracks))
             .await
             .map_err(|error| error.to_string())?
@@ -647,7 +632,7 @@ impl Services {
     ) -> Result<TrackList, UserMessage> {
         match source {
             ListSource::Queue => {
-                let library = self.library.read_snapshot();
+                let library = self.library.browse_snapshot(None);
                 let queue = self.playback.queue().await;
                 Ok(TrackList::new(library, Rows::Queue(queue)))
             }
@@ -665,10 +650,9 @@ impl Services {
                     None,
                     |_| {},
                     |reply| {
-                        let library = reply.library;
-                        let positions = positions(&library);
+                        let library = reply.snapshot.pinned();
                         let known =
-                            |id: u64| positions.get(&id).copied().map(PlaylistEntry::Library);
+                            |id: u64| library.visible_position(id).map(PlaylistEntry::Library);
                         let row = |row: PlaylistRow<'_>| match row {
                             PlaylistRow::Catalog(id) => known(id),
                             PlaylistRow::Full(track) => track.id.and_then(known),
@@ -698,7 +682,6 @@ impl Services {
 
     fn all_music(&self) -> Result<TrackList, String> {
         let snapshot = self.library.browse_snapshot(None);
-        let library = snapshot.shared_library();
         let reply =
             self.application
                 .inspect(&snapshot, BrowseRequest::default(), SelectionDto::default());
@@ -709,13 +692,13 @@ impl Services {
         else {
             return Err("The library is unavailable.".into());
         };
-        let stored = positions(&library);
+
         let positions = rows
             .ids()
-            .filter_map(|id| stored.get(&id).copied())
+            .filter_map(|id| snapshot.visible_position(id))
             .collect();
         Ok(TrackList::new(
-            library,
+            snapshot,
             Rows::Library {
                 revision,
                 positions,

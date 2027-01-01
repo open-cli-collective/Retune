@@ -23,18 +23,47 @@ use std::{
     time::Duration,
 };
 
+/// One phase for discretionary work. Each worker keeps its own timer so a
+/// stalled provider never blocks persistence or wakes unrelated workers.
+#[derive(Clone, Copy)]
+pub(super) struct Cadence(tokio::time::Instant);
+
+const STEP: Duration = Duration::from_secs(30);
+
+impl Cadence {
+    fn new() -> Self {
+        Self(tokio::time::Instant::now())
+    }
+
+    fn deadline(self, earliest: tokio::time::Instant) -> tokio::time::Instant {
+        let elapsed = earliest.duration_since(self.0);
+        let lower =
+            self.0 + Duration::from_secs(elapsed.as_secs() / STEP.as_secs() * STEP.as_secs());
+        if lower < earliest {
+            lower + STEP
+        } else {
+            lower
+        }
+    }
+
+    pub(super) async fn after(self, delay: Duration) {
+        tokio::time::sleep_until(self.deadline(tokio::time::Instant::now() + delay)).await;
+    }
+}
+
 const CHECKPOINT_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECKPOINT_POLL: Duration = Duration::from_secs(15 * 60);
 
 // A slow refresh must not queue more ticks or block catalog maintenance.
 async fn schedule_shadows<F: std::future::Future<Output = ()>>(
+    cadence: Cadence,
     mut authorized: tokio::sync::watch::Receiver<bool>,
     mut check: impl FnMut() -> F,
 ) {
     while authorized.wait_for(|ready| *ready).await.is_ok() {
         check().await;
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(15 * 60)) => {},
+            _ = cadence.after(Duration::from_secs(15 * 60)) => {},
             change = authorized.changed() => if change.is_err() { return },
         }
     }
@@ -93,14 +122,20 @@ impl Services {
                 self.notify_error(MessageCode::PlaybackNotResumed { cause });
             }
         }
+        let cadence = Cadence::new();
         let mut tasks = vec![
-            crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration, background)),
-            crate::tasks::spawn(Arc::clone(self).start_lastfm(background)),
+            crate::tasks::spawn(Arc::clone(self).keep_catalog(
+                boot.catalog_hydration,
+                background,
+                cadence,
+            )),
+            crate::tasks::spawn(Arc::clone(self).start_lastfm(background, cadence)),
             self.start_playback(boot.playback_worker),
         ];
         if background == Background::Full {
             let player = Arc::clone(self);
             tasks.push(crate::tasks::spawn(schedule_shadows(
+                cadence,
                 self.shadow_authorized.subscribe(),
                 move || {
                     let player = Arc::clone(&player);
@@ -164,6 +199,7 @@ impl Services {
         self: Arc<Self>,
         hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
         background: Background,
+        cadence: Cadence,
     ) {
         match hydration.await {
             Ok(Ok(true)) => {
@@ -182,9 +218,11 @@ impl Services {
             }
         }
         self.hydration_done();
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        let mut interval = tokio::time::interval_at(
+            cadence.deadline(tokio::time::Instant::now().max(cadence.0 + STEP)),
+            STEP,
+        );
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
         // Reuse the catalog worker and its wakeups. The first check is after
         // startup, so a long-closed player can catch up without slowing launch.
         let mut next_check = tokio::time::Instant::now();
@@ -229,7 +267,7 @@ impl Services {
         }
     }
 
-    async fn start_lastfm(self: Arc<Self>, background: Background) {
+    async fn start_lastfm(self: Arc<Self>, background: Background, cadence: Cadence) {
         let enabled = self.settings.shared().lastfm_scrobbling;
         let (lastfm_result, import_result) =
             tokio::join!(self.lastfm.hydrate(), self.lastfm_import.hydrate());
@@ -257,7 +295,7 @@ impl Services {
                 let _ = self.sync_plays().await;
             }
             if lastfm_result.is_ok() {
-                self.poll_plays().await;
+                self.poll_plays(cadence).await;
             }
         }
     }
@@ -559,11 +597,31 @@ mod tests {
     use retune_core::model::Library;
     use retune_spotify::client::Track as SpotifyTrack;
 
+    #[test]
+    fn staggered_workers_share_deadlines_without_shortening_backoff() {
+        use std::collections::BTreeSet;
+        let grid = Cadence::new();
+        let mut original = BTreeSet::new();
+        let mut aligned = BTreeSet::new();
+        for (offset, period) in [(1, 30), (2, 300), (3, 900)] {
+            for n in 1..=3600 / period {
+                let earliest =
+                    grid.0 + Duration::from_secs(n * period) + Duration::from_millis(offset);
+                let due = grid.deadline(earliest);
+                assert!(due >= earliest && due - earliest < STEP);
+                assert_eq!(grid.deadline(due), due);
+                original.insert(earliest);
+                aligned.insert(due);
+            }
+        }
+        assert_eq!((original.len(), aligned.len()), (136, 120));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn shadow_checks_park_until_authorized_and_resume_immediately() {
         let (ready, rx) = tokio::sync::watch::channel(false);
         let (tx, mut checks) = tokio::sync::mpsc::unbounded_channel();
-        let worker = tokio::spawn(schedule_shadows(rx, move || {
+        let worker = tokio::spawn(schedule_shadows(Cadence::new(), rx, move || {
             tx.send(()).unwrap();
             std::future::ready(())
         }));
@@ -1017,14 +1075,14 @@ mod tests {
             .unwrap();
 
         Arc::clone(&services)
-            .start_lastfm(Background::OnDemand)
+            .start_lastfm(Background::OnDemand, Cadence::new())
             .await;
         assert!(lastfm.state().await.connected);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(network.requests().is_empty());
 
         network.queue_network_failure();
-        let full = tokio::spawn(services.start_lastfm(Background::Full));
+        let full = tokio::spawn(services.start_lastfm(Background::Full, Cadence::new()));
         tokio::time::timeout(Duration::from_secs(5), async {
             while network.requests().is_empty() {
                 tokio::time::sleep(Duration::from_millis(5)).await;

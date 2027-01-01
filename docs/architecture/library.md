@@ -764,3 +764,9 @@ the name after a case-insensitive leading `The` plus whitespace. Display names,
 selection identities, the narrowest selected facet's group order, disc/track
 order, and canonical playlist order remain intact. Keyboard navigation and
 prefix search use the same sorted browser values as the rendered columns.
+
+Native lists pin the same catalog indexes as their browse snapshot. An exact ID
+first checks its storage slot. A miss builds one shared map of displaced IDs,
+which survives overlay edits and expires with its catalog. Resource batches
+resolve merged URIs through the shared URI index while retaining the requested
+provider URI. Single cold URI requests avoid building that index.

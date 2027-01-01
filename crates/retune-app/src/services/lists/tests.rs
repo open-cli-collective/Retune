@@ -3,7 +3,7 @@ use crate::{
     api::{AppEvent, PlayerStateEvent},
     services::player::Player,
 };
-use retune_core::model::NewTrack;
+use retune_core::model::{Library, NewTrack};
 use std::time::Duration;
 
 fn services(dir: &std::path::Path, library: Library) -> Arc<Services> {
@@ -142,13 +142,17 @@ fn many_tracks_are_found_like_one() {
     let track = &library.tracks()[2];
     let (id, uri) = (track.id.0, track.uri.clone());
     let far = "spotify:track:far".to_owned();
+    let library = crate::library::LibrarySession::new(library).browse_snapshot(None);
     let found = |tracks| resources(&library, tracks).unwrap();
+    found(vec![TrackRef::Uri(uri.clone())]);
+    assert!(!library.has_uri_index());
     let rows = found(vec![
         TrackRef::Uri(far.clone()),
         TrackRef::Uri(uri.clone()),
         TrackRef::Id(id),
         TrackRef::Uri(far.clone()),
     ]);
+    assert!(library.has_uri_index());
     let rows: Vec<_> = rows.into_iter().map(|row| (row.id, row.uri)).collect();
     let expected = [
         (OUTSIDE_LIBRARY, far.clone()),

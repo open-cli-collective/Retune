@@ -1,7 +1,7 @@
 //! Published catalog, lazy URI lookup and bounded overlay history.
 use retune_core::model::{AlbumKey, Library, Rating, TrackRecord, TrackState};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     hash::{BuildHasher, RandomState},
     sync::{Arc, OnceLock},
 };
@@ -92,6 +92,7 @@ impl UriIndex {
 struct CatalogIndexes {
     identity: crate::SessionId,
     uris: OnceLock<UriIndex>,
+    displaced: OnceLock<HashMap<u64, usize>>,
     playlist: crate::playlists::PlaylistPositions,
 }
 type UriPositions = Arc<CatalogIndexes>;
@@ -150,6 +151,41 @@ impl BrowseSnapshot {
     }
     pub fn shared_library(&self) -> Arc<Library> {
         Arc::clone(&self.library)
+    }
+
+    /// Exact visible IDs only. Dense catalogs need no allocation. After a
+    /// removal, index just the displaced IDs once for all readers.
+    pub(crate) fn visible_position(&self, id: u64) -> Option<usize> {
+        let tracks = self.library.tracks();
+        if let Some(row) = usize::try_from(id)
+            .ok()
+            .filter(|&row| tracks.get(row).is_some_and(|track| track.id.0 == id))
+        {
+            return Some(row);
+        }
+        self.positions
+            .displaced
+            .get_or_init(|| {
+                tracks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, track)| {
+                        (track.id.0 != row as u64).then_some((track.id.0, row))
+                    })
+                    .collect()
+            })
+            .get(&id)
+            .copied()
+    }
+
+    pub(crate) fn pinned(&self) -> Self {
+        Self {
+            library: self.shared_library(),
+            positions: self.positions.clone(),
+            metadata: self.metadata,
+            stats: self.stats,
+            changed: None,
+        }
     }
 
     pub(crate) fn playlist_positions(&self) -> &crate::playlists::PlaylistPositions {
@@ -299,6 +335,29 @@ mod tests {
         }));
         library
     }
+    #[test]
+    fn exact_positions_allocate_only_for_displaced_ids_and_follow_the_snapshot() {
+        let mut library = fixture();
+        let mut session = LibrarySession::new(library.clone());
+        let dense = session.browse_snapshot(None);
+        for (i, track) in library.tracks().iter().enumerate() {
+            assert_eq!(dense.visible_position(track.id.0), Some(i));
+        }
+        assert!(dense.positions.displaced.get().is_none());
+        let removed = library.tracks()[127].uri.clone();
+        library.remove_uris(&[removed]);
+        session.replace(library);
+        let sparse = session.browse_snapshot(None);
+        assert_eq!(sparse.visible_position(128), Some(127));
+        assert_eq!(sparse.visible_position(127), None);
+        assert_eq!(sparse.visible_position(u64::MAX), None);
+        assert_eq!(sparse.positions.displaced.get().unwrap().len(), 1);
+        let again = session.browse_snapshot(None);
+        assert!(Arc::ptr_eq(&sparse.positions, &again.positions));
+        assert_eq!(again.visible_position(128), Some(127));
+        assert_eq!(dense.visible_position(128), Some(128));
+    }
+
     #[test]
     fn detached_library_cannot_replace_a_snapshots_catalog() {
         let session = LibrarySession::new(fixture());

@@ -488,8 +488,8 @@ results after disconnect or account changes. Web API sync preserves same-account
 shadows even when omitted upstream and cannot overwrite their native revision
 or counts. List/track commands hide or reject shadows from another account.
 
-The full player checks on playback authorization and 15 minutes after each
-check completes. It parks while disconnected and skips provider work when
+The full player checks on playback authorization and on the first shared 30-second
+maintenance boundary at least 15 minutes after each check completes. It parks while disconnected and skips provider work when
 nothing is due. The window still checks when opening a shadow. Snapshots
 become due after six hours, with 15-minute backoff after failure; a manual
 Refresh bypasses that age check. Shadow fetches run one at a time under their
