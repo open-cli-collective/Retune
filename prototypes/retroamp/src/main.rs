@@ -67,6 +67,7 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
             open_url: Arc::new(move |url| send_url(Message::OpenUrl(url.into()))),
         },
     )?;
+    services.release_browse_caches();
     Ok((services, messages))
 }
 

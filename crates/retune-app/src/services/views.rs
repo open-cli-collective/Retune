@@ -117,6 +117,18 @@ pub struct KnownView {
 }
 
 impl Services {
+    /// Call on memory pressure or when no window needs the startup snapshot.
+    /// Search and text ranks rebuild on demand. Playback handles stay valid.
+    pub fn release_browse_caches(&self) {
+        let first = self
+            .first_view
+            .lock()
+            .expect("first view mutex poisoned")
+            .take();
+        drop(first);
+        self.application.release_browse_caches();
+    }
+
     /// Starts on the unfiltered music view, for a frontend whose first
     /// `window_view` asks for it.
     pub fn prepare_first_view(&self) {

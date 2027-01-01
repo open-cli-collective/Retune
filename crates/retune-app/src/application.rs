@@ -155,6 +155,10 @@ impl InitialMusic {
 }
 
 impl Application {
+    pub(crate) fn release_browse_caches(&self) {
+        crate::browse::release_caches(&self.session);
+    }
+
     pub fn with_initial_music(snapshot: BrowseSnapshot, sort: TrackSort) -> (Self, InitialMusic) {
         let mut session = BrowseSession::default();
         session.version_for(&snapshot, SourceId::Music);

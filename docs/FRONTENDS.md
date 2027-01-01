@@ -44,6 +44,11 @@ Things to know:
 - Retune reads no more requests while 256 are running or have a reply that waits
   to be read. Not even `pause` gets through then, so keep reading the output
   while you send requests. After a minute without progress it quits. Of these, 64 can be `waitUntilIdle`. More of them fail.
+- Each connection prepares at most two full list replies at once across
+  `listTracks`, `listPlaylistTracks`, `getQueue` and `listNames`. Later ones
+  wait for a write to finish before reading their snapshot. Other requests
+  can still run within the overall limit. Wait for the reply before making
+  a change if you need a listing of the state before that change.
 - Every request needs `"jsonrpc":"2.0"`. An `id` is a string or a number. A
   request without one gets no reply. Batches are not supported.
 - An action that has nothing to tell replies `null`.
@@ -83,6 +88,25 @@ use retune_app::{
 4. Every action is a method of `Services`. `Services::request` takes a `Request`
    value instead, for frontends that receive them from elsewhere.
 5. `Services::shutdown` saves everything before the program ends.
+
+### Sharing one running application
+
+Open and start once. Give each trusted in-process client a clone of the same
+`Arc<Services>`. Each calls `subscribe_events()` before reading its first
+snapshot, then awaits `next()` on its own cursor. Refresh affected views on
+`ClientUpdate::Event`. On `Missed`, subscribe again before reloading state
+so older buffered events cannot replace the new snapshot. One shared history
+holds at most 64 events. Dropping a receiver detaches just that observer.
+
+Keep one owner for prompts, URLs, background work and shutdown. Playback,
+settings and import decisions are shared. The receiver observes changes and
+does not hold the data folder open. This needs no listener or extra process.
+
+Call `Services::release_browse_caches` after opening if you never use the
+startup window projection, as the CLI and Retroamp do. The host can also call
+it under memory pressure. This drops the reserved snapshot, search history,
+search index and text ranks. Active readers can finish and playback orders
+remain valid. The next search or text sort may have to rebuild its index.
 
 With the feature `media-keys`, `api::MediaKeys` connects the media keys of the
 computer and shows the track in its Now Playing panel. Make one on the main

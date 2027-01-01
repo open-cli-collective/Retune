@@ -1426,6 +1426,18 @@ Work counts follow the previous full-page and per-occurrence paths and the new n
 
 The deterministic payload test compares open with current on separate cold projections of the same synthetic queue. Both return the same selected batch and neighbors. The smaller response is for clients that only show one batch. Poll counts come from the 50 ms loop and its event-driven replacement. A paused-clock regression covers handoff and a short job entirely inside the grace period.
 
+### [#263](https://github.com/open-cli-collective/Retune/pull/263) · Sharing the running app and limiting retained work
+
+| Resource or operation | Before | After |
+| --- | ---: | ---: |
+| Generic JSON trees built for a successful RPC result and envelope | 2 | 0 |
+| 4,000-track queue, temporary collected row storage on this Mac | 384,000 B | 0 B |
+| Full list replies per stalled connection, upper bound | 256 | 2 |
+| Reserved first-window snapshots in CLI and Retroamp per open | 1 | 0 retained |
+| Candidate positions in the cache release fixture | 4,000 | 0 |
+
+The queue test at `81f3ded0` measured 4,000 × 96 bytes of row storage on this Mac, excluding spare capacity, the final output string and all other allocations. The list limit covers listTracks, listPlaylistTracks, getQueue and listNames. A blocked writer test puts getPlayer ahead of the waiting third list. The cache test checks handle lifetime and identical results after rebuilding. A two-client test delivers all 80 updates to one reader and reports 16 missed to the other with a shared 64-event history. These are resource counts and limits. The machine was busy with other builds, so no wall-clock or RSS claims.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.

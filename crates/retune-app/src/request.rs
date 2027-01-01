@@ -25,6 +25,20 @@ pub enum Progress {
     Albums(Vec<SearchAlbum>),
 }
 
+/// Keep the typed result until the caller chooses its representation.
+pub(crate) trait ReplyEncoder {
+    type Output;
+    fn encode<T: Serialize>(self, result: T) -> serde_json::Result<Self::Output>;
+}
+
+struct AsValue;
+impl ReplyEncoder for AsValue {
+    type Output = Value;
+    fn encode<T: Serialize>(self, result: T) -> serde_json::Result<Value> {
+        serde_json::to_value(result)
+    }
+}
+
 macro_rules! requests {
     (|$services:ident, $progress:ident| $(
         $(#[doc = $doc:literal])+
@@ -45,13 +59,22 @@ macro_rules! requests {
                 request: Request,
                 $progress: OnProgress<'_>,
             ) -> Result<Value, UserMessage> {
+                self.request_with(request, $progress, AsValue).await
+            }
+
+            pub(crate) async fn request_with<E: ReplyEncoder>(
+                self: &Arc<Self>,
+                request: Request,
+                $progress: OnProgress<'_>,
+                encoder: E,
+            ) -> Result<E::Output, UserMessage> {
                 let $services = self;
                 match request {
                     $(Request::$name { $($field),* } => {
                         // Boxed, so that waiting takes no more room than the
                         // one request that is running.
                         let reply: Result<$reply, UserMessage> = Box::pin(async { $run }).await;
-                        serde_json::to_value(reply?).map_err(|error| error.to_string().into())
+                        encoder.encode(reply?).map_err(|error| error.to_string().into())
                     })+
                 }
             }

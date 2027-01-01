@@ -37,9 +37,17 @@ const MAX_REQUESTS: usize = 256;
 /// so they must leave room for others, such as `stop`.
 const MAX_WAITS: usize = 64;
 
+/// One full list in the writer and one being prepared or queued.
+const MAX_LISTS: usize = 2;
+
+struct ReplyPlace {
+    _request: OwnedSemaphorePermit,
+    _list: Option<OwnedSemaphorePermit>,
+}
+
 enum Line {
     /// A reply holds its place among the `MAX_REQUESTS` until it is written.
-    Text(String, Option<OwnedSemaphorePermit>),
+    Text(String, Option<ReplyPlace>),
     /// Everything before this was written.
     Flush(oneshot::Sender<()>),
 }
@@ -199,6 +207,7 @@ pub async fn serve(
     });
     let places = Arc::new(Semaphore::new(MAX_REQUESTS));
     let waits = Semaphore::new(MAX_WAITS);
+    let lists = Arc::new(Semaphore::new(MAX_LISTS));
     let mut running: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
     loop {
         let next = async {
@@ -223,7 +232,7 @@ pub async fn serve(
                 // Requests start in the order they arrive, but a slow one does
                 // not hold up the next. Without `unconstrained`, Tokio at times
                 // interrupts one that is not slow, and the next overtakes it.
-                let work = answer(services, output, line, place, &waits);
+                let work = answer(services, output, line, place, &waits, &lists);
                 let mut work = tokio::task::unconstrained(work).boxed();
                 if poll!(work.as_mut()).is_pending() {
                     running.push(work);
@@ -241,28 +250,77 @@ pub async fn serve(
     Ok(())
 }
 
+struct WireReply<'a>(Option<&'a Value>);
+
+impl crate::request::ReplyEncoder for WireReply<'_> {
+    type Output = Option<String>;
+
+    fn encode<T: serde::Serialize>(self, result: T) -> serde_json::Result<Self::Output> {
+        #[derive(serde::Serialize)]
+        struct Success<'a, T> {
+            id: &'a Value,
+            jsonrpc: &'static str,
+            result: T,
+        }
+        self.0
+            .map(|id| {
+                serde_json::to_string(&Success {
+                    id,
+                    jsonrpc: "2.0",
+                    result,
+                })
+            })
+            .transpose()
+    }
+}
+
 async fn answer(
     services: &Arc<Services>,
     output: &Output,
     line: String,
     place: OwnedSemaphorePermit,
     waits: &Semaphore,
+    lists: &Arc<Semaphore>,
 ) {
+    let mut place = ReplyPlace {
+        _request: place,
+        _list: None,
+    };
     let reply = match read(&line) {
         Err(reply) => reply,
         Ok((id, request)) => {
+            // Leave control requests independent. Acquire before reading
+            // a snapshot and keep the permit through the writer's flush.
+            if matches!(
+                request,
+                Request::ListTracks { .. }
+                    | Request::ListPlaylistTracks { .. }
+                    | Request::GetQueue {}
+                    | Request::ListNames {}
+            ) {
+                place._list = Some(
+                    Arc::clone(lists)
+                        .acquire_owned()
+                        .await
+                        .expect("never closed"),
+                );
+            }
             let progress = |progress| {
                 output.notify("progress", json!({ "id": id, "progress": progress }));
             };
             let is_wait = matches!(request, Request::WaitUntilIdle {});
             let result = match is_wait.then(|| waits.try_acquire()) {
                 Some(Err(_)) => Err("Too many requests wait for playback to end.".into()),
-                _wait => services.request(request, &progress).await,
+                _wait => {
+                    services
+                        .request_with(request, &progress, WireReply(id.as_ref()))
+                        .await
+                }
             };
-            id.as_ref().map(|id| match result {
-                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
-                Err(error) => refusal(id, &error),
-            })
+            match result {
+                Ok(reply) => reply,
+                Err(error) => id.as_ref().map(|id| refusal(id, &error)),
+            }
         }
     };
     if let Some(reply) = reply {
@@ -275,6 +333,21 @@ async fn answer(
 mod tests {
     use super::*;
     use std::sync::mpsc as std_mpsc;
+
+    #[test]
+    fn direct_replies_preserve_json_and_omit_notifications() {
+        use crate::request::ReplyEncoder;
+        let names: Vec<_> = (0..4000).map(|i| format!("Björk \"{i}\"\n")).collect();
+        for id in [Value::Null, json!("a"), json!(42)] {
+            let old = serde_json::to_value(&names).unwrap();
+            let expected = json!({"id": id,"jsonrpc":"2.0","result":old});
+            let text = WireReply(Some(&id)).encode(&names).unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+        }
+        // A map with array keys would fail if serialization ran.
+        let invalid = std::collections::BTreeMap::from([([1, 2], true)]);
+        assert!(WireReply(None).encode(invalid).unwrap().is_none());
+    }
 
     #[test]
     fn mistakes_name_their_request_when_it_has_an_id() {
@@ -394,6 +467,86 @@ mod tests {
 
     fn line(id: usize, method: &str) -> String {
         json!({ "jsonrpc": "2.0", "id": id, "method": method }).to_string() + "\n"
+    }
+
+    #[test]
+    fn independent_clients_share_events_and_can_fall_behind_or_leave() {
+        use crate::api::ClientUpdate;
+        let (_data, services) = open();
+        crate::tasks::block_on(async {
+            let mut a = services.subscribe_events();
+            let mut b = services.subscribe_events();
+            services.emit(AppEvent::LibraryChanged).unwrap();
+            let Some(ClientUpdate::Event(first)) = a.next().await else {
+                panic!()
+            };
+            let Some(ClientUpdate::Event(second)) = b.next().await else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(&first, &second));
+            for revision in 0..80 {
+                services
+                    .emit(AppEvent::ImportReviewCommitted { revision })
+                    .unwrap();
+                let Some(ClientUpdate::Event(event)) = a.next().await else {
+                    panic!()
+                };
+                assert!(
+                    matches!(*event, AppEvent::ImportReviewCommitted {revision: r} if r == revision)
+                );
+            }
+            assert!(matches!(b.next().await, Some(ClientUpdate::Missed(16))));
+            drop(b);
+            services.emit(AppEvent::PlaylistsChanged).unwrap();
+            drop(services);
+            assert!(
+                matches!(a.next().await, Some(ClientUpdate::Event(e)) if matches!(*e, AppEvent::PlaylistsChanged))
+            );
+            assert!(a.next().await.is_none());
+        });
+    }
+
+    #[test]
+    fn list_replies_hold_their_budget_until_written() {
+        let (_data, services) = open();
+        let (allow, allowed) = std_mpsc::channel();
+        let (send, written) = std_mpsc::channel();
+        let output = Output::new(Slow(allowed, send));
+        let lists = Arc::new(Semaphore::new(MAX_LISTS));
+        let waits = Semaphore::new(MAX_WAITS);
+        let places = Arc::new(Semaphore::new(MAX_REQUESTS));
+        let request = |id, method| {
+            answer(
+                &services,
+                &output,
+                line(id, method),
+                places.clone().try_acquire_owned().unwrap(),
+                &waits,
+                &lists,
+            )
+        };
+        crate::tasks::block_on(async {
+            request(1, "listTracks").await;
+            request(2, "listNames").await;
+            assert_eq!(lists.available_permits(), 0);
+            let third = request(3, "getQueue");
+            tokio::pin!(third);
+            assert!(poll!(&mut third).is_pending());
+            request(4, "getPlayer").await;
+            allow.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), third)
+                .await
+                .unwrap();
+            for _ in 0..3 {
+                allow.send(()).unwrap();
+            }
+            output.finish().await;
+        });
+        for id in [1, 2, 4, 3] {
+            let text = written.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["id"], id);
+        }
+        assert_eq!(lists.available_permits(), MAX_LISTS);
     }
 
     #[test]

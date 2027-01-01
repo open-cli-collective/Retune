@@ -58,6 +58,7 @@ fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), UserMessa
         host(program.clone(), Arc::clone(&loaded)),
     )
     .map_err(|error| error.to_string())?;
+    services.release_browse_caches();
     tasks::block_on(async {
         services.start(Background::OnDemand);
         services.ready().await;

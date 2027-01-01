@@ -37,6 +37,28 @@ fn uris(list: &TrackList) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn streamed_queue_matches_the_collected_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let music = services.track_list(ListSource::Library).await.unwrap();
+    services.play_list(&music, Some(13)).await.unwrap();
+    let queue = Queue(services.track_list(ListSource::Queue).await.unwrap());
+    let rows: Vec<_> = (0..queue.0.len()).filter_map(|i| queue.0.get(i)).collect();
+    assert_eq!(rows.len(), 4000);
+    eprintln!("collected bytes {}", std::mem::size_of_val(rows.as_slice()));
+    let expected =
+        serde_json::json!({"index":13, "revision":queue.0.queue_revision(), "tracks":rows});
+    let text = serde_json::to_string(&queue).unwrap();
+    let actual = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    assert_eq!(actual["index"], expected["index"]);
+    assert_eq!(actual["revision"], expected["revision"]);
+    assert_eq!(actual["tracks"].as_array().unwrap().len(), rows.len());
+    for i in 0..rows.len() {
+        assert_eq!(actual["tracks"][i], expected["tracks"][i]);
+    }
+}
+
+#[tokio::test]
 async fn every_list_plays_the_row_it_shows() {
     let dir = tempfile::tempdir().unwrap();
     let services = services(dir.path(), library(20));

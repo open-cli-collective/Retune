@@ -994,7 +994,8 @@ quiet, including jobs that begin and end between observations. The wait is
 for worker completion. It does not replace the durability gates or exit flush.
 
 The `current` queue request shares the sidebar's eligibility, search, ordering,
-cursor and cooldown projection. It returns only the selected item and cursor.
+cursor and cooldown projection. It returns the queue revision, a cursor
+and at most one selected item.
 It omits index, matches and patch arrays, including on a cold read. Moving
 between rows alone preserves the sidebar revision. The request can also be
 used as the validated follow-up view on a coordinated review decision.
