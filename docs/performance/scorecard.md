@@ -1436,7 +1436,7 @@ The deterministic payload test compares open with current on separate cold proje
 | Reserved first-window snapshots in CLI and Retroamp per open | 1 | 0 retained |
 | Candidate positions in the cache release fixture | 4,000 | 0 |
 
-The queue test measures 4,000 × 96 bytes of row storage, excluding spare capacity, the final output string and all other allocations. The list limit covers listTracks, listPlaylistTracks, getQueue and listNames. A blocked writer test puts getPlayer ahead of the waiting third list. The cache test checks handle lifetime and identical results after rebuilding. A two-client test delivers all 80 updates to one reader and reports 16 missed to the other with a shared 64-event history. These are resource counts and limits. The machine was busy with other builds, so no wall-clock or RSS claims.
+The queue test at `81f3ded0` measured 4,000 × 96 bytes of row storage on this Mac, excluding spare capacity, the final output string and all other allocations. The list limit covers listTracks, listPlaylistTracks, getQueue and listNames. A blocked writer test puts getPlayer ahead of the waiting third list. The cache test checks handle lifetime and identical results after rebuilding. A two-client test delivers all 80 updates to one reader and reports 16 missed to the other with a shared 64-event history. These are resource counts and limits. The machine was busy with other builds, so no wall-clock or RSS claims.
 
 ## Updating this record
 
