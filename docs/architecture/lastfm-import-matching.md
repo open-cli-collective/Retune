@@ -965,3 +965,9 @@ permissions. Missing, stale or damaged data falls back to normal clustering.
 A failed cache write never invalidates a committed review.
 Track changes within one release reuse the previous disk snapshot. A change
 to a second group or the set of group labels refreshes it.
+
+The desktop shares a speculative advance for Ignore and Archive. Pending
+overlays never become a confirmed patch base. A rejected write drops its
+overlay even if recovery also fails. A lone reply can replace the confirmed
+queue only while the view and base still match. Overlapping decisions
+reopen once after the final acknowledgment and never replay a write.

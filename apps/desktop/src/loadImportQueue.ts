@@ -40,6 +40,14 @@ function navigationEntry(entry: QueueEntry, rank: number): ImportQueueItem {
   }
 }
 
+// A response can only patch the exact array and filter that requested it.
+export function reconcileReview(previous: ImportQueueItem[], request: OpenQueue, window: QueueWindow) {
+  const base = queueSnapshotOf(previous)
+  if (!base || base.revision !== request.base || base.sort !== request.sort ||
+      base.query !== request.query || base.states !== request.states) throw queueExpired()
+  return window.patch ? applyPatch(previous, base, window, request) : navigation(window, request)
+}
+
 function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   const patch = window.patch
   if (!patch || patch.base !== base.revision) throw queueExpired()

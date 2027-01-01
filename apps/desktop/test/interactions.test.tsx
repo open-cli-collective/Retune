@@ -1485,6 +1485,63 @@ describe('mounted native interaction boundaries', () => {
     expect([...view.querySelector<HTMLSelectElement>('select[aria-label="Queue view"]')!.options].find((option) => option.value === 'archives')?.textContent).toBe('Archives (0)')
   })
 
+  it.each(['Archive Batch', 'Ignore batch'])('reconciles %s from the saved review without extra reads', async button => {
+    const { state, queue, pages } = importerFixtures()
+    const save = deferred<void>()
+    const archive = button === 'Archive Batch'
+    let saved = false
+    const window = () => ({
+      revision: saved ? 2 : 1, index: saved ? [[2, 1], [1, 3, 0, 0, archive ? null : 'ignored-album', archive, false]] : [[1, 3], [2, 1]],
+      items: queue,
+    })
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') return window()
+      if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_review') {
+        await save.promise
+        saved = true
+        return args?.view ? { state, queue: window() } : state
+      }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
+    const start = invokeMock.mock.calls.length
+    await clickText(view, button)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
+    await emitNativeEvent('lastfm-import-changed', null)
+    await act(async () => save.resolve())
+    const calls = invokeMock.mock.calls.slice(start)
+    expect(calls.filter(([name]) => name === 'lastfm_import_review')).toHaveLength(1)
+    expect(calls.filter(([name]) => name === 'lastfm_import_state' || name === 'lastfm_import_queue')).toHaveLength(0)
+    expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(1)
+  })
+
+  it('rolls back the optimistic archive even when both save and recovery read fail', async () => {
+    const { state, queue, pages } = importerFixtures()
+    let failed = false
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') {
+        if (failed) throw new Error('offline')
+        return { cursor: 0, items: queue, total: 2, nextCursor: null }
+      }
+      if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_review') { failed = true; throw new Error('save failed') }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
+    await clickText(view, 'Archive Batch')
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
+    expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(2)
+  })
+
   it('archives a batch outside import work and restores it from the queue view menu', async () => {
     const fixtures = importerFixtures()
     let archived = false

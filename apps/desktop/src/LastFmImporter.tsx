@@ -19,7 +19,7 @@ import { showLanguage } from './language.ts'
 import { CommandError, hasCode, messageText, QUEUE_EXPIRED, spotifyLimitOf, type UserMessage } from './messages.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
-import { loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
+import { reconcileReview, loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
 
 type ImportStateView = LastFmImportState
 type PickerKind = ImportPickerKind
@@ -1194,7 +1194,7 @@ export default function LastFmImporter() {
   const { t } = useLingui()
   const [state, setState] = useState(emptyState)
   const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [queue, setQueue] = useState<ImportQueueItem[]>([])
+  const [savedQueue, setQueue] = useState<ImportQueueItem[]>([])
   const [queueView, setQueueView] = useState<'active' | 'archives'>('active')
   const [queueFilter, setQueueFilter] = useState('')
   const filterDraft = useRef('')
@@ -1204,6 +1204,10 @@ export default function LastFmImporter() {
   const [queueFilterReset, setQueueFilterReset] = useState(0)
   const pendingIgnores = useRef(new Set<number>())
   const pendingArchives = useRef(new Set<number>())
+  const [archiving, setArchiving] = useState(new Set<number>())
+  const reviewEvents = useRef(0)
+  const queue = useMemo(() => archiving.size ? bindQueue(savedQueue.map(item =>
+    archiving.has(item.page) ? { ...item, archived: true, remaining: false, error: null } : item), savedQueue) : savedQueue, [savedQueue, archiving])
   const [ignoringBatches, setIgnoringBatches] = useState(new Set<number>())
   const [selectedBatchPages, setSelectedBatchPages] = useState<Set<number>>(() => new Set())
   const [sort, setSort] = useState<'plays' | 'artist' | 'batch' | 'lastPlayed'>('plays')
@@ -1587,6 +1591,7 @@ export default function LastFmImporter() {
     const subscription = listen<number | null>(lastfmEvents.changed, ({ payload }) => {
       // Only the originating editor gets a batch number. Its reply already
       // contains the detail, but the sidebar totals can still change.
+      reviewEvents.current++
       const returned = typeof payload === 'number' && payload === selectedPageRef.current
       if (!active || !shouldRefreshImportEvent(acceptAllRunning.current, (!returned && queueMutationRunning.current) || pendingIgnores.current.size > 0 || pendingArchives.current.size > 0)) return
       refreshSafely(returned ? refreshQueueOnly : refresh)
@@ -1689,61 +1694,70 @@ export default function LastFmImporter() {
     if (target) void openQueueItem(target, nextQueue, true)
     else { setSelected(null); setPage(null); setPageLoading(false) }
   }
-  const ignoreBatch = async () => {
+  const decideBatch = async (action: 'ignore-album' | 'archive-batch') => {
     const target = selected
-    if (!target || !page || page.batchId !== target.page || pendingIgnores.current.has(target.page)) return
-    pendingIgnores.current.add(target.page)
-    setIgnoringBatches(new Set(pendingIgnores.current))
-    refreshGeneration.current += 1
-    pageRequestGeneration.current += 1
+    const ignores = pendingIgnores.current
+    const archives = pendingArchives.current
+    if (!target || !page || page.batchId !== target.page || ignores.has(target.page) || archives.has(target.page)) return
+    const archive = action === 'archive-batch'
+    const pending = archive ? archives : ignores
+    const displayPending = archive ? setArchiving : setIgnoringBatches
+    const previous = confirmedQueue.current
+    const isolated = !archives.size && !ignores.size && previous === queue
+    const generation = ++refreshGeneration.current
+    const events = reviewEvents.current
+    pending.add(target.page)
+    displayPending(new Set(pending))
+    pageRequestGeneration.current++
     setSelected(null)
     setPage(null)
     setSelectedBatchPages((current) => { const next = new Set(current); next.delete(target.page); return next })
-    const navigable = bindQueue(filteredQueue.filter((item) => !pendingIgnores.current.has(item.page)), filteredQueue)
+    const navigable = bindQueue(filteredQueue.filter(item => item.page !== target.page), filteredQueue)
     const next = nextRemainingImportQueue(navigable, target, sort)
     if (next) void openQueueItem(next, navigable, true)
     else setPageLoading(false)
+
+    const batch = { batchId: target.page, artist: target.artist, album: target.album }
+    const view = isolated && snapshot && snapshot.sort === sort && snapshot.query === queueFilter &&
+      snapshot.states === states && queueView === 'active' && filterDraft.current === queueFilter
+      ? { kind: 'open' as const, base: snapshot.revision, selected: next?.page, sort, query: queueFilter, states, archived: false }
+      : undefined
+    let installed = false
     try {
-      const nextState = await lastfmGateway.review({ batchId: target.page, action: 'ignore-album', artist: target.artist, album: target.album })
-      setQueue((current) => bindQueue(current.map((item) => item.page === target.page ? { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album', error: null } : item), current))
-      setState(nextState)
+      const reply = view ? await lastfmGateway.commitReview(batch, action, view)
+        : { state: await lastfmGateway.review({ ...batch, action }), queue: null }
+      if (archive) showStatus(() => t`Batch archived.`)
+      // One change event belongs to this save. Concurrent saves, newer
+      // invalidations or a superseding view need one fresh read when drained.
+      if (view && reply.queue && generation === refreshGeneration.current && previous === confirmedQueue.current &&
+          reviewEvents.current - events <= 1 && queueViewRef.current === queueView &&
+          filterDraft.current === queueFilter && sortRef.current === sort && stateWords() === states) {
+        try {
+          const rows = reconcileReview(previous, view, reply.queue)
+          confirmedQueue.current = rows
+          setQueue(rows)
+          setState(reply.state)
+          setShowQueries(reply.state.searchTerms)
+          setPendingDefaults(reply.state.defaults)
+          installed = true
+        } catch { /* The write succeeded. Reopen an expired projection below. */ }
+      }
+      if (!installed) {
+        setQueue(current => bindQueue(current.map(item => item.page !== target.page ? item : archive
+          ? { ...item, archived: true, remaining: false, error: null }
+          : { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album' as const, error: null }), current))
+      }
     } catch (reason) {
-      reportError(`Could not ignore ${target.album || 'Singles'}: ${String(reason)}`)
+      reportError(reason)
     } finally {
-      // Ignore acknowledgements invalidate snapshots started before the save completed.
-      refreshGeneration.current += 1
-      pendingIgnores.current.delete(target.page)
-      setIgnoringBatches(new Set(pendingIgnores.current))
-      if (!pendingIgnores.current.size) void refreshQueueOnly()
+      refreshGeneration.current++
+      pending.delete(target.page)
+      displayPending(new Set(pending))
+      if (!installed && !ignores.size && !archives.size) void refreshQueueOnly()
     }
   }
-  const archiveBatch = async () => {
-    const target = selected
-    if (!target || !page || page.batchId !== target.page || pendingArchives.current.has(target.page)) return
-    pendingArchives.current.add(target.page)
-    refreshGeneration.current += 1
-    pageRequestGeneration.current += 1
-    const projection = bindQueue(queue.map((item) => item.page === target.page ? { ...item, archived: true, remaining: false, error: null } : item), queue)
-    const navigable = filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
-    setQueue(projection)
-    setSelected(null)
-    setPage(null)
-    setSelectedBatchPages((current) => { const next = new Set(current); next.delete(target.page); return next })
-    const next = nextRemainingImportQueue(navigable, target, sort)
-    if (next) void openQueueItem(next, navigable, true)
-    else setPageLoading(false)
-    try {
-      const nextState = await lastfmGateway.review({ batchId: target.page, action: 'archive-batch', artist: target.artist, album: target.album })
-      setState(nextState)
-      showStatus(() => t`Batch archived.`)
-    } catch (reason) {
-      reportError(`Could not archive ${target.album || 'Singles'}: ${String(reason)}`)
-    } finally {
-      refreshGeneration.current += 1
-      pendingArchives.current.delete(target.page)
-      if (!pendingArchives.current.size) void refreshQueueOnly()
-    }
-  }
+  const ignoreBatch = () => decideBatch('ignore-album')
+  const archiveBatch = () => decideBatch('archive-batch')
   const combineSelectedBatches = async () => {
     if (selectedBatchIds.length < 2 || pageMutationRunning) return
     queueMutationRunning.current = true
