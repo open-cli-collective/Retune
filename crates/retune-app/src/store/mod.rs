@@ -276,7 +276,12 @@ impl FsSpotifyCatalogStore {
 
     pub fn save(&self, catalog: &SpotifyCatalog) -> StoreResult<()> {
         catalog.validate().map_err(StoreError::InvalidSettings)?;
-        atomic_write(&self.path, &serde_json::to_vec(catalog)?, None)?;
+        crate::durable_file::atomic_write_stream(&self.path, None, |file| {
+            use std::io::{BufWriter, Write};
+            let mut writer = BufWriter::with_capacity(64 * 1024, file);
+            serde_json::to_writer(&mut writer, catalog)?;
+            writer.flush()
+        })?;
         let counts = catalog.counts();
         log::info!(
             "Saved Spotify catalog generation={} artists={} albums={} tracks={}",
@@ -1991,7 +1996,10 @@ mod tests {
         store.save(&catalog).unwrap();
 
         assert_eq!(store.load().unwrap(), catalog);
-        assert!(dir.path().join("spotify-catalog.json").is_file());
+        assert_eq!(
+            fs::read(dir.path().join("spotify-catalog.json")).unwrap(),
+            serde_json::to_vec(&catalog).unwrap()
+        );
         assert!(!dir.path().join("library.json").exists());
         assert!(!dir.path().join("spotify-catalog.json.tmp").exists());
     }
