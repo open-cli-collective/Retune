@@ -237,10 +237,12 @@ where
         if !self.readable().await? {
             return Ok(None);
         }
-        state.spotify_limit = self
-            .cooldown_store
-            .effective_cooldown(crate::unix_now())
-            .map_err(|error| error.to_string())?;
+        let store = self.cooldown_store.clone();
+        state.spotify_limit =
+            crate::tasks::spawn_blocking(move || store.effective_cooldown(crate::unix_now()))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
         self.service.queue_view(request, state.spotify_limit).await
     }
 
