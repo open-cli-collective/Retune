@@ -265,6 +265,22 @@ impl TrackList {
         }
     }
 
+    /// Translate a displayed row back to its source, preserving repeats.
+    /// Selection and playback take display indexes. Playlist edits take source indexes.
+    pub fn source_row(&self, index: usize) -> Option<usize> {
+        if index >= self.len() {
+            return None;
+        }
+        match &self.rows {
+            Rows::Library(plan) => plan.source_row(index),
+            Rows::Playlist { queue, .. } => match &queue.positions {
+                Some(order) => order.get(index).copied(),
+                None => Some(index),
+            },
+            Rows::Queue(_) => Some(index),
+        }
+    }
+
     pub fn get(&self, index: usize) -> Option<ListRow<'_>> {
         match &self.rows {
             Rows::Queue(queue) => queue.get(index).map(|track| ListRow {
@@ -282,7 +298,7 @@ impl TrackList {
                 enabled: true,
             }),
             Rows::Library(plan) => plan.position(index).map(|row| self.library_row(row)),
-            Rows::Playlist { rows, .. } => rows.get(index).map(|row| match row {
+            Rows::Playlist { rows, .. } => rows.get(self.source_row(index)?).map(|row| match row {
                 PlaylistEntry::Library(row) => self.library_row(*row),
                 PlaylistEntry::Outside(track) => ListRow {
                     id: None,
@@ -387,7 +403,6 @@ impl Serialize for Queue {
 #[schemars(with = "Vec<PlaylistTrack<'static>>")]
 pub struct PlaylistTracks {
     list: TrackList,
-    order: Option<Vec<u32>>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -401,11 +416,7 @@ struct PlaylistTrack<'a> {
 impl PlaylistTracks {
     /// Each row, and its place in the playlist.
     pub fn rows(&self) -> impl Iterator<Item = (usize, ListRow<'_>)> {
-        let count = self.order.as_ref().map_or(self.list.len(), Vec::len);
-        (0..count).filter_map(|at| {
-            let place = self.order.as_ref().map_or(at, |order| order[at] as usize);
-            Some((place, self.list.get(place)?))
-        })
+        (0..self.list.len()).filter_map(|at| Some((self.list.source_row(at)?, self.list.get(at)?)))
     }
 }
 
@@ -526,12 +537,28 @@ impl Services {
         id: String,
         sort: Sort,
     ) -> Result<PlaylistTracks, UserMessage> {
-        let list = self.track_list(ListSource::Playlist(id)).await?;
-        let Rows::Playlist { queue, .. } = &list.rows else {
+        Ok(PlaylistTracks {
+            list: self.playlist_list(id, sort).await?,
+        })
+    }
+
+    /// Keep the order in the queue used by play_list, including duplicate rows.
+    pub async fn playlist_list(
+        self: &Arc<Self>,
+        id: String,
+        sort: Sort,
+    ) -> Result<TrackList, UserMessage> {
+        let mut list = self.track_list(ListSource::Playlist(id)).await?;
+        let Rows::Playlist { queue, rows } = &mut list.rows else {
             return Err("The playlist could not be read.".into());
         };
-        let order = self.sorted_positions(queue, sort).await?;
-        Ok(PlaylistTracks { list, order })
+        if let Some(order) = self.sorted_positions(queue, sort).await? {
+            if order.len() != rows.len() || order.iter().any(|&at| at as usize >= rows.len()) {
+                return Err("The playlist changed while sorting.".into());
+            }
+            queue.positions = Some(order.into_iter().map(|at| at as usize).collect());
+        }
+        Ok(list)
     }
 
     /// Plays what `sorted_playlist` lists. `start` is a place in that order.
