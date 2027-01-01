@@ -591,6 +591,9 @@ pub enum Import {
         batch: Batch,
         #[arg(value_parser = word::<ReviewAction>)]
         action: ReviewAction,
+        /// Reopen the queue after saving. Pass an open queue-view request as JSON.
+        #[arg(long)]
+        view: Option<String>,
     },
     /// Save the choices for a batch, as the JSON in `controls` of its page.
     Options {

@@ -147,7 +147,9 @@ the revision of the last confirmed queue as `base`, plus the current order,
 filter and desired selection. Keep speculative edits separate. Apply the
 returned queue only if the original view still matches. If the queue is
 missing or stale, reopen it without repeating the action. A caller that
-only needs state can still use `reviewImportBatch`.
+only needs state can still use `reviewImportBatch`. In the CLI, add
+`--view` with the same JSON open request to `retune import review` to
+receive the queue alongside the saved state.
 
 Retune's importer can be the window of another frontend, so a frontend needs
 none of its own. Retroamp uses it like this:

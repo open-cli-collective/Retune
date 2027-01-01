@@ -85,6 +85,7 @@ const COMMANDS: &[&str] = &[
     "lastfm sync",
     "lastfm sync-status",
     "import review 1 A B skip-album",
+    r#"import review 1 A B archive-batch --view {"kind":"open","sort":"plays","query":"","archived":false}"#,
     r#"import options 1 A B {"scope":"s","importContent":true,"includeHistoricalPlayCounts":true,"wholeAlbum":false,"genre":"G","rating":null}"#,
     "import count-mode u overwrite",
     "import search-terms true",

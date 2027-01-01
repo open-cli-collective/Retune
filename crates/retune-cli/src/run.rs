@@ -323,7 +323,20 @@ fn import(command: Import) -> Result<Request, String> {
             batch: batch.into(),
             name,
         },
-        Import::Review { batch, action } => Request::ReviewImportBatch {
+        Import::Review {
+            batch,
+            action,
+            view: Some(json),
+        } => Request::CommitImportReview {
+            batch: batch.into(),
+            action,
+            view: read(&json)?,
+        },
+        Import::Review {
+            batch,
+            action,
+            view: None,
+        } => Request::ReviewImportBatch {
             batch: batch.into(),
             action,
         },
