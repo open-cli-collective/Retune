@@ -1760,7 +1760,10 @@ async fn review_use_case_persists_without_waiting_for_backlog_reconciliation() {
                     album: "Album".into(),
                 },
                 ReviewAction::IgnoreAlbum,
-                || 42,
+                |sweep| {
+                    assert!(!sweep);
+                    42
+                },
             ),
         )
         .await

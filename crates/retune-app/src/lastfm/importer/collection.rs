@@ -158,29 +158,6 @@ where
     ))
 }
 
-fn publish_review<R: Send + 'static>(
-    write: impl std::future::Future<Output = Result<(), UserMessage>> + Send + 'static,
-    publish: impl FnOnce() -> R + Send + 'static,
-) -> tokio::task::JoinHandle<Result<R, UserMessage>> {
-    crate::tasks::spawn(async move {
-        write.await?;
-        Ok(publish())
-    })
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn review_notification_survives_the_requester() {
-    let (finish, wait) = tokio::sync::oneshot::channel();
-    let (published, receipt) = tokio::sync::oneshot::channel();
-    let request = publish_review(async move { wait.await.unwrap() }, move || {
-        published.send(()).unwrap()
-    });
-    drop(request);
-    finish.send(Ok(())).unwrap();
-    receipt.await.unwrap();
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn review_import<T, R: Send + 'static>(
     service: &Arc<Service>,
@@ -191,7 +168,7 @@ pub(super) async fn review_import<T, R: Send + 'static>(
     connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
     action: ReviewAction,
-    publish: impl FnOnce() -> R + Send + 'static,
+    publish: impl Fn(bool) -> R + Send + 'static,
 ) -> Result<(ImportStateView, R), UserMessage>
 where
     T: retune_spotify::client::Transport,
@@ -211,37 +188,39 @@ where
     .await?
     .0;
     drop(membership_guard);
-    // Once dispatched, the save and notification outlive the requesting
-    // window. Follow-up reads and backlog work remain cancellable.
+    // The decision and its optional sweep are distinct publications. Either
+    // can outlive the caller. Only the follow-up projection is cancellable.
     let writer = Arc::clone(service);
-    let username = binding.lastfm_username.clone();
-    let account = binding.spotify_account_id.clone();
-    let published = publish_review(
-        async move {
-            writer
-                .review_action(
-                    &username,
-                    &account,
-                    key.batch_id,
-                    action,
-                    &key.artist,
-                    &key.album,
-                )
-                .await
-        },
-        publish,
-    )
-    .await
-    .map_err(|error| error.to_string())??;
-    if action.sweeps_backlog() {
-        service
-            .sweep_backlog_with_mappings(
-                library,
+    let catalog = library.clone();
+    let published = crate::tasks::spawn(async move {
+        writer
+            .review_action(
                 &binding.lastfm_username,
                 &binding.spotify_account_id,
+                key.batch_id,
+                action,
+                &key.artist,
+                &key.album,
             )
             .await?;
-    }
+        let revision = publish(false);
+        if action.sweeps_backlog() {
+            let result = writer
+                .sweep_backlog_with_mappings(
+                    &catalog,
+                    &binding.lastfm_username,
+                    &binding.spotify_account_id,
+                )
+                .await;
+            // Refresh may fail after committing increments. Invalidate even
+            // on failure and when only the projected backlog changed.
+            publish(true);
+            result?;
+        }
+        Ok::<_, UserMessage>(revision)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     Ok((current_import_view(service, lastfm).await?, published))
 }
 

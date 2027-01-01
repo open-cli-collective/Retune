@@ -18,6 +18,19 @@ pub(in crate::services) struct Turn {
 }
 
 impl ReviewActivity {
+    /// Dispatch the complete enqueue, worker wake and notification together.
+    /// Dropping a request drops only its join handle.
+    pub(in crate::services) fn dispatch<F, T>(
+        &self,
+        run: impl FnOnce(Turn) -> F,
+    ) -> tokio::task::JoinHandle<T>
+    where
+        F: std::future::Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        crate::tasks::spawn(run(self.begin()))
+    }
+
     pub(in crate::services) fn begin(&self) -> Turn {
         let mut state = self.0.lock().expect("review activity poisoned");
         state.started += 1;
@@ -81,4 +94,27 @@ fn neither_completion_order_reuses_an_overlapped_read() {
         assert!(final_turn.current());
         assert_eq!(final_turn.committed(), 3);
     }
+}
+
+#[tokio::test]
+async fn detached_accept_keeps_its_turn_until_worker_and_notification() {
+    let session = ReviewActivity::default();
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    let (notify, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let request = session.dispatch(|turn| async move {
+        wait.await.unwrap();
+        notify.send("start").unwrap();
+        notify.send("changed").unwrap();
+        drop(turn);
+    });
+    drop(request);
+    let next = session.begin();
+    assert!(!next.current());
+    finish.send(()).unwrap();
+    assert_eq!(events.recv().await, Some("start"));
+    assert_eq!(events.recv().await, Some("changed"));
+    assert_eq!(events.recv().await, None);
+    assert!(!next.current());
+    drop(next);
+    assert!(session.begin().current());
 }

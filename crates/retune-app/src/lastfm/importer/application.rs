@@ -374,7 +374,7 @@ where
         &self,
         key: ReviewBatchKey,
         action: ReviewAction,
-        publish: impl FnOnce() -> R + Send + 'static,
+        publish: impl Fn(bool) -> R + Send + 'static,
     ) -> Result<(ImportStateView, R), UserMessage> {
         super::review_import(
             self.service,

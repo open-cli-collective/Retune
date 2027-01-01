@@ -75,7 +75,11 @@ impl ReviewController {
         let publication = turn.clone();
         let events = services.events.clone();
         let (mut state, revision) = importer
-            .review(key, action, move || {
+            .review(key, action, move |sweep| {
+                if sweep {
+                    let _ = events(AppEvent::ImportChanged);
+                    return 0;
+                }
                 let revision = publication.committed();
                 let _ = events(AppEvent::ImportReviewCommitted { revision });
                 revision
@@ -226,8 +230,8 @@ impl Services {
         let events = self.events.clone();
         let (view, ()) = self
             .importer()
-            .review(key, action, move || {
-                let _guard = _turn;
+            .review(key, action, move |_| {
+                let _guard = &_turn;
                 let _ = events(AppEvent::ImportChanged);
             })
             .await?;
