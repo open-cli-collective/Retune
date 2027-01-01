@@ -1401,9 +1401,9 @@ These comparisons isolate work within the integration branch. The local runner w
 | Required state and queue reads on another editor's change during save [#258](https://github.com/open-cli-collective/Retune/pull/258) | 0, stale | 2, detail refreshed |
 | Distinct deadlines for 136 staggered timer requests [#259](https://github.com/open-cli-collective/Retune/pull/259) | 136 | 120 |
 | ID map entries on dense and sparse 129 and 128 track fixtures [#259](https://github.com/open-cli-collective/Retune/pull/259) | 129 and 128 | 0 and 1 |
-| Private position slots per native all-music list, 50,000 tracks | 50,000 | 0 |
+| Private position slots per native all-music list, 50,000 tracks [#260](https://github.com/open-cli-collective/Retune/pull/260) | 50,000 | 0 |
 
-The event probes compare against `4f7cc42e`. The deadline fixture aligns a fixed set of requests. Remote polls can wait less than 30 seconds longer to preserve their minimum intervals. The ID fixture removes the penultimate row. The native list experiment removes the first track from 50,001, opens two lists, and verifies that both pin the same source index. Each avoids 400,000 bytes of position elements on a 64-bit host. The shared index stays alive for the lifetime of its readers. Filtered and sorted lists still retain their own order.
+The event probes compare against `4f7cc42e`. The deadline fixture aligns a fixed set of requests. Remote polls can wait less than 30 seconds longer to preserve their minimum intervals. The ID fixture removes the penultimate row. The native list comparison uses `3b161290` before and `a50318b5` after. The experiment removes the first track from 50,001, opens two lists, and verifies that both pin the same source index. Each avoids 400,000 bytes of position elements on a 64-bit host. The shared index stays alive for the lifetime of its readers. Filtered and sorted lists still retain their own order.
 
 ## Updating this record
 
