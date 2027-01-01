@@ -356,7 +356,8 @@ requests! { |services, progress|
     /// List batches to review, up to 100 at a time.
     ListImportBatches { #[serde(default)] cursor: usize, #[serde(default = "page_limit")] limit: usize } -> ImportQueuePage
         = services.import_queue(cursor, limit).await;
-    /// Search and sort the batches. The reply is a window over all of them;
+    /// Search and sort batches. Use current for one row and its neighbors,
+    /// or open for the full navigation index. For more rows,
     /// ask for rows by its `revision`. Fails with `import-queue-expired` when
     /// the batches have changed since: open it again.
     SearchImportBatches { request: ImportQueueRequest } -> ImportQueueWindow = {
@@ -373,7 +374,7 @@ requests! { |services, progress|
     /// Give a batch another name.
     RenameImportBatch { batch: ReviewBatchKey, name: String } -> ()
         = services.rename_import_batch(batch, &name).await;
-    /// Commit a decision and reopen the queue. Supply an open view with its
+    /// Commit a decision and reopen the queue. Supply current, or open with its
     /// last confirmed base. A null queue means read again without resubmitting.
     CommitImportReview { batch: ReviewBatchKey, action: ReviewAction, view: ImportQueueRequest } -> ReviewUpdate
         = services.commit_import_review(batch, action, view).await;

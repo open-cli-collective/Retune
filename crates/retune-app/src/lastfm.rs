@@ -21,6 +21,7 @@ pub mod status;
 pub mod storage;
 pub mod sync;
 pub mod transaction;
+pub(crate) mod work;
 pub mod worker;
 use retune_core::model::{Library, LibraryFingerprint, PlayBatch};
 

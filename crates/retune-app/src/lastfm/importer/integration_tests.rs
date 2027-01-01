@@ -10221,6 +10221,18 @@ async fn shared_review_controller_rejects_bad_views_then_archives_and_advances_o
         let _ = tx.send(event);
         Ok(())
     }));
+    let services = Arc::new(services);
+    let current =
+        serde_json::json!({"kind":"current", "sort":"plays", "query":"Artist", "archived":false});
+    let request = crate::api::Request::read(
+        "searchImportBatches",
+        serde_json::json!({"request":current}),
+    )
+    .unwrap();
+    let brief = services.request(request, &|_| {}).await.unwrap();
+    assert_eq!(brief["items"].as_array().unwrap().len(), 1);
+    assert!(brief.get("index").is_none());
+    assert_eq!(brief["cursor"]["next"], 2);
     let original = services
         .import_queue_window(projection_open())
         .await
@@ -10240,11 +10252,20 @@ async fn shared_review_controller_rejects_bad_views_then_archives_and_advances_o
     };
     assert!(commit(&"x".repeat(1025)).await.is_err());
     assert_eq!(services.import_state().await.unwrap().remaining, 2);
-    let result = commit("").await.unwrap();
+    let result = services
+        .commit_import_review(
+            key(),
+            ReviewAction::ArchiveBatch,
+            serde_json::from_value(current).unwrap(),
+        )
+        .await
+        .unwrap();
     assert!(
         matches!(rx.try_recv().unwrap(), AppEvent::ImportReviewCommitted { revision } if revision == result.revision)
     );
     let window = result.queue.unwrap();
+    assert!(window.index.is_none());
+    assert_eq!(window.items.len(), 1);
     assert_eq!(result.state.remaining, 1);
     assert_eq!(window.cursor.unwrap().selected, Some(2));
     assert!(window.revision > original.revision);
@@ -14824,6 +14845,103 @@ fn projection_open() -> QueueRequest {
         archived: false,
         selected: None,
     }
+}
+
+#[test]
+fn current_payload_has_one_label_and_no_navigation_index() {
+    let mut session = apply_test_session();
+    let template = session.rows.pop().unwrap();
+    let batch = session.batches.pop().unwrap();
+    for page in 1..=4000 {
+        let mut row = template.clone();
+        row.artist = format!("Artist {page:05}");
+        row.variants[0].artist = row.artist.clone();
+        row.stable_id = source_id(&row.artist, &row.album, &row.track);
+        let mut b = batch.clone();
+        b.source_ids = vec![row.stable_id.clone()];
+        b.page = page;
+        session.rows.push(row);
+        session.batches.push(b);
+    }
+    let read = |request| {
+        ReviewSession::default()
+            .refresh(
+                &session,
+                &mut QueueRowHints::default(),
+                &[],
+                &mut QueueChanges::default(),
+                None,
+                request,
+            )
+            .unwrap()
+    };
+    let full = read(projection_open());
+    let single = read(QueueRequest::Current {
+        sort: QueueSort::Plays,
+        query: String::new(),
+        states: None,
+        archived: false,
+        selected: None,
+    });
+    assert_eq!(full.index.as_ref().unwrap().len(), 4000);
+    assert_eq!(full.items.len(), 64);
+    assert!(single.index.is_none());
+    assert_eq!(single.cursor, full.cursor);
+    assert_eq!(single.items, full.items[..1]);
+    let bytes = |response: &QueueWindow| serde_json::to_vec(response).unwrap().len();
+    eprintln!("queue JSON bytes: {} -> {}", bytes(&full), bytes(&single));
+    assert!(bytes(&single) < bytes(&full) / 50);
+}
+
+#[test]
+fn current_projection_matches_navigation_without_invalidating_the_sidebar() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut views = ReviewSession::default();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let full = views
+        .refresh(
+            &session,
+            &mut hints,
+            &[],
+            &mut changes,
+            None,
+            projection_open(),
+        )
+        .unwrap();
+    let current = |selected, query: &str, archived| QueueRequest::Current {
+        sort: QueueSort::Plays,
+        query: query.into(),
+        states: None,
+        archived,
+        selected,
+    };
+    let mut read = |session: &LastFmImportSessionV2, changes: &mut QueueChanges, request| {
+        views
+            .refresh(session, &mut hints, &[], changes, None, request)
+            .unwrap()
+    };
+    let first = read(&session, &mut changes, current(None, "", false));
+    assert_eq!(first.revision, full.revision);
+    assert_eq!(first.cursor, full.cursor);
+    assert_eq!(first.items.len(), 1);
+    assert!(first.index.is_none() && first.patch.is_none() && first.matches.is_none());
+    let next = first.cursor.unwrap().next.unwrap();
+    let second = read(&session, &mut changes, current(Some(next), "", false));
+    assert_eq!(second.items[0].page, next);
+    assert_eq!(second.revision, first.revision);
+    assert!(
+        read(&session, &mut changes, current(None, "not-present", false))
+            .items
+            .is_empty()
+    );
+    session
+        .archived_source_ids
+        .insert(session.rows[1].stable_id.clone());
+    changes.changed(2);
+    let archived = read(&session, &mut changes, current(None, "", true));
+    assert_eq!(archived.items[0].page, 2);
+    assert!(archived.revision > first.revision);
 }
 
 #[test]

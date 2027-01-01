@@ -99,6 +99,7 @@ pub struct Service {
     pub(super) apply_running: Arc<AtomicBool>,
     pub(super) sync_running: Arc<AtomicBool>,
     activity: ReviewActivity,
+    pub(crate) work: crate::lastfm::work::ImportWork,
     pub(super) restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     hydration: std::sync::atomic::AtomicU8,
 }
@@ -106,6 +107,9 @@ pub struct Service {
 pub type RunnerGuard = crate::lastfm::worker::RunnerGuard<Service>;
 
 impl crate::lastfm::worker::RunnerOwner for Service {
+    fn import_work(&self) -> &crate::lastfm::work::ImportWork {
+        &self.work
+    }
     fn runner_released(&self) {
         self.schedule_park_if_closed();
     }
@@ -221,6 +225,7 @@ impl Service {
             apply_running: Arc::new(AtomicBool::new(false)),
             sync_running: Arc::new(AtomicBool::new(false)),
             activity: Default::default(),
+            work: Default::default(),
             restore_mutations,
             hydration: std::sync::atomic::AtomicU8::new(0),
         })
@@ -2187,7 +2192,7 @@ impl Service {
             if session.phase == ImportPhase::Suspended {
                 return Ok(None);
             }
-            if matches!(request, QueueRequest::Open { .. }) {
+            if request.opens() {
                 let jobs = service.sync_state.blocking_lock().apply_queue.clone();
                 let mut hints = service.queue_hints.lock().expect("queue hints poisoned");
                 return service

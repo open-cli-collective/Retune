@@ -1,6 +1,5 @@
 //! Deciding what the Last.fm importer does with each batch. Every change is
 //! announced, so other views of the importer refresh.
-mod activity;
 use super::{AppEvent, Services};
 use crate::lastfm::{
     importer::{
@@ -13,13 +12,13 @@ use crate::lastfm::{
     },
 };
 use crate::message::{MessageCode, UserMessage};
-pub(super) use activity::ReviewActivity;
 
 use crate::spotify_provider::SearchAlbum;
 
 pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage> {
     match view {
         QueueRequest::Open { query, .. }
+        | QueueRequest::Current { query, .. }
         | QueueRequest::Focus { query, .. }
         | QueueRequest::Filter { query, .. }
             if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
@@ -28,6 +27,7 @@ pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage
                 .saying("Last.fm filters support up to 1024 bytes and 32 words."))
         }
         QueueRequest::Open { states, .. }
+        | QueueRequest::Current { states, .. }
         | QueueRequest::Focus { states, .. }
         | QueueRequest::Filter { states, .. }
             if states.as_ref().is_some_and(|words| words.longest() > 1024) =>
@@ -58,7 +58,7 @@ struct ReviewController {
 impl ReviewController {
     fn new(view: QueueRequest) -> Result<Self, UserMessage> {
         validate_queue_view(&view)?;
-        if !matches!(view, QueueRequest::Open { .. }) {
+        if !view.opens() {
             return Err(MessageCode::ImportQueueExpired.into());
         }
         Ok(Self { view })
@@ -70,7 +70,7 @@ impl ReviewController {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ReviewUpdate, UserMessage> {
-        let turn = std::sync::Arc::new(services.review_activity.begin());
+        let turn = std::sync::Arc::new(services.lastfm_import.work.begin());
         let importer = services.importer();
         let publication = turn.clone();
         let events = services.events.clone();
@@ -159,7 +159,7 @@ impl Services {
         request: QueueRequest,
     ) -> Result<Option<QueueWindow>, UserMessage> {
         validate_queue_view(&request)?;
-        let opening = matches!(request, QueueRequest::Open { .. });
+        let opening = request.opens();
         match self.importer().queue_view(request).await? {
             None if !opening => Err(MessageCode::ImportQueueExpired.into()),
             window => Ok(window),
@@ -226,7 +226,7 @@ impl Services {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ImportStateView, UserMessage> {
-        let _turn = self.review_activity.begin();
+        let _turn = self.lastfm_import.work.begin();
         let events = self.events.clone();
         let (view, ()) = self
             .importer()

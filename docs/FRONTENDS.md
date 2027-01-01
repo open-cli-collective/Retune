@@ -141,6 +141,21 @@ reads that, or finds the folder of an app by its identifier.
 
 ### The Last.fm importer
 
+A client showing one batch at a time can run this offline against an existing
+review queue, with the player closed when using a separate CLI process.
+
+```sh
+retune import queue-view '{"kind":"current","sort":"plays","query":"","archived":false}'
+```
+
+The same request goes in `searchImportBatches.request` or
+`commitImportReview.view`. The result contains at most one item. Use its
+`page`, `artist` and `album` as the batch identity, with `page` named
+`batchId` for `getImportBatch`. Pass `cursor.next` or `cursor.previous` as
+`selected` to move. An empty result means no visible match. Keep private draft
+edits scoped to that batch. A missing queue after a successful decision
+requires another read, never another submission.
+
 For a custom review UI, `Services::commit_import_review` (wire method
 `commitImportReview`) accepts a batch, action and an open queue view. Send
 the revision of the last confirmed queue as `base`, plus the current order,
@@ -282,11 +297,6 @@ repository. CI runs it.
 
 ### Following a native library list
 
-Subscribe through `Services::library_changes()` before opening the list. Materialize
-from `TrackList::library_track` when a host needs rich library values alongside
-external playlist rows. Save the list cursor and wait on `changed()` in a task
-owned by the window. Pass the cursor to `track_updates` after a wake, including
-edits for which the originating host sends no shell event. Update every occurrence
-of the returned IDs in the host's copy. A missing patch requires reopening the
-list. This leaves the original pinned list unchanged. Continue listening for
-settings and playlist membership changes separately.
+Follow the [library activity subscription contract](architecture/library.md).
+Materialize rich rows with `TrackList::library_track`, use `TrackList::get` for
+external playlist entries, and await `changed()` in a task owned by the window.

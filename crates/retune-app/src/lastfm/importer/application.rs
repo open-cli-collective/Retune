@@ -253,7 +253,7 @@ where
         if !self.readable().await? {
             return Ok(None);
         }
-        let cooldown = if matches!(request, super::QueueRequest::Open { .. }) {
+        let cooldown = if request.opens() {
             self.cooldown_store
                 .effective_cooldown(crate::unix_now())
                 .map_err(|error| error.to_string())?
