@@ -183,7 +183,7 @@ pub(crate) async fn lastfm_import_rename_batch(
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum ReviewResponse {
-    State(ImportStateView),
+    State(Box<ImportStateView>),
     Update(Box<ReviewUpdate>),
 }
 
@@ -213,6 +213,7 @@ pub(crate) async fn lastfm_import_review(
             .services
             .review_import_batch(key, action)
             .await
+            .map(Box::new)
             .map(ReviewResponse::State)
     }
 }
