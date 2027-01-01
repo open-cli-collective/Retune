@@ -95,6 +95,13 @@ the user archives the remainder. Full acceptance advances. The desktop
 returns that step only after durable enqueue or retry. Completion and
 failure continue to arrive independently through importer events.
 
+For queue decisions, `commitImportReview` checks the open request before
+writing and publishes the change after the decision. The review controller
+returns the saved state and reopens the queue against the caller's confirmed
+revision. A missing replacement means the host should read again. Projection
+failure cannot turn a successful mutation into a reason to resubmit it.
+The state-only `reviewImportBatch` remains available.
+
 The portable worker borrows the claimed plan from its saved stage through
 upstream, local, mappings and decision effects. The host validates accounts,
 runs effects and durably checkpoints each success before the worker proceeds.

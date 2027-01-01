@@ -373,6 +373,10 @@ requests! { |services, progress|
     /// Give a batch another name.
     RenameImportBatch { batch: ReviewBatchKey, name: String } -> ()
         = services.rename_import_batch(batch, &name).await;
+    /// Commit a decision and reopen the queue. Supply an open view with its
+    /// last confirmed base. A null queue means read again without resubmitting.
+    CommitImportReview { batch: ReviewBatchKey, action: ReviewAction, view: ImportQueueRequest } -> ReviewUpdate
+        = services.commit_import_review(batch, action, view).await;
     /// Archive, skip, ignore or restore a batch.
     ReviewImportBatch { batch: ReviewBatchKey, action: ReviewAction } -> ImportStateView
         = services.review_import_batch(batch, action).await;

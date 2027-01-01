@@ -39,6 +39,67 @@ pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage
     }
 }
 
+/// A durable decision and its optional replacement navigation snapshot.
+/// Missing navigation calls for a fresh read, never another write.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ReviewUpdate {
+    pub state: ImportStateView,
+    pub queue: Option<QueueWindow>,
+}
+
+/// Validate the follow-up before dispatching any destructive work.
+struct ReviewController {
+    view: QueueRequest,
+}
+
+impl ReviewController {
+    fn new(view: QueueRequest) -> Result<Self, UserMessage> {
+        validate_queue_view(&view)?;
+        if !matches!(view, QueueRequest::Open { .. }) {
+            return Err(MessageCode::ImportQueueExpired.into());
+        }
+        Ok(Self { view })
+    }
+
+    async fn commit(
+        self,
+        services: &Services,
+        key: ReviewBatchKey,
+        action: ReviewAction,
+    ) -> Result<ReviewUpdate, UserMessage> {
+        let importer = services.importer();
+        let mut state = importer.review(key, action).await?;
+        services.import_changed();
+        // Publication is independent of the completed mutation. An expired
+        // session, lost account or failed read must never invite a second save.
+        let queue = importer
+            .review_window(self.view, &mut state)
+            .await
+            .unwrap_or_default();
+        Ok(ReviewUpdate { state, queue })
+    }
+}
+
+#[test]
+fn review_controller_checks_the_follow_up_before_committing() {
+    use crate::api::ImportQueueSort;
+    let open = |query| QueueRequest::Open {
+        base: Some(1),
+        sort: ImportQueueSort::Plays,
+        selected: Some(2),
+        states: None,
+        query,
+        archived: false,
+    };
+    assert!(ReviewController::new(open(String::new())).is_ok());
+    assert!(ReviewController::new(open("x".repeat(1025))).is_err());
+    assert!(ReviewController::new(QueueRequest::Rows {
+        revision: 1,
+        pages: vec![2]
+    })
+    .is_err());
+}
+
 type Page = Result<Option<ImportPageView>, UserMessage>;
 
 impl Services {
@@ -124,6 +185,16 @@ impl Services {
         self.importer().rename_batch(key, name).await?;
         self.import_changed();
         Ok(())
+    }
+
+    /// Save once and reconcile the caller's queue in the same round trip.
+    pub async fn commit_import_review(
+        &self,
+        key: ReviewBatchKey,
+        action: ReviewAction,
+        view: QueueRequest,
+    ) -> Result<ReviewUpdate, UserMessage> {
+        ReviewController::new(view)?.commit(self, key, action).await
     }
 
     pub async fn review_import_batch(

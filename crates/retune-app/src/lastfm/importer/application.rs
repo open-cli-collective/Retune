@@ -229,6 +229,21 @@ where
         Ok(view)
     }
 
+    pub async fn review_window(
+        &self,
+        request: super::QueueRequest,
+        state: &mut ImportStateView,
+    ) -> Result<Option<super::QueueWindow>, UserMessage> {
+        if !self.readable().await? {
+            return Ok(None);
+        }
+        state.spotify_limit = self
+            .cooldown_store
+            .effective_cooldown(crate::unix_now())
+            .map_err(|error| error.to_string())?;
+        self.service.queue_view(request, state.spotify_limit).await
+    }
+
     pub async fn queue_view(
         &self,
         request: super::QueueRequest,
