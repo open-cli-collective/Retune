@@ -1405,6 +1405,16 @@ These comparisons isolate work within the integration branch. The local runner w
 
 The event probes compare against `4f7cc42e`. The deadline fixture aligns a fixed set of requests. Remote polls can wait less than 30 seconds longer to preserve their minimum intervals. The ID fixture removes the penultimate row. The native list comparison uses `3b161290` before and `a50318b5` after. The experiment removes the first track from 50,001, opens two lists, and verifies that both pin the same source index. Each avoids 400,000 bytes of position elements on a 64-bit host. The shared index stays alive for the lifetime of its readers. Filtered and sorted lists still retain their own order.
 
+### [#261](https://github.com/open-cli-collective/Retune/pull/261) · Reactive native views
+
+| Operation | 49d0c576 | 6aca0bd2 |
+| --- | ---: | ---: |
+| All-music update, 4,000 songs, one play, rich rows projected | 4,000 | 1 activity patch |
+| Two plays and a rating on one ID before a reader catches up | Full refresh on play invalidation | 1 activity patch |
+| Additional live track lookups for a playlist with two library occurrences and one external row | 2 | 0 |
+
+Work counts follow the previous full-page and per-occurrence paths and the new native cursor and pinned playlist tests. Retroamp still scans its local song IDs to apply the patch and retains presentation data for grouping and search. These are work counts, not timing measurements.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.

@@ -279,3 +279,14 @@ why it needs a window.
 
 `scripts/check-outside-frontend.sh` builds a frontend that is not part of this
 repository. CI runs it.
+
+### Following a native library list
+
+Subscribe through `Services::library_changes()` before opening the list. Materialize
+from `TrackList::library_track` when a host needs rich library values alongside
+external playlist rows. Save the list cursor and wait on `changed()` in a task
+owned by the window. Pass the cursor to `track_updates` after a wake, including
+edits for which the originating host sends no shell event. Update every occurrence
+of the returned IDs in the host's copy. A missing patch requires reopening the
+list. This leaves the original pinned list unchanged. Continue listening for
+settings and playlist membership changes separately.

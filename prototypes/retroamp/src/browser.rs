@@ -224,6 +224,7 @@ pub struct Browser {
     /// Shown at the bottom for a few seconds.
     message: Option<SharedString>,
     clear_message: Option<Task<()>>,
+    _library: Task<()>,
 }
 
 /// The height of a list that its rows can have. It keeps a little distance from
@@ -287,7 +288,19 @@ impl Browser {
             }
         })
         .detach();
+        let mut changes = services.library_changes();
+        let library = cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_some() {
+                if this
+                    .update(cx, |this, cx| this.library_changed(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut this = Self {
+            _library: library,
             ignore_the: services.settings().ignore_leading_the,
             services,
             player,
@@ -392,7 +405,7 @@ impl Browser {
     /// The player calls this, so nothing here may ask it anything.
     pub fn receive(&mut self, event: &AppEvent, cx: &mut Context<Self>) {
         match event {
-            AppEvent::LibraryChanged => self.read_songs(cx),
+            // The library subscription also observes edits without shell events.
             AppEvent::PlaylistsChanged => {
                 self.read_views(cx);
                 self.read_songs(cx);
