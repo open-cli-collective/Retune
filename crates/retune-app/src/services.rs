@@ -352,6 +352,10 @@ impl Services {
 
 #[cfg(test)]
 impl Services {
+    pub(crate) fn set_test_events(&mut self, sink: EventSink) {
+        self.events = sink;
+    }
+
     /// Services over a scratch directory that contact nothing.
     pub(crate) fn for_test(
         app_data_dir: impl AsRef<std::path::Path>,

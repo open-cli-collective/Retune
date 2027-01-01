@@ -10194,7 +10194,7 @@ async fn shared_review_controller_rejects_bad_views_then_archives_and_advances_o
     session.lastfm_username = "user".into();
     session.cache_id = snapshot_cache_id("user", session.history_to);
     service.save(session).await.unwrap();
-    let services = crate::api::Services::for_test(
+    let mut services = crate::api::Services::for_test(
         dir.path(),
         Library::new(),
         SpotifyLibraryState {
@@ -10215,6 +10215,12 @@ async fn shared_review_controller_rejects_bad_views_then_archives_and_advances_o
             playback_credentials: None,
         })
         .unwrap();
+    use crate::api::AppEvent;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    services.set_test_events(Arc::new(move |event| {
+        let _ = tx.send(event);
+        Ok(())
+    }));
     let original = services
         .import_queue_window(projection_open())
         .await
@@ -10235,11 +10241,35 @@ async fn shared_review_controller_rejects_bad_views_then_archives_and_advances_o
     assert!(commit(&"x".repeat(1025)).await.is_err());
     assert_eq!(services.import_state().await.unwrap().remaining, 2);
     let result = commit("").await.unwrap();
+    assert!(
+        matches!(rx.try_recv().unwrap(), AppEvent::ImportReviewCommitted { revision } if revision == result.revision)
+    );
     let window = result.queue.unwrap();
     assert_eq!(result.state.remaining, 1);
     assert_eq!(window.cursor.unwrap().selected, Some(2));
     assert!(window.revision > original.revision);
     assert_eq!(services.import_state().await.unwrap().remaining, 1);
+    // Block the sweep after the save. Losing this editor must not prevent
+    // a second editor from observing the subsequent reconciliation.
+    let gate = service.reconciliation_lock.lock().await;
+    let pending = services.commit_import_review(
+        ReviewBatchKey {
+            batch_id: 2,
+            ..key()
+        },
+        ReviewAction::IgnoreArtist,
+        resume_review(window.revision, ""),
+    );
+    tokio::select! {
+        result = pending => panic!("sweep completed while gated: {:?}", result.err()),
+        event = rx.recv() => assert!(matches!(event, Some(AppEvent::ImportReviewCommitted { revision }) if revision > result.revision)),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("missing commit notification"),
+    }
+    drop(gate);
+    let changed = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+    assert!(matches!(changed, Some(AppEvent::ImportChanged)));
 }
 
 #[tokio::test]

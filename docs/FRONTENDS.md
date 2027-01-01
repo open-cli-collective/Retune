@@ -186,7 +186,10 @@ new state. For most others, ask for the part you show: `libraryChanged` means
 that `listTracks` can have a new answer.
 
 `Services::track_list` gives a Rust frontend what is playing, all music or a playlist in
-one form, to draw only the rows in view. `listTracks`, `listPlaylistTracks` and
+one form, to draw only the rows in view. Use `library_list(filter, sort)` or
+`playlist_list(id, sort)` to pin a specific display order. Pass its display
+index to `play_list`. For playlist moves and removals call `source_row` first,
+since repeated tracks have distinct source positions. `listTracks`, `listPlaylistTracks` and
 `getQueue` are the same for other languages, and `playLibrary`, `playPlaylist`
 and `playQueued` play from a row of them. `addToQueue` puts tracks after what is
 playing.

@@ -302,3 +302,117 @@ async fn only_the_current_track_is_toggled() {
         }
     }
 }
+
+async fn wire(
+    services: &Arc<Services>,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    let request = crate::request::Request::read(method, params).unwrap();
+    services.request(request, &|_| {}).await.unwrap()
+}
+
+#[tokio::test]
+async fn native_library_and_request_hosts_agree_on_filter_order_and_playback() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(20));
+    let source = services.track_list(ListSource::Library).await.unwrap();
+    let Rows::Library(plan) = &source.rows else {
+        panic!()
+    };
+    assert!(plan.uses_source_order());
+    for desc in [false, true] {
+        let sort = Sort {
+            column: Some(SortColumn::Time),
+            desc,
+        };
+        let filter = TrackFilter {
+            query: Some("Song 1".into()),
+            played: Some(false),
+            ..Default::default()
+        };
+        let native = services.library_list(filter, sort).await.unwrap();
+        let json = wire(
+            &services,
+            "listTracks",
+            serde_json::json!({
+                "filter": {"query":"Song 1", "played":false}, "sort":{"column":"time","desc":desc}
+            }),
+        )
+        .await;
+        let rows = json["tracks"].as_array().unwrap();
+        assert_eq!(native.len(), 11);
+        assert_eq!(native.len(), rows.len());
+        assert_eq!(json["totalSecs"], native.duration_secs());
+        for (i, row) in rows.iter().enumerate() {
+            let shown = native.get(i).unwrap();
+            assert_eq!(row["uri"], shown.uri);
+            assert_eq!(
+                source.get(native.source_row(i).unwrap()).unwrap().uri,
+                shown.uri
+            );
+        }
+        assert_eq!(native.source_row(native.len()), None);
+        assert!(native.get(usize::MAX).is_none());
+        services.play_list(&native, Some(3)).await.unwrap();
+        let playing = services.track_list(ListSource::Queue).await.unwrap();
+        assert_eq!(uris(&playing), uris(&native));
+        assert_eq!(services.playback.queue().await.index(), Some(3));
+    }
+}
+
+#[tokio::test]
+async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(8));
+    let (operation, _) = services.playlists.begin_mutation().await.unwrap();
+    let cache = serde_json::from_value(serde_json::json!({ "playlists": [{
+        "id":"mix", "name":"Mix", "owned":true, "snapshot_id":"one",
+        "tracks":["file:///missing/7.mp3", "spotify:track:far","file:///missing/7.mp3"],
+        "spotify_tracks":[{"uri":"spotify:track:far","name":"Far","art":"Away","alb":"Out","duration":30_000}]
+    }] })).unwrap();
+    drop(services.playlists.commit(operation, cache).await.unwrap());
+    let sort = Sort {
+        column: Some(SortColumn::Time),
+        desc: false,
+    };
+    let native = services.playlist_list("mix".into(), sort).await.unwrap();
+    let wire_rows = wire(
+        &services,
+        "listPlaylistTracks",
+        serde_json::json!({"id":"mix","sort":{"column":"time"}}),
+    )
+    .await;
+    assert_eq!(wire_rows.as_array().unwrap().len(), 3);
+    for (at, original) in [1, 0, 2].into_iter().enumerate() {
+        assert_eq!(native.source_row(at), Some(original));
+        assert_eq!(wire_rows[at]["position"], original);
+        assert_eq!(wire_rows[at]["uri"], native.get(at).unwrap().uri);
+    }
+    assert_eq!(native.get(0).unwrap().id, None);
+    assert_eq!(native.source_row(3), None);
+    services.play_list(&native, Some(2)).await.unwrap();
+    let playing = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(uris(&playing), uris(&native));
+    assert_eq!(services.playback.queue().await.index(), Some(2));
+}
+
+#[tokio::test]
+async fn complete_library_lists_reuse_source_rows_after_a_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = library(50_001);
+    catalog.remove_uris(&["file:///missing/0.mp3".into()]);
+    let services = services(dir.path(), catalog);
+    let first = services.track_list(ListSource::Library).await.unwrap();
+    let second = services.track_list(ListSource::Library).await.unwrap();
+    let (Rows::Library(a), Rows::Library(b)) = (&first.rows, &second.rows) else {
+        panic!()
+    };
+    assert_eq!(first.len(), 50_000);
+    assert!(a.uses_source_order() && b.uses_source_order());
+    assert!(a.shares_source(b));
+    assert_eq!(
+        first.get(49_999).unwrap().uri,
+        second.get(49_999).unwrap().uri
+    );
+}
