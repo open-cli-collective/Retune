@@ -1520,6 +1520,47 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(1)
   })
 
+  it.each(['Archive Batch', 'Ignore batch'])('uses the current queue if %s finishes before Accept', async button => {
+    const { state, queue, pages } = importerFixtures()
+    const decision = deferred<void>()
+    const apply = deferred<void>()
+    const rejected = button === 'Archive Batch'
+    let deciding = false
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') {
+        if (deciding) throw new Error('read failed')
+        return { cursor: 0, items: queue, total: 2, nextCursor: null }
+      }
+      if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_review') {
+        deciding = true
+        await decision.promise
+        if (rejected) throw new Error('archive failed')
+        return state
+      }
+      if (command === 'lastfm_import_apply') {
+        await apply.promise
+        return { step: 'advance', prepared: null }
+      }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const title = () => view.querySelector('#import-review-title')?.textContent
+    await waitFor(() => expect(title()).toContain('Release One'))
+    await clickText(view, button)
+    await waitFor(() => expect(title()).toContain('Release Two'))
+    await clickText(view, 'Accept')
+    await waitFor(() => expect(invokeMock.mock.calls.some(([name]) => name === 'lastfm_import_apply')).toBe(true))
+    await act(async () => decision.resolve())
+    await act(async () => apply.resolve())
+    if (rejected) expect(title()).toContain('Release One')
+    else expect(title()).toBeUndefined()
+    expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(rejected ? 1 : 0)
+  })
+
   it('keeps a pending archive out of another batch’s accepted projection when recovery fails', async () => {
     const { state, queue, pages } = importerFixtures()
     const archive = deferred<void>()

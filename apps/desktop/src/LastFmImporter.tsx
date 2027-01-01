@@ -1194,7 +1194,15 @@ export default function LastFmImporter() {
   const { t } = useLingui()
   const [state, setState] = useState(emptyState)
   const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [savedQueue, setQueue] = useState<ImportQueueItem[]>([])
+  const [savedQueue, renderQueue] = useState<ImportQueueItem[]>([])
+  // A second decision can finish before React commits the first render.
+  // Publish rows to asynchronous continuations and the UI together.
+  const latestQueue = useRef(savedQueue)
+  const setQueue = useCallback((change: ImportQueueItem[] | ((current: ImportQueueItem[]) => ImportQueueItem[])) => {
+    const rows = typeof change === 'function' ? change(latestQueue.current) : change
+    latestQueue.current = rows
+    renderQueue(rows)
+  }, [])
   const [queueView, setQueueView] = useState<'active' | 'archives'>('active')
   const [queueFilter, setQueueFilter] = useState('')
   const filterDraft = useRef('')
@@ -1376,7 +1384,7 @@ export default function LastFmImporter() {
       if (strict) throw reason
       return []
     }
-  }, [loadQueue, reportError])
+  }, [loadQueue, reportError, setQueue])
   const focusQueueTarget = () => {
     const target = document.querySelector<HTMLElement>('[data-import-nav="queue"][data-highlighted="true"]')
     if (!target) return false
@@ -1408,7 +1416,7 @@ export default function LastFmImporter() {
       if (strict) throw reason
       return []
     }
-  }, [loadQueue, reportError])
+  }, [loadQueue, reportError, setQueue])
   const handleQueueError = useCallback((error: unknown) => {
     if (hasCode(error, QUEUE_EXPIRED)) void refreshQueueOnly()
     else reportError(error)
@@ -1431,7 +1439,7 @@ export default function LastFmImporter() {
       handleQueueError(error)
     })
     return () => { current = false }
-  }, [snapshot, sort, handleQueueError])
+  }, [snapshot, sort, handleQueueError, setQueue])
   useEffect(() => {
     const archived = queueView === 'archives'
     // Acknowledged projections still carry the previous revision. The
@@ -1562,7 +1570,7 @@ export default function LastFmImporter() {
     } catch {
       setBatchNameError(importErrors.notRenamed())
     }
-  }, [batchNameEdit, snapshot, refreshQueueOnly])
+  }, [batchNameEdit, snapshot, refreshQueueOnly, setQueue])
   const skipQueueItem = async (item: ImportQueueItem) => {
     if (pageMutationRunning) return
     if (!item.remaining) {
@@ -1830,11 +1838,11 @@ export default function LastFmImporter() {
     focusQueueAfterOpen.current = true
     advancingApply.current = true
     // Apply to saved rows only. A different archive can still be rejected.
-    const acknowledge = (rows: ImportQueueItem[]) => projectAcknowledgedImportApply(rows, appliedPage, step === 'archive-remainder')
-    const projection = acknowledge(savedQueue)
-    const hidden = new Set([...pendingIgnores.current, ...archiving])
-    const hint = snapshot && advance?.revision === snapshot.revision && advance.applied === appliedPage &&
-      !pendingIgnores.current.size && !pendingArchives.current.size ? advance : undefined
+    const current = latestQueue.current
+    const projection = projectAcknowledgedImportApply(current, appliedPage, step === 'archive-remainder')
+    const hidden = new Set([...pendingIgnores.current, ...pendingArchives.current])
+    const hint = current === queue && !hidden.size && snapshot && advance?.revision === snapshot.revision &&
+      advance.applied === appliedPage ? advance : undefined
     const navigableProjection = hint
       ? bindQueue(filteredQueue.filter(item => item.page !== appliedPage), filteredQueue)
       : filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), hidden), queueFilter)
@@ -1842,11 +1850,8 @@ export default function LastFmImporter() {
       ? navigableProjection.find(item => item.page === hint.next?.page)
       : nextRemainingImportQueue(navigableProjection, selected, sort)
     if (next && snapshot && hint?.next) cacheQueueRows(snapshot, [hint.next])
-    setQueue(current => {
-      const acknowledged = current === savedQueue ? projection : acknowledge(current)
-      applyProjections.add(acknowledged)
-      return acknowledged
-    })
+    applyProjections.add(projection)
+    setQueue(projection)
     setSelectedBatchPages(current => {
       if (!current.has(appliedPage)) return current
       const pages = new Set(current)

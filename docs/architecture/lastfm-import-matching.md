@@ -971,3 +971,6 @@ overlays never become a confirmed patch base. A rejected write drops its
 overlay even if recovery also fails. A lone reply can replace the confirmed
 queue only while the view and base still match. Overlapping decisions
 reopen once after the final acknowledgment and never replay a write.
+An Accept acknowledgment uses the latest saved rows and live pending IDs
+for its destination. This also covers an earlier Archive or Ignore that
+settles before Accept, even if React has yet to render that change.
