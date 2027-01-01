@@ -1213,6 +1213,7 @@ export default function LastFmImporter() {
   const pendingIgnores = useRef(new Set<number>())
   const pendingArchives = useRef(new Set<number>())
   const [archiving, setArchiving] = useState(new Set<number>())
+  const detailInvalidated = useRef(false)
   const reviewEvents = useRef<{ count: number; revision?: number }>({ count: 0 })
   const installedReview = useRef<number | undefined>(undefined)
   const queue = useMemo(() => archiving.size ? bindQueue(savedQueue.map(item =>
@@ -1743,6 +1744,7 @@ export default function LastFmImporter() {
       const observed = reviewEvents.current
       const covered = observed.count === events || (observed.count === events + 1 &&
         observed.revision !== undefined && observed.revision === reply.revision)
+      if (!covered) detailInvalidated.current = true
       if (view && reply.queue && generation === refreshGeneration.current && previous === confirmedQueue.current &&
           covered && queueViewRef.current === queueView &&
           filterDraft.current === queueFilter && sortRef.current === sort && stateWords() === states) {
@@ -1763,12 +1765,18 @@ export default function LastFmImporter() {
           : { ...item, remaining: false, remainingPlayCount: 0, status: 'ignored-album' as const, error: null }), current))
       }
     } catch (reason) {
+      if (reviewEvents.current.count !== events) detailInvalidated.current = true
       reportError(reason)
     } finally {
       refreshGeneration.current++
       pending.delete(target.page)
       displayPending(new Set(pending))
-      if (!installed && !ignores.size && !archives.size) void refreshQueueOnly()
+      if (!ignores.size && !archives.size) {
+        if (detailInvalidated.current) {
+          detailInvalidated.current = false
+          void refresh()
+        } else if (!installed) void refreshQueueOnly()
+      }
     }
   }
   const ignoreBatch = () => decideBatch('ignore-album')

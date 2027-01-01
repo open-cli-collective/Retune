@@ -1514,8 +1514,10 @@ describe('mounted native interaction boundaries', () => {
     const start = invokeMock.mock.calls.length
     await clickText(view, button)
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
+    if (timing === 'other') pages.set(2, { ...pages.get(2)!, album: 'Edited elsewhere' })
     if (timing !== 'after') await emitNativeEvent('lastfm-import-changed', { revision: timing === 'other' ? 18 : 17 })
     await act(async () => save.resolve())
+    if (timing === 'other') await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Edited elsewhere'))
     if (timing === 'after') await emitNativeEvent('lastfm-import-changed', { revision: 17 })
     const calls = invokeMock.mock.calls.slice(start)
     expect(calls.filter(([name]) => name === 'lastfm_import_review')).toHaveLength(1)

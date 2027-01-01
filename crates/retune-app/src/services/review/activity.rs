@@ -1,9 +1,9 @@
 //! A review turn spans the write and any optional read-ahead. Overlap
 //! invalidates speculative replies, never the writes themselves.
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-pub(crate) struct ReviewActivity(Mutex<State>);
+pub(crate) struct ReviewActivity(Arc<Mutex<State>>);
 
 #[derive(Default)]
 struct State {
@@ -12,28 +12,27 @@ struct State {
     committed: u64,
 }
 
-pub(in crate::services) struct Turn<'a> {
-    session: &'a ReviewActivity,
+pub(in crate::services) struct Turn {
+    session: Arc<Mutex<State>>,
     isolated: Option<u64>,
 }
 
 impl ReviewActivity {
-    pub(in crate::services) fn begin(&self) -> Turn<'_> {
+    pub(in crate::services) fn begin(&self) -> Turn {
         let mut state = self.0.lock().expect("review activity poisoned");
         state.started += 1;
         state.pending += 1;
         Turn {
-            session: self,
+            session: Arc::clone(&self.0),
             isolated: (state.pending == 1).then_some(state.started),
         }
     }
 }
 
-impl Turn<'_> {
+impl Turn {
     pub(in crate::services) fn current(&self) -> bool {
         self.isolated.is_some_and(|id| {
             self.session
-                .0
                 .lock()
                 .expect("review activity poisoned")
                 .started
@@ -42,16 +41,15 @@ impl Turn<'_> {
     }
 
     pub(super) fn committed(&self) -> u64 {
-        let mut state = self.session.0.lock().expect("review activity poisoned");
+        let mut state = self.session.lock().expect("review activity poisoned");
         state.committed += 1;
         state.committed
     }
 }
 
-impl Drop for Turn<'_> {
+impl Drop for Turn {
     fn drop(&mut self) {
         self.session
-            .0
             .lock()
             .expect("review activity poisoned")
             .pending -= 1;

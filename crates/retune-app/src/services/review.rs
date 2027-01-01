@@ -70,11 +70,17 @@ impl ReviewController {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ReviewUpdate, UserMessage> {
-        let turn = services.review_activity.begin();
+        let turn = std::sync::Arc::new(services.review_activity.begin());
         let importer = services.importer();
-        let mut state = importer.review(key, action).await?;
-        let revision = turn.committed();
-        let _ = services.emit(AppEvent::ImportReviewCommitted { revision });
+        let publication = turn.clone();
+        let events = services.events.clone();
+        let (mut state, revision) = importer
+            .review(key, action, move || {
+                let revision = publication.committed();
+                let _ = events(AppEvent::ImportReviewCommitted { revision });
+                revision
+            })
+            .await?;
         // Publication is independent of the completed mutation. An expired
         // session, lost account or failed read must never invite a second save.
         let queue = if turn.current() {
@@ -217,8 +223,14 @@ impl Services {
         action: ReviewAction,
     ) -> Result<ImportStateView, UserMessage> {
         let _turn = self.review_activity.begin();
-        let view = self.importer().review(key, action).await?;
-        self.import_changed();
+        let events = self.events.clone();
+        let (view, ()) = self
+            .importer()
+            .review(key, action, move || {
+                let _guard = _turn;
+                let _ = events(AppEvent::ImportChanged);
+            })
+            .await?;
         Ok(view)
     }
 

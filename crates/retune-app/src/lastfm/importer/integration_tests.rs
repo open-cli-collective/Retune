@@ -1744,7 +1744,7 @@ async fn review_use_case_persists_without_waiting_for_backlog_reconciliation() {
         let view = tokio::time::timeout(
             Duration::from_secs(5),
             review_import(
-                service.as_ref(),
+                &service,
                 lastfm.as_ref(),
                 &state.spotify_membership,
                 &state.library,
@@ -1760,12 +1760,15 @@ async fn review_use_case_persists_without_waiting_for_backlog_reconciliation() {
                     album: "Album".into(),
                 },
                 ReviewAction::IgnoreAlbum,
+                || 42,
             ),
         )
         .await
         .expect("review must not wait for a backlog sweep")
         .unwrap();
 
+        let (view, revision) = view;
+        assert_eq!(revision, 42);
         assert_eq!(view.pending_review, 0);
         let reloaded = Service::new(directory.path()).snapshot().await.unwrap();
         assert_eq!(reloaded.decisions[&id].status, RowStatus::IgnoredAlbum);

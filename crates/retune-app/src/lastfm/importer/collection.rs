@@ -158,9 +158,32 @@ where
     ))
 }
 
+fn publish_review<R: Send + 'static>(
+    write: impl std::future::Future<Output = Result<(), UserMessage>> + Send + 'static,
+    publish: impl FnOnce() -> R + Send + 'static,
+) -> tokio::task::JoinHandle<Result<R, UserMessage>> {
+    crate::tasks::spawn(async move {
+        write.await?;
+        Ok(publish())
+    })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn review_notification_survives_the_requester() {
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    let (published, receipt) = tokio::sync::oneshot::channel();
+    let request = publish_review(async move { wait.await.unwrap() }, move || {
+        published.send(()).unwrap()
+    });
+    drop(request);
+    finish.send(Ok(())).unwrap();
+    receipt.await.unwrap();
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn review_import<T>(
-    service: &Service,
+pub(super) async fn review_import<T, R: Send + 'static>(
+    service: &Arc<Service>,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
@@ -168,7 +191,8 @@ pub(super) async fn review_import<T>(
     connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
     action: ReviewAction,
-) -> Result<ImportStateView, UserMessage>
+    publish: impl FnOnce() -> R + Send + 'static,
+) -> Result<(ImportStateView, R), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -187,16 +211,28 @@ where
     .await?
     .0;
     drop(membership_guard);
-    service
-        .review_action(
-            &binding.lastfm_username,
-            &binding.spotify_account_id,
-            key.batch_id,
-            action,
-            &key.artist,
-            &key.album,
-        )
-        .await?;
+    // Once dispatched, the save and notification outlive the requesting
+    // window. Follow-up reads and backlog work remain cancellable.
+    let writer = Arc::clone(service);
+    let username = binding.lastfm_username.clone();
+    let account = binding.spotify_account_id.clone();
+    let published = publish_review(
+        async move {
+            writer
+                .review_action(
+                    &username,
+                    &account,
+                    key.batch_id,
+                    action,
+                    &key.artist,
+                    &key.album,
+                )
+                .await
+        },
+        publish,
+    )
+    .await
+    .map_err(|error| error.to_string())??;
     if action.sweeps_backlog() {
         service
             .sweep_backlog_with_mappings(
@@ -206,7 +242,7 @@ where
             )
             .await?;
     }
-    current_import_view(service, lastfm).await
+    Ok((current_import_view(service, lastfm).await?, published))
 }
 
 pub(super) async fn update_import_options<T>(

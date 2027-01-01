@@ -370,11 +370,12 @@ where
             .await
     }
 
-    pub async fn review(
+    pub async fn review<R: Send + 'static>(
         &self,
         key: ReviewBatchKey,
         action: ReviewAction,
-    ) -> Result<ImportStateView, UserMessage> {
+        publish: impl FnOnce() -> R + Send + 'static,
+    ) -> Result<(ImportStateView, R), UserMessage> {
         super::review_import(
             self.service,
             self.lastfm,
@@ -384,6 +385,7 @@ where
             &self.connected,
             key,
             action,
+            publish,
         )
         .await
     }
