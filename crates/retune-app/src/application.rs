@@ -26,6 +26,10 @@ pub(crate) struct LibraryPlan {
 }
 
 impl LibraryPlan {
+    #[cfg(test)]
+    pub(crate) fn uses_source_order(&self) -> bool {
+        self.order.is_none()
+    }
     fn index(&self) -> &retune_core::browse::BrowseIndex {
         self.source
             .get()
