@@ -46,6 +46,7 @@ pub(super) struct Maintenance {
     closed: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Flush {
     Catalog,
     Daily,
@@ -93,7 +94,7 @@ impl Services {
             }
         }
         let mut tasks = vec![
-            crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration)),
+            crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration, background)),
             crate::tasks::spawn(Arc::clone(self).start_lastfm(background)),
             self.start_playback(boot.playback_worker),
         ];
@@ -138,9 +139,31 @@ impl Services {
         self.hydrated.send_modify(|done| *done += 1);
     }
 
+    fn periodic_flush(
+        &self,
+        background: Background,
+        now: tokio::time::Instant,
+        next_check: &mut tokio::time::Instant,
+    ) -> Option<Flush> {
+        if background == Background::Full && now >= *next_check {
+            *next_check = now + CHECKPOINT_POLL;
+            return Some(Flush::Daily);
+        }
+        // This is a hint only. Contention goes through the normal worker,
+        // which rechecks under the flush gate before touching the disk.
+        let clean = self.spotify_catalog.try_lock().is_ok_and(|catalog| {
+            catalog.generation()
+                == self
+                    .spotify_catalog_saved_generation
+                    .load(Ordering::Acquire)
+        });
+        (!clean).then_some(Flush::Catalog)
+    }
+
     async fn keep_catalog(
         self: Arc<Self>,
         hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
+        background: Background,
     ) {
         match hydration.await {
             Ok(Ok(true)) => {
@@ -160,17 +183,17 @@ impl Services {
         }
         self.hydration_done();
         let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
         // Reuse the catalog worker and its wakeups. The first check is after
         // startup, so a long-closed player can catch up without slowing launch.
         let mut next_check = tokio::time::Instant::now();
         loop {
             interval.tick().await;
-            let flush = if tokio::time::Instant::now() >= next_check {
-                next_check = tokio::time::Instant::now() + CHECKPOINT_POLL;
-                Flush::Daily
-            } else {
-                Flush::Catalog
+            let Some(flush) =
+                self.periodic_flush(background, tokio::time::Instant::now(), &mut next_check)
+            else {
+                continue;
             };
             match self.spawn_flush(flush).await {
                 Ok(Ok(())) => {}
@@ -1082,6 +1105,51 @@ mod tests {
                 .spotify_catalog_saved_generation
                 .load(Ordering::Acquire),
             state.spotify_catalog.lock().unwrap().generation()
+        );
+    }
+
+    #[test]
+    fn quiet_catalog_dispatches_only_player_checkpoint_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let services = Services::for_test(
+            directory.path(),
+            Library::new(),
+            SpotifyLibraryState::default(),
+            connection::Service::new_for_test(directory.path(), true, false),
+            importer::Service::new(directory.path()),
+        );
+        let start = tokio::time::Instant::now();
+        for mode in [Background::Full, Background::OnDemand] {
+            let mut next = start;
+            let jobs: Vec<_> = (1..=120)
+                .filter_map(|n| {
+                    services.periodic_flush(mode, start + Duration::from_secs(n * 30), &mut next)
+                })
+                .collect();
+            if mode == Background::Full {
+                assert_eq!(
+                    jobs,
+                    [Flush::Daily, Flush::Daily, Flush::Daily, Flush::Daily]
+                );
+            } else {
+                assert!(jobs.is_empty());
+            }
+        }
+        let mut next = start + CHECKPOINT_POLL;
+        let mut catalog = services.spotify_catalog.lock().unwrap();
+        assert_eq!(
+            services.periodic_flush(Background::Full, start, &mut next),
+            Some(Flush::Catalog)
+        );
+        catalog.bind_searches_to_account("fixture");
+        drop(catalog);
+        assert_eq!(
+            services.periodic_flush(Background::OnDemand, start, &mut next),
+            Some(Flush::Catalog)
+        );
+        assert_eq!(
+            services.periodic_flush(Background::Full, start + CHECKPOINT_POLL, &mut next),
+            Some(Flush::Daily)
         );
     }
 

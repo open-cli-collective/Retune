@@ -347,8 +347,10 @@ catalog generation is still the startup baseline; observations made while disk
 parsing runs therefore win. Hydration installation and periodic/exit flushes
 share the catalog flush gate, and successful installation publishes a Library
 invalidation so catalog-backed projections refresh. Load failures are reported
-without flushing the empty startup value over the source file. Dirty generations
-are written with atomic replacement at most every 30 seconds and at exit, and
+without flushing the empty startup value over the source file. On clean ticks a nonblocking generation check skips the blocking job.
+Contention still dispatches it. Player checkpoint checks and the exit drain
+run independently of catalog dirtiness. A missed timer skips catch-up bursts.
+Dirty generations are written with atomic replacement at most every 30 seconds and at exit, and
 corrupt or unsupported files are quarantined. It is excluded from backup and has
 no expiry. Disconnect and OAuth grant replacement retain it; `/me` selects the
 search namespace belonging to the authenticated account.
