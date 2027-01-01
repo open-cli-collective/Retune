@@ -18,6 +18,7 @@ use crate::spotify_provider::SearchAlbum;
 pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage> {
     match view {
         QueueRequest::Open { query, .. }
+        | QueueRequest::Current { query, .. }
         | QueueRequest::Focus { query, .. }
         | QueueRequest::Filter { query, .. }
             if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
@@ -26,6 +27,7 @@ pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage
                 .saying("Last.fm filters support up to 1024 bytes and 32 words."))
         }
         QueueRequest::Open { states, .. }
+        | QueueRequest::Current { states, .. }
         | QueueRequest::Focus { states, .. }
         | QueueRequest::Filter { states, .. }
             if states.as_ref().is_some_and(|words| words.longest() > 1024) =>
@@ -56,7 +58,7 @@ struct ReviewController {
 impl ReviewController {
     fn new(view: QueueRequest) -> Result<Self, UserMessage> {
         validate_queue_view(&view)?;
-        if !matches!(view, QueueRequest::Open { .. }) {
+        if !view.opens() {
             return Err(MessageCode::ImportQueueExpired.into());
         }
         Ok(Self { view })
@@ -157,7 +159,7 @@ impl Services {
         request: QueueRequest,
     ) -> Result<Option<QueueWindow>, UserMessage> {
         validate_queue_view(&request)?;
-        let opening = matches!(request, QueueRequest::Open { .. });
+        let opening = request.opens();
         match self.importer().queue_view(request).await? {
             None if !opening => Err(MessageCode::ImportQueueExpired.into()),
             window => Ok(window),

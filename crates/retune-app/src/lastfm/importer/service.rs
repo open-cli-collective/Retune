@@ -2192,7 +2192,7 @@ impl Service {
             if session.phase == ImportPhase::Suspended {
                 return Ok(None);
             }
-            if matches!(request, QueueRequest::Open { .. }) {
+            if request.opens() {
                 let jobs = service.sync_state.blocking_lock().apply_queue.clone();
                 let mut hints = service.queue_hints.lock().expect("queue hints poisoned");
                 return service

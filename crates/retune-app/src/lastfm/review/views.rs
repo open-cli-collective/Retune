@@ -35,6 +35,14 @@ impl QueueSort {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueRequest {
+    /// One actionable row and its cursor, without a sidebar or index.
+    Current {
+        sort: QueueSort,
+        query: String,
+        states: Option<StateWords>,
+        archived: bool,
+        selected: Option<u32>,
+    },
     Open {
         base: Option<u64>,
         sort: QueueSort,
@@ -67,6 +75,12 @@ pub enum QueueRequest {
         revision: u64,
         pages: Vec<u32>,
     },
+}
+
+impl QueueRequest {
+    pub(crate) fn opens(&self) -> bool {
+        matches!(self, Self::Open { .. } | Self::Current { .. })
+    }
 }
 
 /// What the user sees for the states of a batch, so that a search finds the
@@ -359,16 +373,31 @@ impl ReviewSession {
         retry_at: Option<u64>,
         request: QueueRequest,
     ) -> Result<QueueWindow, UserMessage> {
-        let QueueRequest::Open {
-            base,
-            sort,
-            query,
-            states,
-            archived,
-            selected,
-        } = request
-        else {
-            return self.read(session, request);
+        let (base, sort, query, states, archived, selected, current) = match request {
+            QueueRequest::Open {
+                base,
+                sort,
+                query,
+                states,
+                archived,
+                selected,
+            } => (base, sort, query, states, archived, selected, false),
+            QueueRequest::Current {
+                sort,
+                query,
+                states,
+                archived,
+                selected,
+            } => (
+                Some(self.revision),
+                sort,
+                query,
+                states,
+                archived,
+                selected,
+                true,
+            ),
+            other => return self.read(session, other),
         };
         let search = Search::new(&query, states);
         let failed = jobs
@@ -483,6 +512,20 @@ impl ReviewSession {
             && !session.batches.is_empty()
         {
             changes.pages = Some(BTreeSet::new());
+        }
+        if current {
+            // A reader without a sidebar must not expire another editor's
+            // index just by moving focus. Only published row changes do.
+            if !delta.as_ref().is_some_and(BTreeSet::is_empty) {
+                self.revision += 1;
+            }
+            let cursor = self.focus(sort, search, archived, selected);
+            let mut window = self.unfiltered();
+            if let Some(index) = cursor.selected.and_then(|id| self.positions.get(&id)) {
+                window.items.push(display(&self.items[*index]));
+            }
+            window.cursor = Some(cursor);
+            return Ok(window);
         }
         if let Some(pages) = delta {
             let mut window = self.patch(sort, &search, pages);
@@ -615,7 +658,7 @@ impl ReviewSession {
     ) -> Result<QueueWindow, UserMessage> {
         let stale = || UserMessage::from(MessageCode::ImportQueueExpired);
         let revision = match &request {
-            QueueRequest::Open { .. } => return Err(stale()),
+            QueueRequest::Open { .. } | QueueRequest::Current { .. } => return Err(stale()),
             QueueRequest::Focus { revision, .. }
             | QueueRequest::Sort { revision, .. }
             | QueueRequest::Filter { revision, .. }
