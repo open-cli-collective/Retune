@@ -462,7 +462,7 @@ impl Services {
         if self.sync_orchestrator.running()
             || self.local_import_active.load(Ordering::Acquire)
             || self.lastfm_import.is_working()
-            || Arc::strong_count(&self.apply_workers) > 1
+            || self.lastfm_import.work.busy()
         {
             return;
         }
@@ -958,7 +958,7 @@ mod tests {
             let before = fs::read(&path).unwrap();
             let uri = services.library.read_snapshot().tracks()[0].uri.clone();
             assert!(services.library.record_play(&uri, 10).unwrap());
-            let worker = Arc::clone(&services.apply_workers);
+            let worker = services.lastfm_import.work.lease();
             services.maintain_checkpoint(Duration::ZERO);
             drop(worker);
             assert_eq!(fs::read(&path).unwrap(), before);
@@ -1024,7 +1024,7 @@ mod tests {
             connection::Service::new_for_test(directory.path(), true, false),
             importer::Service::new(directory.path()),
         );
-        let worker = Arc::clone(&services.apply_workers);
+        let worker = services.lastfm_import.work.lease();
         let finished = services.import_finished();
         tokio::pin!(finished);
         tokio::time::timeout(Duration::from_millis(400), &mut finished)

@@ -178,7 +178,7 @@ impl Services {
             return;
         };
         let services = Arc::clone(self);
-        let running = Arc::clone(&self.apply_workers);
+        let running = self.lastfm_import.work.lease();
         crate::tasks::spawn(async move {
             // Held until a successor has its own.
             let _running = running;
@@ -333,7 +333,7 @@ impl Services {
         let batch_id = batch.batch_id;
         let selected_ids = selected_ids.to_vec();
         let services = Arc::clone(self);
-        let task = self.review_activity.dispatch(move |turn| async move {
+        let task = self.lastfm_import.work.dispatch(move |turn| async move {
             let next = next.filter(|_| turn.current());
             services
                 .importer()
@@ -366,7 +366,7 @@ impl Services {
         batch_id: u32,
     ) -> Result<ImportStateView, UserMessage> {
         let services = Arc::clone(self);
-        let task = self.review_activity.dispatch(move |turn| async move {
+        let task = self.lastfm_import.work.dispatch(move |turn| async move {
             let _guard = turn;
             services
                 .importer()
@@ -385,18 +385,7 @@ impl Services {
     /// Waits until no download, sync or apply is running. For a host that has
     /// to exit when the work is done; windows follow the events instead.
     pub async fn import_finished(&self) {
-        // A download or sync can hand over to the next step, so a single quiet
-        // moment is not enough.
-        let mut quiet = 0;
-        while quiet < 3 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let applying = Arc::strong_count(&self.apply_workers) > 1;
-            quiet = if applying || self.lastfm_import.is_working() {
-                0
-            } else {
-                quiet + 1
-            };
-        }
+        self.lastfm_import.work.finished().await;
     }
 
     /// Queues every batch with a confident match.

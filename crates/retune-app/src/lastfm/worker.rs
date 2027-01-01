@@ -11,6 +11,7 @@ use std::{
 
 pub trait RunnerOwner {
     fn runner_released(&self);
+    fn import_work(&self) -> &super::work::ImportWork;
 }
 
 /// Dropping the task (including cancellation or unwind) releases the slot
@@ -18,13 +19,16 @@ pub trait RunnerOwner {
 pub struct RunnerGuard<H: RunnerOwner> {
     running: Arc<AtomicBool>,
     owner: Weak<H>,
+    _lease: Option<super::work::Lease>,
 }
 
 impl<H: RunnerOwner> RunnerGuard<H> {
     pub fn claim(running: &Arc<AtomicBool>, owner: &Weak<H>) -> Option<Self> {
+        let lease = owner.upgrade().map(|host| host.import_work().lease());
         (!running.swap(true, Ordering::AcqRel)).then(|| Self {
             running: running.clone(),
             owner: owner.clone(),
+            _lease: lease,
         })
     }
 }

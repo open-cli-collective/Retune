@@ -1,6 +1,5 @@
 //! Deciding what the Last.fm importer does with each batch. Every change is
 //! announced, so other views of the importer refresh.
-mod activity;
 use super::{AppEvent, Services};
 use crate::lastfm::{
     importer::{
@@ -13,7 +12,6 @@ use crate::lastfm::{
     },
 };
 use crate::message::{MessageCode, UserMessage};
-pub(super) use activity::ReviewActivity;
 
 use crate::spotify_provider::SearchAlbum;
 
@@ -70,7 +68,7 @@ impl ReviewController {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ReviewUpdate, UserMessage> {
-        let turn = std::sync::Arc::new(services.review_activity.begin());
+        let turn = std::sync::Arc::new(services.lastfm_import.work.begin());
         let importer = services.importer();
         let publication = turn.clone();
         let events = services.events.clone();
@@ -226,7 +224,7 @@ impl Services {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ImportStateView, UserMessage> {
-        let _turn = self.review_activity.begin();
+        let _turn = self.lastfm_import.work.begin();
         let events = self.events.clone();
         let (view, ()) = self
             .importer()

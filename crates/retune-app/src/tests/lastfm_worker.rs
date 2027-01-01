@@ -228,6 +228,7 @@ mod lifecycle {
 
     #[derive(Default)]
     struct Host {
+        activity: crate::lastfm::work::ImportWork,
         slot: Arc<AtomicBool>,
         queue: Mutex<Vec<ReviewApplyJob>>,
         enqueue_on_release: AtomicBool,
@@ -235,6 +236,9 @@ mod lifecycle {
     }
 
     impl RunnerOwner for Host {
+        fn import_work(&self) -> &crate::lastfm::work::ImportWork {
+            &self.activity
+        }
         fn runner_released(&self) {
             assert!(!self.slot.load(Ordering::Acquire));
             if self.enqueue_on_release.swap(false, Ordering::AcqRel) {

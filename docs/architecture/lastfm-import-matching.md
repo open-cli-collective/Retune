@@ -984,3 +984,11 @@ reopen once after the final acknowledgment and never replay a write.
 An Accept acknowledgment uses the latest saved rows and live pending IDs
 for its destination. This also covers an earlier Archive or Ignore that
 settles before Accept, even if React has yet to render that change.
+
+### Waiting for importer work
+
+The importer owns the lifetime of review turns, downloads, syncs, retries and
+apply handoffs. Each holds a counted lease through completion or cancellation.
+`import_finished` subscribes to that count and waits for 150 ms of continuous
+quiet, including jobs that begin and end between observations. The wait is
+for worker completion. It does not replace the durability gates or exit flush.
