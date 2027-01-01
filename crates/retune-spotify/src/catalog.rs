@@ -3,7 +3,10 @@
 //! The catalog contains reusable entity facts plus stable search result
 //! identities. Saved membership and other account state stay out of it.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod pages;
+use pages::Pages;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,13 +21,13 @@ struct SpotifyCatalogV1 {
     #[serde(default)]
     search_account_id: Option<String>,
     #[serde(default)]
-    artists: BTreeMap<String, CatalogArtist>,
+    artists: Pages<CatalogArtist>,
     #[serde(default)]
-    albums: BTreeMap<String, CatalogAlbum>,
+    albums: Pages<CatalogAlbum>,
     #[serde(default)]
-    tracks: BTreeMap<String, CatalogTrack>,
+    tracks: Pages<CatalogTrack>,
     #[serde(default)]
-    searches: BTreeMap<String, CatalogSearchResults>,
+    searches: Pages<CatalogSearchResults>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -42,13 +45,13 @@ struct CatalogSearchPage {
     total: u32,
 }
 
-/// Versioned on-disk wrapper. Maps are BTreeMaps so serialization is stable
+/// Versioned on-disk wrapper. Maps retain sorted keys so serialization is stable
 /// and diffs stay useful when the cache is inspected during development.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SpotifyCatalog {
     version: u8,
     #[serde(flatten)]
-    v1: SpotifyCatalogV1,
+    v1: Arc<SpotifyCatalogV1>,
     #[serde(skip)]
     generation: u64,
 }
@@ -65,7 +68,7 @@ impl Default for SpotifyCatalog {
     fn default() -> Self {
         Self {
             version: CATALOG_VERSION,
-            v1: SpotifyCatalogV1::default(),
+            v1: Arc::default(),
             generation: 0,
         }
     }
@@ -84,7 +87,7 @@ impl SpotifyCatalog {
         if !self.is_supported() {
             return Err("unsupported Spotify catalog version");
         }
-        for (id, artist) in &self.v1.artists {
+        for (id, artist) in self.v1.artists.iter() {
             if id != &artist.id {
                 return Err("Spotify catalog artist key does not match its ID");
             }
@@ -92,7 +95,7 @@ impl SpotifyCatalog {
                 return Err("complete Spotify catalog artist is missing fields");
             }
         }
-        for (uri, album) in &self.v1.albums {
+        for (uri, album) in self.v1.albums.iter() {
             if uri != &album.uri {
                 return Err("Spotify catalog album key does not match its URI");
             }
@@ -120,7 +123,7 @@ impl SpotifyCatalog {
                 return Err("complete Spotify catalog album track list is inconsistent");
             }
         }
-        for (uri, track) in &self.v1.tracks {
+        for (uri, track) in self.v1.tracks.iter() {
             if uri != &track.uri {
                 return Err("Spotify catalog track key does not match its URI");
             }
@@ -128,7 +131,7 @@ impl SpotifyCatalog {
                 return Err("complete Spotify catalog track is missing fields");
             }
         }
-        for search in self.v1.searches.values() {
+        for (_, search) in self.v1.searches.iter() {
             if search
                 .artists
                 .keys
@@ -174,13 +177,13 @@ impl SpotifyCatalog {
         {
             return;
         }
-        self.v1 = SpotifyCatalogV1::default();
+        self.v1 = Arc::default();
         self.bump();
     }
 
     pub fn bind_searches_to_account(&mut self, account_id: &str) {
         if self.v1.search_account_id.as_deref() != Some(account_id) {
-            self.v1.search_account_id = Some(account_id.to_owned());
+            Arc::make_mut(&mut self.v1).search_account_id = Some(account_id.to_owned());
             self.bump();
         }
     }
@@ -193,7 +196,7 @@ impl SpotifyCatalog {
 
     fn observe_artist_summary_inner(&mut self, artist: &Artist) -> bool {
         let incoming = CatalogArtist::from_summary(artist);
-        match self.v1.artists.entry(artist.id.clone()) {
+        match Arc::make_mut(&mut self.v1).artists.entry(artist.id.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().merge_summary(&incoming)
             }
@@ -206,7 +209,7 @@ impl SpotifyCatalog {
 
     pub fn observe_artist(&mut self, artist: &Artist) {
         let incoming = CatalogArtist::from_full(artist);
-        let changed = match self.v1.artists.entry(artist.id.clone()) {
+        let changed = match Arc::make_mut(&mut self.v1).artists.entry(artist.id.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().merge_full(&incoming)
             }
@@ -228,7 +231,7 @@ impl SpotifyCatalog {
 
     fn observe_album_summary_inner(&mut self, album: &Album) -> bool {
         let incoming = CatalogAlbum::from_summary(album);
-        match self.v1.albums.entry(album.uri.clone()) {
+        match Arc::make_mut(&mut self.v1).albums.entry(album.uri.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().merge_summary(&incoming)
             }
@@ -243,7 +246,7 @@ impl SpotifyCatalog {
     /// client after it has fetched every album-track page.
     pub fn observe_album(&mut self, album: &Album, tracks_complete: bool) {
         let incoming = CatalogAlbum::from_full(album, tracks_complete);
-        let mut changed = match self.v1.albums.entry(album.uri.clone()) {
+        let mut changed = match Arc::make_mut(&mut self.v1).albums.entry(album.uri.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().merge_full(&incoming)
             }
@@ -296,8 +299,7 @@ impl SpotifyCatalog {
         complete: bool,
     ) -> bool {
         let mut changed = {
-            let entry = self
-                .v1
+            let entry = Arc::make_mut(&mut self.v1)
                 .albums
                 .entry(album_uri.to_owned())
                 .or_insert_with(|| CatalogAlbum::stub(album_uri));
@@ -346,7 +348,7 @@ impl SpotifyCatalog {
 
     fn observe_track_summary_inner(&mut self, track: &Track) -> bool {
         let incoming = CatalogTrack::from_summary(track);
-        let mut changed = match self.v1.tracks.entry(track.uri.clone()) {
+        let mut changed = match Arc::make_mut(&mut self.v1).tracks.entry(track.uri.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().merge_summary(&incoming)
             }
@@ -378,7 +380,7 @@ impl SpotifyCatalog {
 
     fn observe_track_inner(&mut self, track: &Track) -> bool {
         let incoming = CatalogTrack::from_full(track);
-        let mut changed = match self.v1.tracks.entry(track.uri.clone()) {
+        let mut changed = match Arc::make_mut(&mut self.v1).tracks.entry(track.uri.clone()) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().merge_full(&incoming)
             }
@@ -431,7 +433,7 @@ impl SpotifyCatalog {
         let search = CatalogSearchResults::from(results);
         let key = self.search_key(&key);
         if self.v1.searches.get(&key) != Some(&search) {
-            self.v1.searches.insert(key, search);
+            *Arc::make_mut(&mut self.v1).searches.entry(key).or_default() = search;
             changed = true;
         }
         if changed {
@@ -1111,6 +1113,67 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "compare catalog acquisition, reads and overlap on the same synthetic workload"]
+    fn audit_catalog_snapshot() {
+        use std::{hint::black_box, time::Instant};
+        let mut live = SpotifyCatalog::default();
+        let keys: Vec<_> = (0..20_000)
+            .map(|i| track(&format!("track-{:05}", i * 7919 % 20_000)))
+            .collect();
+        let start = Instant::now();
+        for item in &keys {
+            live.observe_track(item);
+        }
+        let build = start.elapsed();
+        let mut acquire = Vec::new();
+        let mut overlap = Vec::new();
+        let mut lookup = Vec::new();
+        let mut repeat = Vec::new();
+        for i in 0..36 {
+            let start = Instant::now();
+            let snapshot = black_box(live.clone());
+            if i >= 5 {
+                acquire.push(start.elapsed().as_nanos());
+            }
+            let mut update = keys[i * 457].clone();
+            update.name.push('!');
+            let start = Instant::now();
+            live.observe_track(&update);
+            if i >= 5 {
+                overlap.push(start.elapsed().as_nanos());
+            }
+            assert_ne!(
+                snapshot.complete_track(&update.uri).unwrap().name,
+                update.name
+            );
+            drop(snapshot);
+            let start = Instant::now();
+            live.observe_track(&update);
+            if i >= 5 {
+                repeat.push(start.elapsed().as_nanos());
+            }
+            let start = Instant::now();
+            for item in &keys {
+                black_box(live.complete_track_images(&item.uri).unwrap());
+            }
+            if i >= 5 {
+                lookup.push(start.elapsed().as_nanos());
+            }
+        }
+        for series in [&mut acquire, &mut overlap, &mut repeat, &mut lookup] {
+            series.sort_unstable();
+        }
+        println!(
+            "catalog ns acquire={} overlap={} repeat={} lookup={} build={}",
+            acquire[15],
+            overlap[15],
+            repeat[15],
+            lookup[15],
+            build.as_nanos()
+        );
+    }
+
     fn track(name: &str) -> Track {
         Track {
             uri: format!("spotify:track:{name}"),
@@ -1203,7 +1266,7 @@ mod tests {
         let mut catalog = SpotifyCatalog::default();
         catalog.observe_artist(&artist(vec![]));
         catalog.observe_artist_summary(&artist(vec!["should-not-win"]));
-        let value = &catalog.v1.artists["artist-1"];
+        let value = catalog.v1.artists.get("artist-1").unwrap();
         assert_eq!(value.genres, Some(vec![]));
         assert!(value.complete);
     }
@@ -1256,18 +1319,23 @@ mod tests {
         catalog.observe_track(&sparse_track);
 
         assert_eq!(
-            catalog.v1.artists["artist-1"].genres,
+            catalog.v1.artists.get("artist-1").unwrap().genres,
             Some(vec!["rock".into()])
         );
         assert_eq!(
-            catalog.v1.artists["artist-1"].images,
+            catalog.v1.artists.get("artist-1").unwrap().images,
             Some(vec![CatalogImage {
                 url: "artist-image".into(),
                 width: Some(300),
             }])
         );
         assert_eq!(
-            catalog.v1.tracks["spotify:track:track"].artists,
+            catalog
+                .v1
+                .tracks
+                .get("spotify:track:track")
+                .unwrap()
+                .artists,
             Some(vec![CatalogArtistRef {
                 id: Some("artist-1".into()),
                 name: "Artist".into(),

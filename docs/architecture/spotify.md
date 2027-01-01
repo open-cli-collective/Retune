@@ -362,7 +362,11 @@ replace fields they supply, and a complete ordered album-track list replaces
 partial membership atomically. Optional collections distinguish unknown from
 known-empty. Retired local-hint and observed-URI JSON keys are ignored and have
 no runtime catalog fields. The desktop
-persists this cache as `spotify-catalog.json` with atomic replacement, flushes
+persists this cache as `spotify-catalog.json` with atomic replacement. The
+catalog snapshot shares sorted pages of up to 128 entries. An observation
+during a flush copies the page directory and only the affected leaves.
+The serialized maps remain flat and sorted regardless of insertion order.
+The player flushes
 dirty generations every 30 seconds and at exit, and quarantines corrupt or
 unknown versions. It is machine-local, excluded from backup, and has no TTL.
 Disconnect and OAuth grant replacement retain it. A successful `/me` response
