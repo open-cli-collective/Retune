@@ -222,9 +222,9 @@ impl Services {
         }
     }
 
-    pub(super) async fn poll_plays(self: Arc<Self>) {
+    pub(super) async fn poll_plays(self: Arc<Self>, cadence: super::startup::Cadence) {
         loop {
-            tokio::time::sleep(Duration::from_secs(POLL_SECONDS)).await;
+            cadence.after(Duration::from_secs(POLL_SECONDS)).await;
             match self.importer().send_deferred_saves().await {
                 Ok(0) => {}
                 Ok(_) => {
