@@ -424,3 +424,8 @@ line-number evidence, or accepted-deviation language as current architecture.
 An optional open view on `lastfm_import_review` routes the embedded and
 standalone importers through `commitImportReview`. Without a view they keep
 the state-only response.
+
+Importer invalidations carry a commit revision for coordinated decisions, a
+batch number for an addressed detail reply, or no data for a general reload.
+An importer running in a separate process also reloads when another editor
+publishes a detail. A revision only covers its own successful reply.

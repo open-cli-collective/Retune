@@ -1213,7 +1213,8 @@ export default function LastFmImporter() {
   const pendingIgnores = useRef(new Set<number>())
   const pendingArchives = useRef(new Set<number>())
   const [archiving, setArchiving] = useState(new Set<number>())
-  const reviewEvents = useRef(0)
+  const reviewEvents = useRef<{ count: number; revision?: number }>({ count: 0 })
+  const installedReview = useRef<number | undefined>(undefined)
   const queue = useMemo(() => archiving.size ? bindQueue(savedQueue.map(item =>
     archiving.has(item.page) ? { ...item, archived: true, remaining: false, error: null } : item), savedQueue) : savedQueue, [savedQueue, archiving])
   const [ignoringBatches, setIgnoringBatches] = useState(new Set<number>())
@@ -1596,10 +1597,12 @@ export default function LastFmImporter() {
     const refreshSafely = (request: () => Promise<unknown>) => {
       void request().catch((reason) => { if (active) reportError(reason) })
     }
-    const subscription = listen<number | null>(lastfmEvents.changed, ({ payload }) => {
+    const subscription = listen<number | null | { revision: number }>(lastfmEvents.changed, ({ payload }) => {
       // Only the originating editor gets a batch number. Its reply already
       // contains the detail, but the sidebar totals can still change.
-      reviewEvents.current++
+      const revision = payload && typeof payload === 'object' ? payload.revision : undefined
+      if (revision !== undefined && revision === installedReview.current) return
+      reviewEvents.current = { count: reviewEvents.current.count + 1, revision }
       const returned = typeof payload === 'number' && payload === selectedPageRef.current
       if (!active || !shouldRefreshImportEvent(acceptAllRunning.current, (!returned && queueMutationRunning.current) || pendingIgnores.current.size > 0 || pendingArchives.current.size > 0)) return
       refreshSafely(returned ? refreshQueueOnly : refresh)
@@ -1713,7 +1716,7 @@ export default function LastFmImporter() {
     const previous = confirmedQueue.current
     const isolated = !archives.size && !ignores.size && previous === queue
     const generation = ++refreshGeneration.current
-    const events = reviewEvents.current
+    const events = reviewEvents.current.count
     pending.add(target.page)
     displayPending(new Set(pending))
     pageRequestGeneration.current++
@@ -1733,12 +1736,15 @@ export default function LastFmImporter() {
     let installed = false
     try {
       const reply = view ? await lastfmGateway.commitReview(batch, action, view)
-        : { state: await lastfmGateway.review({ ...batch, action }), queue: null }
+        : { state: await lastfmGateway.review({ ...batch, action }), queue: null, revision: undefined }
       if (archive) showStatus(() => t`Batch archived.`)
-      // One change event belongs to this save. Concurrent saves, newer
-      // invalidations or a superseding view need one fresh read when drained.
+      // A generic invalidation can belong to another editor. Only an
+      // exact echo of the saved revision is covered by this reply.
+      const observed = reviewEvents.current
+      const covered = observed.count === events || (observed.count === events + 1 &&
+        observed.revision !== undefined && observed.revision === reply.revision)
       if (view && reply.queue && generation === refreshGeneration.current && previous === confirmedQueue.current &&
-          reviewEvents.current - events <= 1 && queueViewRef.current === queueView &&
+          covered && queueViewRef.current === queueView &&
           filterDraft.current === queueFilter && sortRef.current === sort && stateWords() === states) {
         try {
           const rows = reconcileReview(previous, view, reply.queue)
@@ -1747,6 +1753,7 @@ export default function LastFmImporter() {
           setState(reply.state)
           setShowQueries(reply.state.searchTerms)
           setPendingDefaults(reply.state.defaults)
+          installedReview.current = reply.revision
           installed = true
         } catch { /* The write succeeded. Reopen an expired projection below. */ }
       }
