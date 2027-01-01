@@ -1367,6 +1367,29 @@ The retention test edited 600 successive rows, held the last five arrays, then d
 
 A mounted interaction test counts detail reads. A virtual clock covers authorization, four 15-minute intervals, disconnect and reconnect. The periodic checks now run in Rust. The snapshot microbenchmark alternates both paths in one Rust debug binary with 31 measured pairs after five warmups. It excludes Spotify I/O and copies no track bodies in either arm.
 
+### [#257](https://github.com/open-cli-collective/Retune/pull/257) · Review controller and catalog snapshots
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Follow-up state and queue reads per isolated Archive or Ignore | 2 | 0 |
+| Visible batches when Archive and recovery both fail in a two-batch fixture | 1 | 2 |
+| Clean catalog blocking jobs per hour, full player | 120 | 4 |
+| Clean catalog blocking jobs per hour, on-demand host | 120 | 0 |
+| Snapshot acquisition, 20,000 tracks | 1.460 ms | <0.001 ms |
+| First edit while the snapshot is held | 0.88 µs | 22.50 µs |
+| 20,000 artwork-presence lookups | 2.817 ms | 2.977 ms |
+| Build the synthetic catalog from observations | 7.84 ms | 9.52 ms |
+| Repeated dirty save including file sync | 12.81 ms | 10.09 ms |
+| Peak process RSS during those saves | 99.80 MiB | 18.33 MiB |
+
+The mounted desktop probes replay the same interactions on `70354a88` and the branch. The blocking job counts use 120 simulated 30-second ticks. The four remaining dispatches check player checkpoints. The timer still runs.
+
+Catalog experiments used three alternating runs per arm on AC with the runner idle and load checks at both boundaries. Only the Spotify crate was compiled at opt-level 3 in the test profile. Snapshot and lookup medians use 31 samples after five warmups. Builds ran once per process. A single copy-on-write catalog moved the full copy onto the first edit, so the final design shares bounded leaves. It trades some bulk insertion and lookup time for much shorter lock holds during saves.
+
+The save probe changed one track per iteration in a synthetic 20,000-track catalog, cloned, validated, serialized to a temporary file and called sync_all. Times are medians of three run medians with 15 samples after two warmups. Peak RSS is the median of process peaks. With shared pages alone it was 88.84 MiB. Streaming accounts for most of the memory reduction. This excludes rename and parent directory sync and measures a test process, not the entire player.
+
+A guarded macOS release trace at `262e2fe1` used the 50,000-track fixture and a silent local WAV. The player and three WebKit helpers ended three pauses at 225.8, 225.9 and 225.8 MiB. First play briefly reached 426.3 MiB, including 215.5 MiB in the GPU process. Subsequent playing peaks were 226.6 and 226.7 MiB. These are observations from one short run (2 seconds of warmup and three 2-second intervals per phase). Longer runs failed the load guard and were discarded. No long-term memory saving is inferred.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
