@@ -100,6 +100,20 @@ struct SearchCandidates {
     positions: Arc<Vec<usize>>,
 }
 
+/// Detach disposable caches only. Existing queries finish with their own
+/// handles, and the last large allocation drops outside the session lock.
+pub(crate) fn release_caches(session: &Mutex<BrowseSession>) {
+    let old = {
+        let mut state = session.lock().expect("browse revision mutex poisoned");
+        (
+            std::mem::take(&mut state.searches),
+            std::mem::take(&mut state.indexes.search),
+            std::mem::take(&mut state.indexes.ranks),
+        )
+    };
+    drop(old);
+}
+
 impl BrowseSession {
     pub fn indexes(&self) -> &BrowseIndexes {
         &self.indexes
@@ -399,10 +413,12 @@ pub(crate) fn ordered_matches(
     } else {
         positions.iter().copied().for_each(emit);
     }
-    revisions
-        .lock()
-        .expect("browse revision mutex poisoned")
-        .remember(revision, query, positions, tracks.len());
+    if let Some(slot) = slot {
+        let mut state = revisions.lock().expect("browse revision mutex poisoned");
+        if Arc::ptr_eq(&slot, &state.indexes.search) {
+            state.remember(revision, query, positions, tracks.len());
+        }
+    }
     QueryMatches {
         revision,
         matching_ids: Some(ids),
@@ -635,6 +651,47 @@ mod tests {
         assert_eq!(single_move(&[0, 1, 2, 3], &[3, 2, 1, 0]), None);
         assert_eq!(single_move(&[0, 1], &[0, 1]), None);
         assert_eq!(single_move(&[0, 1], &[0, 1, 2]), None);
+    }
+
+    #[test]
+    fn releasing_search_and_sort_caches_keeps_playback_and_active_readers() {
+        let snapshot = fixture_snapshot();
+        let state = Mutex::new(BrowseSession::default());
+        let source = SourceId::Music;
+        let rev = state.lock().unwrap().version_for(&snapshot, source);
+        let search = || query_matches(snapshot.library(), source, "eag", rev, &state).matching_ids;
+        let before = search();
+        let (reader, ranks, navigation) = {
+            let mut s = state.lock().unwrap();
+            for i in 0..8 {
+                s.remember(rev, i.to_string(), vec![0; 500], 4000);
+            }
+            assert_eq!(
+                s.searches.iter().map(|v| v.positions.len()).sum::<usize>(),
+                4000
+            );
+            (
+                s.indexes.search.clone(),
+                Arc::downgrade(&s.indexes.ranks),
+                s.playback_index(rev, &snapshot).unwrap(),
+            )
+        };
+        let old = Arc::downgrade(&reader);
+        release_caches(&state);
+        assert!(ranks.upgrade().is_none());
+        assert!(reader.get().unwrap().is_some());
+        {
+            let s = state.lock().unwrap();
+            assert!(s.searches.is_empty());
+            assert!(s.indexes.search.get().is_none());
+            assert!(Arc::ptr_eq(
+                &navigation,
+                &s.playback_index(rev, &snapshot).unwrap()
+            ));
+        }
+        drop(reader);
+        assert!(old.upgrade().is_none());
+        assert_eq!(search(), before);
     }
 
     #[test]

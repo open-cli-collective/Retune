@@ -89,6 +89,12 @@ use retune_app::{
    value instead, for frontends that receive them from elsewhere.
 5. `Services::shutdown` saves everything before the program ends.
 
+Call `Services::release_browse_caches` after opening if you never use the
+startup window projection, as the CLI and Retroamp do. The host can also call
+it under memory pressure. This drops the reserved snapshot, search history,
+search index and text ranks. Active readers can finish and playback orders
+remain valid. The next search or text sort may have to rebuild its index.
+
 With the feature `media-keys`, `api::MediaKeys` connects the media keys of the
 computer and shows the track in its Now Playing panel. Make one on the main
 thread when the window is there, and pass it every `AppEvent::Player`. On Windows
