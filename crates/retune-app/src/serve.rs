@@ -241,6 +241,30 @@ pub async fn serve(
     Ok(())
 }
 
+struct WireReply<'a>(Option<&'a Value>);
+
+impl crate::request::ReplyEncoder for WireReply<'_> {
+    type Output = Option<String>;
+
+    fn encode<T: serde::Serialize>(self, result: T) -> serde_json::Result<Self::Output> {
+        #[derive(serde::Serialize)]
+        struct Success<'a, T> {
+            id: &'a Value,
+            jsonrpc: &'static str,
+            result: T,
+        }
+        self.0
+            .map(|id| {
+                serde_json::to_string(&Success {
+                    id,
+                    jsonrpc: "2.0",
+                    result,
+                })
+            })
+            .transpose()
+    }
+}
+
 async fn answer(
     services: &Arc<Services>,
     output: &Output,
@@ -257,12 +281,16 @@ async fn answer(
             let is_wait = matches!(request, Request::WaitUntilIdle {});
             let result = match is_wait.then(|| waits.try_acquire()) {
                 Some(Err(_)) => Err("Too many requests wait for playback to end.".into()),
-                _wait => services.request(request, &progress).await,
+                _wait => {
+                    services
+                        .request_with(request, &progress, WireReply(id.as_ref()))
+                        .await
+                }
             };
-            id.as_ref().map(|id| match result {
-                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
-                Err(error) => refusal(id, &error),
-            })
+            match result {
+                Ok(reply) => reply,
+                Err(error) => id.as_ref().map(|id| refusal(id, &error)),
+            }
         }
     };
     if let Some(reply) = reply {
@@ -275,6 +303,21 @@ async fn answer(
 mod tests {
     use super::*;
     use std::sync::mpsc as std_mpsc;
+
+    #[test]
+    fn direct_replies_preserve_json_and_omit_notifications() {
+        use crate::request::ReplyEncoder;
+        let names: Vec<_> = (0..4000).map(|i| format!("Björk \"{i}\"\n")).collect();
+        for id in [Value::Null, json!("a"), json!(42)] {
+            let old = serde_json::to_value(&names).unwrap();
+            let expected = json!({"id": id,"jsonrpc":"2.0","result":old});
+            let text = WireReply(Some(&id)).encode(&names).unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+        }
+        // A map with array keys would fail if serialization ran.
+        let invalid = std::collections::BTreeMap::from([([1, 2], true)]);
+        assert!(WireReply(None).encode(invalid).unwrap().is_none());
+    }
 
     #[test]
     fn mistakes_name_their_request_when_it_has_an_id() {
