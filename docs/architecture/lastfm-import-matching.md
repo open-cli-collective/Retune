@@ -95,6 +95,11 @@ the user archives the remainder. Full acceptance advances. The desktop
 returns that step only after durable enqueue or retry. Completion and
 failure continue to arrive independently through importer events.
 
+The Rust review session tracks overlapping decisions and accepts across
+hosts. It drops speculative navigation and prepared replies on overlap in
+either completion order. The session holds no locks across I/O, and dropping
+a cancelled request releases its turn without changing durable work.
+
 For queue decisions, `commitImportReview` checks the open request before
 writing and publishes the change after the decision. The review controller
 returns the saved state and reopens the queue against the caller's confirmed

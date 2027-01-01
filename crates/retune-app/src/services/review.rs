@@ -1,5 +1,6 @@
 //! Deciding what the Last.fm importer does with each batch. Every change is
 //! announced, so other views of the importer refresh.
+mod activity;
 use super::{AppEvent, Services};
 use crate::lastfm::{
     importer::{
@@ -12,6 +13,7 @@ use crate::lastfm::{
     },
 };
 use crate::message::{MessageCode, UserMessage};
+pub(super) use activity::ReviewActivity;
 
 use crate::spotify_provider::SearchAlbum;
 
@@ -43,6 +45,7 @@ pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage
 /// Missing navigation calls for a fresh read, never another write.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct ReviewUpdate {
+    pub revision: u64,
     pub state: ImportStateView,
     pub queue: Option<QueueWindow>,
 }
@@ -67,16 +70,27 @@ impl ReviewController {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ReviewUpdate, UserMessage> {
+        let turn = services.review_activity.begin();
         let importer = services.importer();
         let mut state = importer.review(key, action).await?;
-        services.import_changed();
+        let revision = turn.committed();
+        let _ = services.emit(AppEvent::ImportReviewCommitted { revision });
         // Publication is independent of the completed mutation. An expired
         // session, lost account or failed read must never invite a second save.
-        let queue = importer
-            .review_window(self.view, &mut state)
-            .await
-            .unwrap_or_default();
-        Ok(ReviewUpdate { state, queue })
+        let queue = if turn.current() {
+            importer
+                .review_window(self.view, &mut state)
+                .await
+                .unwrap_or_default()
+                .filter(|_| turn.current())
+        } else {
+            None
+        };
+        Ok(ReviewUpdate {
+            revision,
+            state,
+            queue,
+        })
     }
 }
 
@@ -202,6 +216,7 @@ impl Services {
         key: ReviewBatchKey,
         action: ReviewAction,
     ) -> Result<ImportStateView, UserMessage> {
+        let _turn = self.review_activity.begin();
         let view = self.importer().review(key, action).await?;
         self.import_changed();
         Ok(view)

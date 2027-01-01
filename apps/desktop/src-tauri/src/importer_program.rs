@@ -229,7 +229,10 @@ impl Frontend {
             (None, Some("event")) => {
                 let data = &line.params["data"];
                 match line.params["event"].as_str() {
-                    Some("importChanged") => tell(window, "lastfm-import-changed", ()),
+                    Some("importReviewCommitted") => tell(window, "lastfm-import-changed", data),
+                    Some("importChanged" | "importDetailReturned") => {
+                        tell(window, "lastfm-import-changed", ())
+                    }
                     Some("importApplyFinished") => {
                         tell(window, "lastfm-import-apply-finished", data)
                     }

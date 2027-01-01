@@ -92,6 +92,10 @@ pub enum AppEvent {
     /// The importer's window asks to show the account and its settings.
     LastfmSettingsWanted,
     ImportChanged,
+    /// Echoed in the commit reply. Independent of the queue index revision.
+    ImportReviewCommitted {
+        revision: u64,
+    },
     /// The originating editor receives the updated detail in its reply.
     ImportDetailReturned {
         editor: String,
@@ -159,6 +163,7 @@ pub struct Services {
     /// Held while another frontend is started, and until this one has quit.
     switching: tokio::sync::Mutex<()>,
     shadow_authorized: watch::Sender<bool>,
+    review_activity: review::ReviewActivity,
     hydrated: tokio::sync::watch::Sender<u8>,
     first_view: Mutex<Option<FirstView>>,
     missing_after_restore: bool,
@@ -320,6 +325,7 @@ impl Services {
             boot: Mutex::new(Some(boot)),
             switching: tokio::sync::Mutex::default(),
             shadow_authorized: watch::channel(false).0,
+            review_activity: Default::default(),
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(Some(FirstView::Reserved(initial_music))),
             app_data_dir: app_data_dir.to_owned(),
@@ -410,6 +416,7 @@ impl Services {
             importer_window: Default::default(),
             switching: tokio::sync::Mutex::default(),
             shadow_authorized: watch::channel(false).0,
+            review_activity: Default::default(),
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(None),
             app_data_dir: app_data_dir.to_owned(),

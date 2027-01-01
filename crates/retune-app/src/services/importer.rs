@@ -331,6 +331,8 @@ impl Services {
         next: Option<ReviewTarget>,
     ) -> Result<ReviewReceipt, UserMessage> {
         let batch_id = batch.batch_id;
+        let turn = self.review_activity.begin();
+        let next = next.filter(|_| turn.current());
         self.importer()
             .apply(
                 batch,
@@ -343,6 +345,13 @@ impl Services {
                 || self.import_changed(),
             )
             .await
+            .map(|mut receipt| {
+                if !turn.current() {
+                    receipt.prepared = None;
+                    receipt.advance = None;
+                }
+                receipt
+            })
             .inspect_err(|error| {
                 log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}")
             })

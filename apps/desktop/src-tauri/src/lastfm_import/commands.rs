@@ -24,16 +24,28 @@ fn emit_to_import_windows<T: Clone + Serialize>(
     Ok(())
 }
 
+pub(crate) fn emit_review_commit(app: &tauri::AppHandle, revision: u64) -> Result<(), String> {
+    notify_review_windows(app, |_| serde_json::json!({ "revision": revision }))
+}
+
 pub(crate) fn emit_import_invalidated(
     app: &tauri::AppHandle,
     reply: Option<(&str, u32)>,
 ) -> Result<(), String> {
+    notify_review_windows(app, |label| {
+        reply
+            .filter(|(origin, _)| *origin == label)
+            .map(|(_, id)| id)
+    })
+}
+
+fn notify_review_windows<T: Serialize + Clone>(
+    app: &tauri::AppHandle,
+    payload: impl Fn(&str) -> T,
+) -> Result<(), String> {
     for label in ["preferences", "main", "lastfm-importer"] {
         if app.get_webview_window(label).is_some() {
-            let returned = reply
-                .filter(|(origin, _)| *origin == label)
-                .map(|(_, id)| id);
-            app.emit_to(label, "lastfm-import-changed", returned)
+            app.emit_to(label, "lastfm-import-changed", payload(label))
                 .map_err(|error| error.to_string())?;
         }
     }
