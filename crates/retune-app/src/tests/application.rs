@@ -148,7 +148,10 @@ fn a_filtered_and_sorted_lookup_queues_exactly_its_rows() {
             art: art.iter().map(|art| art.to_string()).collect(),
             ..Default::default()
         };
-        let queue = app.library_queue(&view, request, filters, None).unwrap();
+        let queue = app
+            .library_plan(&view, request, filters, None)
+            .unwrap()
+            .into_queue();
         let everything = matches!(queue.order, LibraryOrder::Source);
         let (tracks, _) = app.pin_library_queue(view, queue, None).unwrap()().unwrap();
         (tracks.library_positions().unwrap().to_vec(), everything)

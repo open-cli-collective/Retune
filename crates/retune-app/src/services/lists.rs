@@ -5,9 +5,7 @@ use crate::{
     library_view::{BrowseTracks, Projection, RatingView, SelectionDto, TrackView},
     message::UserMessage,
     playback::{PlayOutcome, PlayRequest, PlayingQueue, QueueRequest},
-    playback_resources::{
-        LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue, OUTSIDE_LIBRARY,
-    },
+    playback_resources::{PlaybackResource, PlaylistQueue, OUTSIDE_LIBRARY},
     playlist_view::PlaylistRow,
     track_order::{SortColumn, TrackSort},
     BrowseRequest,
@@ -198,10 +196,7 @@ pub struct TrackList {
 
 enum Rows {
     Queue(PlayingQueue),
-    Library {
-        revision: u64,
-        positions: Vec<usize>,
-    },
+    Library(crate::application::LibraryPlan),
     Playlist {
         queue: PlaylistQueue,
         rows: Vec<PlaylistEntry>,
@@ -226,7 +221,10 @@ impl TrackList {
         let position = |&position: &usize| snapshot.library().tracks()[position].duration.as_secs();
         let duration_secs = match &rows {
             Rows::Queue(queue) => queue.duration_secs(),
-            Rows::Library { positions, .. } => positions.iter().map(position).sum(),
+            Rows::Library(plan) => (0..plan.len())
+                .filter_map(|row| plan.position(row))
+                .map(|row| position(&row))
+                .sum(),
             Rows::Playlist { rows, .. } => rows
                 .iter()
                 .map(|row| match row {
@@ -245,7 +243,7 @@ impl TrackList {
     pub fn len(&self) -> usize {
         match &self.rows {
             Rows::Queue(queue) => queue.len(),
-            Rows::Library { positions, .. } => positions.len(),
+            Rows::Library(plan) => plan.len(),
             Rows::Playlist { rows, .. } => rows.len(),
         }
     }
@@ -283,9 +281,7 @@ impl TrackList {
                 duration_secs: track.duration_secs,
                 enabled: true,
             }),
-            Rows::Library { positions, .. } => {
-                positions.get(index).map(|&row| self.library_row(row))
-            }
+            Rows::Library(plan) => plan.position(index).map(|row| self.library_row(row)),
             Rows::Playlist { rows, .. } => rows.get(index).map(|row| match row {
                 PlaylistEntry::Library(row) => self.library_row(*row),
                 PlaylistEntry::Outside(track) => ListRow {
@@ -499,16 +495,10 @@ impl Services {
     ) -> Result<PlayOutcome, UserMessage> {
         let services = Arc::clone(self);
         let find = crate::tasks::spawn_blocking(move || {
-            let marks = filter.marks();
-            let (request, selection) = services.track_lookup(filter, sort);
-            validate_browse_input(&selection, request.query.as_deref())?;
             let snapshot = services.library.browse_snapshot(None);
-            let keep = |row: &TrackView<'_>| marks.keep(row);
-            let keep: Option<&dyn Fn(&TrackView<'_>) -> bool> =
-                if marks.any() { Some(&keep) } else { None };
             services
-                .application
-                .library_queue(&snapshot, request, selection, keep)
+                .plan_rows(&snapshot, filter, sort)
+                .map(crate::application::LibraryPlan::into_queue)
         });
         self.play_found(async {
             let queue = find.await.map_err(|error| error.to_string())??;
@@ -637,11 +627,8 @@ impl Services {
                 Ok(TrackList::new(library, Rows::Queue(queue)))
             }
             ListSource::Library => {
-                let services = Arc::clone(self);
-                crate::tasks::spawn_blocking(move || services.all_music())
+                self.library_list(TrackFilter::default(), Sort::default())
                     .await
-                    .map_err(|error| error.to_string())?
-                    .map_err(Into::into)
             }
             ListSource::Playlist(id) => {
                 self.playlist_tracks(
@@ -680,30 +667,38 @@ impl Services {
         }
     }
 
-    fn all_music(&self) -> Result<TrackList, String> {
-        let snapshot = self.library.browse_snapshot(None);
-        let reply =
-            self.application
-                .inspect(&snapshot, BrowseRequest::default(), SelectionDto::default());
-        let Projection::Browse(view) = reply.view else {
-            return Err("The library is unavailable.".into());
-        };
-        let (BrowseTracks::Tracks(rows), Some(revision)) = (&view.tracks, view.queue_revision)
-        else {
-            return Err("The library is unavailable.".into());
-        };
-
-        let positions = rows
-            .ids()
-            .filter_map(|id| snapshot.visible_position(id))
-            .collect();
-        Ok(TrackList::new(
+    fn plan_rows(
+        &self,
+        snapshot: &BrowseSnapshot,
+        filter: TrackFilter,
+        sort: Sort,
+    ) -> Result<crate::application::LibraryPlan, UserMessage> {
+        let marks = filter.marks();
+        let (request, selection) = self.track_lookup(filter, sort);
+        validate_browse_input(&selection, request.query.as_deref())?;
+        let keep = |row: &TrackView<'_>| marks.keep(row);
+        self.application.library_plan(
             snapshot,
-            Rows::Library {
-                revision,
-                positions,
-            },
-        ))
+            request,
+            selection,
+            if marks.any() { Some(&keep) } else { None },
+        )
+    }
+
+    /// Pin the displayed order for a virtualized native list and play_list.
+    pub async fn library_list(
+        self: &Arc<Self>,
+        filter: TrackFilter,
+        sort: Sort,
+    ) -> Result<TrackList, UserMessage> {
+        let services = self.clone();
+        crate::tasks::spawn_blocking(move || {
+            let snapshot = services.library.browse_snapshot(None);
+            let plan = services.plan_rows(&snapshot, filter, sort)?;
+            Ok(TrackList::new(snapshot, Rows::Library(plan)))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// Plays a list. Without a position, shuffle may choose the first track,
@@ -718,10 +713,7 @@ impl Services {
                 let index = start.or(queue.index()).unwrap_or(0);
                 return self.play_queued(queue.revision(), index).await;
             }
-            Rows::Library { revision, .. } => QueueRequest::Library(LibraryQueue {
-                revision: *revision,
-                order: LibraryOrder::Source,
-            }),
+            Rows::Library(plan) => QueueRequest::Library(plan.queue()),
             Rows::Playlist { queue, .. } => QueueRequest::Playlist(queue.clone()),
         };
         self.play(PlayRequest { queue, start }, None).await

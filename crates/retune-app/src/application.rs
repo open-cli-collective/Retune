@@ -15,10 +15,50 @@ use crate::{
     track_selection::TrackSelection,
 };
 use retune_core::model::SourceId;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The source index is immutable and pinned to this lookup. Displayed
+/// positions stay in source coordinates all the way to playback.
+pub(crate) struct LibraryPlan {
+    revision: u64,
+    source: Arc<OnceLock<Option<retune_core::browse::BrowseIndex>>>,
+    order: Option<Vec<usize>>,
+}
+
+impl LibraryPlan {
+    fn index(&self) -> &retune_core::browse::BrowseIndex {
+        self.source
+            .get()
+            .and_then(Option::as_ref)
+            .expect("plan pins a populated navigation index")
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.order
+            .as_ref()
+            .map_or_else(|| self.index().source_len(), Vec::len)
+    }
+    pub(crate) fn source_row(&self, row: usize) -> Option<usize> {
+        match &self.order {
+            Some(order) => order.get(row).copied(),
+            None => (row < self.len()).then_some(row),
+        }
+    }
+    pub(crate) fn position(&self, row: usize) -> Option<usize> {
+        self.index().storage_position(self.source_row(row)?)
+    }
+    pub(crate) fn queue(&self) -> LibraryQueue {
+        Self::playback(self.revision, self.order.clone())
+    }
+    pub(crate) fn into_queue(self) -> LibraryQueue {
+        Self::playback(self.revision, self.order)
+    }
+    fn playback(revision: u64, order: Option<Vec<usize>>) -> LibraryQueue {
+        LibraryQueue {
+            revision,
+            order: order.map_or(LibraryOrder::Source, LibraryOrder::Positions),
+        }
+    }
+}
 
 /// Share one instance across navigation, playlist reads and playback so all
 /// three interpret revision handles in the same namespace.
@@ -172,14 +212,13 @@ impl Application {
         Ok(reply)
     }
 
-    /// Queue the rows of a lookup, for hosts that play without showing them.
-    pub fn library_queue(
+    pub(crate) fn library_plan(
         &self,
         snapshot: &BrowseSnapshot,
         request: BrowseRequest,
         filters: SelectionDto,
         keep: Option<&dyn Fn(&TrackView<'_>) -> bool>,
-    ) -> Result<LibraryQueue, UserMessage> {
+    ) -> Result<LibraryPlan, UserMessage> {
         let source = request.source;
         let (revision, indexes) = {
             let mut session = self.session.lock().expect("browse revision mutex poisoned");
@@ -199,17 +238,12 @@ impl Application {
                 .trim()
                 .is_empty();
         if everything && keep.is_none() && request.sort.needed().is_none() {
-            return Ok(LibraryQueue {
+            return Ok(LibraryPlan {
                 revision,
-                order: LibraryOrder::Source,
+                source: indexes.navigation,
+                order: None,
             });
         }
-        let rows: HashMap<u64, usize> = (0..index.source_len())
-            .filter_map(|row| {
-                let position = index.storage_position(row)?;
-                Some((library.tracks()[position].id.0, row))
-            })
-            .collect();
         let reply = self.inspect(snapshot, request, filters);
         let Projection::Browse(BrowseView {
             tracks: BrowseTracks::Tracks(tracks),
@@ -218,6 +252,12 @@ impl Application {
         else {
             return Err(MessageCode::LibraryChanged.into());
         };
+        let rows: std::collections::HashMap<u64, usize> = (0..index.source_len())
+            .filter_map(|row| {
+                let position = index.storage_position(row)?;
+                Some((library.tracks()[position].id.0, row))
+            })
+            .collect();
         let row = |id: u64| rows.get(&id).copied();
         let order: Vec<_> = match keep {
             Some(keep) => tracks
@@ -227,9 +267,10 @@ impl Application {
                 .collect(),
             None => tracks.ids().filter_map(row).collect(),
         };
-        Ok(LibraryQueue {
+        Ok(LibraryPlan {
             revision,
-            order: LibraryOrder::Positions(order),
+            source: indexes.navigation,
+            order: Some(order),
         })
     }
 
