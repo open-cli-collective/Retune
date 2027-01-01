@@ -1520,6 +1520,39 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(1)
   })
 
+  it('keeps a pending archive out of another batch’s accepted projection when recovery fails', async () => {
+    const { state, queue, pages } = importerFixtures()
+    const archive = deferred<void>()
+    let accepted = false
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') {
+        if (accepted) throw new Error('read failed')
+        return { cursor: 0, items: queue, total: 2, nextCursor: null }
+      }
+      if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_review') { await archive.promise; throw new Error('archive failed') }
+      if (command === 'lastfm_import_apply') {
+        accepted = true
+        return { step: 'advance', prepared: null }
+      }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
+    await clickText(view, 'Archive Batch')
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
+    await clickText(view, 'Accept')
+    await waitFor(() => expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(0))
+    expect(accepted).toBe(true)
+    await act(async () => archive.resolve())
+    const rows = view.querySelectorAll('[data-import-nav="queue"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('Release One')
+  })
+
   it('rolls back the optimistic archive even when both save and recovery read fail', async () => {
     const { state, queue, pages } = importerFixtures()
     let failed = false

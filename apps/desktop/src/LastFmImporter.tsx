@@ -1436,7 +1436,7 @@ export default function LastFmImporter() {
     const archived = queueView === 'archives'
     // Acknowledged projections still carry the previous revision. The
     // following queue refresh supplies the new selection's cursor.
-    if (applyProjections.has(queue)) return
+    if (applyProjections.has(savedQueue)) return
     if (!snapshot?.focus || selectedPage === undefined || reviewCursor(snapshot, selectedPage, archived)) return
     let active = true
     const request = { sort: snapshot.sort, query: queueFilter, archived }
@@ -1444,7 +1444,7 @@ export default function LastFmImporter() {
       if (active && cursor && snapshot.query === request.query) snapshot.focus = { ...request, anchor: selectedPage, cursor }
     }).catch(error => { if (active) handleQueueError(error) })
     return () => { active = false }
-  }, [applyProjections, queue, snapshot, selectedPage, queueView, queueFilter, handleQueueError])
+  }, [applyProjections, savedQueue, snapshot, selectedPage, queueView, queueFilter, handleQueueError])
   const states = stateWords()
   const applyFilter = useCallback((query: string) => {
     const show = () => {
@@ -1829,18 +1829,24 @@ export default function LastFmImporter() {
     if (appliedPage === undefined || step === 'stay') return
     focusQueueAfterOpen.current = true
     advancingApply.current = true
-    const projection = projectAcknowledgedImportApply(queue, appliedPage, step === 'archive-remainder')
+    // Apply to saved rows only. A different archive can still be rejected.
+    const acknowledge = (rows: ImportQueueItem[]) => projectAcknowledgedImportApply(rows, appliedPage, step === 'archive-remainder')
+    const projection = acknowledge(savedQueue)
+    const hidden = new Set([...pendingIgnores.current, ...archiving])
     const hint = snapshot && advance?.revision === snapshot.revision && advance.applied === appliedPage &&
       !pendingIgnores.current.size && !pendingArchives.current.size ? advance : undefined
     const navigableProjection = hint
       ? bindQueue(filteredQueue.filter(item => item.page !== appliedPage), filteredQueue)
-      : filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
+      : filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), hidden), queueFilter)
     const next = hint
       ? navigableProjection.find(item => item.page === hint.next?.page)
       : nextRemainingImportQueue(navigableProjection, selected, sort)
     if (next && snapshot && hint?.next) cacheQueueRows(snapshot, [hint.next])
-    applyProjections.add(projection)
-    setQueue(projection)
+    setQueue(current => {
+      const acknowledged = current === savedQueue ? projection : acknowledge(current)
+      applyProjections.add(acknowledged)
+      return acknowledged
+    })
     setSelectedBatchPages(current => {
       if (!current.has(appliedPage)) return current
       const pages = new Set(current)
