@@ -1415,6 +1415,17 @@ The event probes compare against `4f7cc42e`. The deadline fixture aligns a fixed
 
 Work counts follow the previous full-page and per-occurrence paths and the new native cursor and pinned playlist tests. Retroamp still scans its local song IDs to apply the patch and retains presentation data for grouping and search. These are work counts, not timing measurements.
 
+### [#262](https://github.com/open-cli-collective/Retune/pull/262) · Headless review and importer worker lifetime
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| 4,000-batch first response, serialized JSON | 50,647 B | 317 B |
+| Navigation entries returned | 4,000 | 0 |
+| Batch labels returned | 64 | 1 |
+| Scheduled polling while waiting on a continuously active worker | 20/s | 0 |
+
+The deterministic payload test compares open with current on separate cold projections of the same synthetic queue. Both return the same selected batch and neighbors. The smaller response is for clients that only show one batch. Poll counts come from the 50 ms loop and its event-driven replacement. A paused-clock regression covers handoff and a short job entirely inside the grace period.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
