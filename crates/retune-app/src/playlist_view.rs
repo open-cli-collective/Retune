@@ -133,6 +133,8 @@ pub struct PlaylistTracksReply<'a> {
     /// The library that `Catalog` rows refer to.
     #[serde(skip)]
     pub library: std::sync::Arc<retune_core::model::Library>,
+    #[serde(skip)]
+    pub(crate) snapshot: &'a crate::library::BrowseSnapshot,
 }
 
 pub fn playlist_track_views<'a>(
