@@ -89,6 +89,19 @@ use retune_app::{
    value instead, for frontends that receive them from elsewhere.
 5. `Services::shutdown` saves everything before the program ends.
 
+### Sharing one running application
+
+Open and start once. Give each trusted in-process client a clone of the same
+`Arc<Services>`. Each calls `subscribe_events()` before reading its first
+snapshot, then awaits `next()` on its own cursor. Refresh affected views on
+`ClientUpdate::Event`. On `Missed`, subscribe again before reloading state
+so older buffered events cannot replace the new snapshot. One shared history
+holds at most 64 events. Dropping a receiver detaches just that observer.
+
+Keep one owner for prompts, URLs, background work and shutdown. Playback,
+settings and import decisions are shared. The receiver observes changes and
+does not hold the data folder open. This needs no listener or extra process.
+
 Call `Services::release_browse_caches` after opening if you never use the
 startup window projection, as the CLI and Retroamp do. The host can also call
 it under memory pressure. This drops the reserved snapshot, search history,

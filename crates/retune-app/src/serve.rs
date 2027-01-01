@@ -470,6 +470,43 @@ mod tests {
     }
 
     #[test]
+    fn independent_clients_share_events_and_can_fall_behind_or_leave() {
+        use crate::api::ClientUpdate;
+        let (_data, services) = open();
+        crate::tasks::block_on(async {
+            let mut a = services.subscribe_events();
+            let mut b = services.subscribe_events();
+            services.emit(AppEvent::LibraryChanged).unwrap();
+            let Some(ClientUpdate::Event(first)) = a.next().await else {
+                panic!()
+            };
+            let Some(ClientUpdate::Event(second)) = b.next().await else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(&first, &second));
+            for revision in 0..80 {
+                services
+                    .emit(AppEvent::ImportReviewCommitted { revision })
+                    .unwrap();
+                let Some(ClientUpdate::Event(event)) = a.next().await else {
+                    panic!()
+                };
+                assert!(
+                    matches!(*event, AppEvent::ImportReviewCommitted {revision: r} if r == revision)
+                );
+            }
+            assert!(matches!(b.next().await, Some(ClientUpdate::Missed(16))));
+            drop(b);
+            services.emit(AppEvent::PlaylistsChanged).unwrap();
+            drop(services);
+            assert!(
+                matches!(a.next().await, Some(ClientUpdate::Event(e)) if matches!(*e, AppEvent::PlaylistsChanged))
+            );
+            assert!(a.next().await.is_none());
+        });
+    }
+
+    #[test]
     fn list_replies_hold_their_budget_until_written() {
         let (_data, services) = open();
         let (allow, allowed) = std_mpsc::channel();

@@ -4,6 +4,7 @@
 //! callback and a way to open URLs; it adds windows, prompts or output.
 mod backup;
 mod browse;
+mod clients;
 mod handover;
 mod importer;
 mod importer_window;
@@ -21,6 +22,8 @@ pub(crate) mod views;
 
 pub use backup::BackupImport;
 pub use browse::{SpotifyDestination, SpotifyNavigation};
+use clients::Clients;
+pub use clients::{ClientEvents, ClientUpdate};
 use importer_window::ImporterWindow;
 pub use importer_window::IMPORTER_WINDOW;
 pub use lists::{
@@ -166,6 +169,7 @@ pub struct Services {
     missing_after_restore: bool,
     pub(crate) app_data_dir: PathBuf,
     development_credentials: bool,
+    clients: Arc<Clients>,
     events: EventSink,
     open_url: UrlOpener,
     _data_folder: Option<DataFolderLock>,
@@ -183,12 +187,17 @@ impl Services {
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let player = Player::watch();
         let importer_window = Arc::<ImporterWindow>::default();
+        let clients = Arc::<Clients>::default();
         let events: EventSink = {
+            let clients = Arc::downgrade(&clients);
             let player = Arc::clone(&player);
             let importer_window = Arc::clone(&importer_window);
             Arc::new(move |event| {
                 Player::observe(&player, &event);
                 importer_window.event(&event);
+                if let Some(clients) = clients.upgrade() {
+                    clients.publish(&event);
+                }
                 (host.events)(event)
             })
         };
@@ -327,6 +336,7 @@ impl Services {
             missing_after_restore,
             development_credentials: host.development_credentials,
             player,
+            clients,
             events,
             open_url: host.open_url,
             importer_window,
@@ -420,6 +430,7 @@ impl Services {
             missing_after_restore: false,
             development_credentials: true,
             player: Player::watch(),
+            clients: Arc::default(),
             events: Arc::new(|_| Ok(())),
             open_url: Arc::new(|_| Err("Tests do not open a browser.".into())),
             _data_folder: None,
