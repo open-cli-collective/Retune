@@ -403,7 +403,13 @@ struct QueueReply<'a> {
     index: Option<usize>,
     /// For `playQueued`.
     revision: Option<u64>,
-    tracks: Vec<ListRow<'a>>,
+    #[schemars(with = "Vec<ListRow<'a>>")]
+    #[serde(serialize_with = "serialize_rows")]
+    tracks: &'a TrackList,
+}
+
+fn serialize_rows<S: Serializer>(list: &TrackList, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq((0..list.len()).filter_map(|row| list.get(row)))
 }
 
 impl Serialize for Queue {
@@ -416,7 +422,7 @@ impl Serialize for Queue {
         QueueReply {
             index,
             revision: list.queue_revision(),
-            tracks: (0..list.len()).filter_map(|row| list.get(row)).collect(),
+            tracks: list,
         }
         .serialize(serializer)
     }
