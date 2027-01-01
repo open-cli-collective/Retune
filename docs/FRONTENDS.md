@@ -44,6 +44,11 @@ Things to know:
 - Retune reads no more requests while 256 are running or have a reply that waits
   to be read. Not even `pause` gets through then, so keep reading the output
   while you send requests. After a minute without progress it quits. Of these, 64 can be `waitUntilIdle`. More of them fail.
+- Each connection prepares at most two full list replies at once across
+  `listTracks`, `listPlaylistTracks`, `getQueue` and `listNames`. Later ones
+  wait for a write to finish before reading their snapshot. Other requests
+  can still run within the overall limit. Wait for the reply before making
+  a change if you need a listing of the state before that change.
 - Every request needs `"jsonrpc":"2.0"`. An `id` is a string or a number. A
   request without one gets no reply. Batches are not supported.
 - An action that has nothing to tell replies `null`.
