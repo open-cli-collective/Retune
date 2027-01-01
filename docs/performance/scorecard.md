@@ -1390,6 +1390,21 @@ The save probe changed one track per iteration in a synthetic 20,000-track catal
 
 A guarded macOS release trace at `262e2fe1` used the 50,000-track fixture and a silent local WAV. The player and three WebKit helpers ended three pauses at 225.8, 225.9 and 225.8 MiB. First play briefly reached 426.3 MiB, including 215.5 MiB in the GPU process. Subsequent playing peaks were 226.6 and 226.7 MiB. These are observations from one short run (2 seconds of warmup and three 2-second intervals per phase). Longer runs failed the load guard and were discarded. No long-term memory saving is inferred.
 
+
+### Follow-up architecture experiments
+
+These comparisons isolate work within the integration branch. The local runner was busy, so these are deterministic counts and storage calculations. They do not measure elapsed time, energy or total resident memory.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Redundant reads after an isolated decision's delayed notification [#258](https://github.com/open-cli-collective/Retune/pull/258) | 2 | 0 |
+| Required state and queue reads on another editor's change during save [#258](https://github.com/open-cli-collective/Retune/pull/258) | 0, stale | 2, detail refreshed |
+| Distinct deadlines for 136 staggered timer requests [#259](https://github.com/open-cli-collective/Retune/pull/259) | 136 | 120 |
+| ID map entries on dense and sparse 129 and 128 track fixtures [#259](https://github.com/open-cli-collective/Retune/pull/259) | 129 and 128 | 0 and 1 |
+| Private position slots per native all-music list, 50,000 tracks | 50,000 | 0 |
+
+The event probes compare against `4f7cc42e`. The deadline fixture aligns a fixed set of requests. Remote polls can wait less than 30 seconds longer to preserve their minimum intervals. The ID fixture removes the penultimate row. The native list experiment removes the first track from 50,001, opens two lists, and verifies that both pin the same source index. Each avoids 400,000 bytes of position elements on a 64-bit host. The shared index stays alive for the lifetime of its readers. Filtered and sorted lists still retain their own order.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
