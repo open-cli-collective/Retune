@@ -65,6 +65,8 @@ export function createLastFmGateway(invoke: Invoker) {
     preparePage: ({ batchId, artist, album }: Batch) => invoke<null>('lastfm_import_page', { batchId, artist, album, prepareOnly: true }),
     combineBatches: (batchIds: number[]) => requestPage('lastfm_import_combine_batches', { batchIds }),
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),
+    commitReview: (batch: Batch, action: ReviewAction, view: Extract<QueueRequest, { kind: 'open' }>) =>
+      invoke<{ state: LastFmImportState; queue: QueueWindow | null }>('lastfm_import_review', { ...batch, action, view }),
     review: ({ batchId, action, artist, album }: Batch & { action: ReviewAction }) => invoke<LastFmImportState>('lastfm_import_review', { batchId, action, artist, album }),
     saveOptions: ({ batchId, artist, album }: Batch, options: ReviewState) => invoke<void>('lastfm_import_options', { batchId, artist, album, options }),
     apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState, next?: Batch | ReviewView) => invoke<{ step: ReviewStep; advance?: ReviewAdvance; prepared: WirePage | null }>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options, ...(next && { next }) })

@@ -5,7 +5,7 @@ use retune_app::api::{
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportApplyFinished, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportQueuePage, ImportQueueRequest, ImportQueueWindow,
     ImportStateView, ReviewAction, ReviewBatchKey, ReviewControls, ReviewEdits, ReviewReceipt,
-    ReviewTarget, SyncStatus, UserMessage, LASTFM_QUEUE_PAGE_LIMIT,
+    ReviewTarget, ReviewUpdate, SyncStatus, UserMessage, LASTFM_QUEUE_PAGE_LIMIT,
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -180,6 +180,13 @@ pub(crate) async fn lastfm_import_rename_batch(
         .await
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReviewResponse {
+    State(ImportStateView),
+    Update(Box<ReviewUpdate>),
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub(crate) async fn lastfm_import_review(
     app: tauri::AppHandle,
@@ -187,18 +194,27 @@ pub(crate) async fn lastfm_import_review(
     action: ReviewAction,
     artist: String,
     album: String,
-) -> Result<ImportStateView, UserMessage> {
-    app.state::<crate::AppState>()
-        .services
-        .review_import_batch(
-            ReviewBatchKey {
-                batch_id,
-                artist,
-                album,
-            },
-            action,
-        )
-        .await
+    view: Option<ImportQueueRequest>,
+) -> Result<ReviewResponse, UserMessage> {
+    let state = app.state::<crate::AppState>();
+    let key = ReviewBatchKey {
+        batch_id,
+        artist,
+        album,
+    };
+    if let Some(view) = view {
+        let update = state
+            .services
+            .commit_import_review(key, action, view)
+            .await?;
+        Ok(ReviewResponse::Update(Box::new(update)))
+    } else {
+        state
+            .services
+            .review_import_batch(key, action)
+            .await
+            .map(ReviewResponse::State)
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]

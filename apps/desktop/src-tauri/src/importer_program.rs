@@ -321,6 +321,10 @@ fn request(command: &str, args: &Value) -> Option<(&'static str, Value)> {
             json!({ "batch": batch(), "name": args["name"] }),
         ),
         "start_lastfm_import" => ("startImport", json!({ "defaults": args["defaults"] })),
+        "lastfm_import_review" if !args["view"].is_null() => (
+            "commitImportReview",
+            json!({ "batch": batch(), "action": args["action"], "view": args["view"] }),
+        ),
         "lastfm_import_review" => (
             "reviewImportBatch",
             json!({ "batch": batch(), "action": args["action"] }),
@@ -553,6 +557,10 @@ mod tests {
         looking["view"] = json!({"kind": "open", "sort": "plays", "query": "", "archived": false});
         let (method, params) = request("lastfm_import_queue", &looking).unwrap();
         assert_eq!(method, "searchImportBatches");
+        assert!(Request::read(method, params).is_ok());
+        let (method, params) = request("lastfm_import_review", &looking).unwrap();
+        assert_eq!(method, "commitImportReview");
+        assert_eq!(params["view"], looking["view"]);
         assert!(Request::read(method, params).is_ok());
         looking["next"] = json!({"batchId": 2, "artist": "A", "album": "C"});
         let (method, params) = request("lastfm_import_apply", &looking).unwrap();

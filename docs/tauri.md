@@ -420,3 +420,7 @@ and any required native/manual evidence is identified honestly. Once complete,
 move durable decisions into this document or the owning domain architecture
 document and retire the finding text. Do not retain stale severity counts,
 line-number evidence, or accepted-deviation language as current architecture.
+
+An optional open view on `lastfm_import_review` routes the embedded and
+standalone importers through `commitImportReview`. Without a view they keep
+the state-only response.
