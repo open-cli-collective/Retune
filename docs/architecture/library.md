@@ -770,3 +770,11 @@ first checks its storage slot. A miss builds one shared map of displaced IDs,
 which survives overlay edits and expires with its catalog. Resource batches
 resolve merged URIs through the shared URI index while retaining the requested
 provider URI. Single cold URI requests avoid building that index.
+
+A native host can subscribe with `Services::library_changes` before loading
+a list. Keep a separate `TrackList::cursor` for each materialized view.
+`track_updates` coalesces the bounded history into absolute activity values
+by ID. Apply these to all matching occurrences. A missed window, changed
+catalog or activity-sensitive order or filter requires reopening the list.
+The cursor owns no tracks and advances only on a successful patch. Queue,
+playlist membership and settings notifications remain independent.

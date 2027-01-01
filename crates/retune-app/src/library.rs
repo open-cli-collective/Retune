@@ -116,7 +116,6 @@ impl LibraryChanges {
     }
 
     /// Multiple writes may coalesce. None means the session was dropped.
-    #[cfg(test)]
     pub async fn changed(&mut self) -> Option<LibraryRevision> {
         self.0.changed().await.ok()?;
         Some(self.current())

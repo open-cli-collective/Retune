@@ -1,4 +1,5 @@
 //! Lists of tracks to show and to play from, the same for every source.
+mod updates;
 use super::{views::validate_browse_input, Services};
 use crate::library::BrowseSnapshot;
 use crate::{
@@ -14,6 +15,7 @@ use retune_core::model::{SourceId, TrackId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use std::{future::Future, sync::Arc};
+pub use updates::{TrackActivity, TrackCursor};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListSource {
@@ -190,6 +192,7 @@ pub struct ListRow<'a> {
 /// frontend can keep the list and only ask for the rows in view.
 pub struct TrackList {
     snapshot: BrowseSnapshot,
+    follows_activity: bool,
     rows: Rows,
     duration_secs: u64,
 }
@@ -236,6 +239,7 @@ impl TrackList {
         };
         Self {
             snapshot,
+            follows_activity: false,
             rows,
             duration_secs,
         }
@@ -564,6 +568,7 @@ impl Services {
             }
             *display = Some(order);
         }
+        list.follows_activity = self.sort(sort).follows_activity();
         Ok(list)
     }
 
@@ -734,8 +739,11 @@ impl Services {
         let services = self.clone();
         crate::tasks::spawn_blocking(move || {
             let snapshot = services.library.browse_snapshot(None);
+            let follows_activity = filter.marks().any() || services.sort(sort).follows_activity();
             let plan = services.plan_rows(&snapshot, filter, sort)?;
-            Ok(TrackList::new(snapshot, Rows::Library(plan)))
+            let mut list = TrackList::new(snapshot, Rows::Library(plan));
+            list.follows_activity = follows_activity;
+            Ok(list)
         })
         .await
         .map_err(|error| error.to_string())?

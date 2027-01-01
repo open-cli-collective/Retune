@@ -416,3 +416,63 @@ async fn complete_library_lists_reuse_source_rows_after_a_removal() {
         second.get(49_999).unwrap().uri
     );
 }
+
+#[tokio::test]
+async fn live_cursors_coalesce_activity_and_reopen_when_order_or_catalog_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let mut watch = services.library_changes();
+    let list = services.track_list(ListSource::Library).await.unwrap();
+    let mut first = list.cursor().unwrap();
+    let mut second = list.cursor().unwrap();
+    let mut sorted = services
+        .library_list(
+            TrackFilter::default(),
+            Sort {
+                column: Some(SortColumn::Plays),
+                desc: true,
+            },
+        )
+        .await
+        .unwrap()
+        .cursor()
+        .unwrap();
+    let mut filtered = services
+        .library_list(
+            TrackFilter {
+                played: Some(true),
+                ..Default::default()
+            },
+            Sort::default(),
+        )
+        .await
+        .unwrap()
+        .cursor()
+        .unwrap();
+    let track = list.get(173).unwrap();
+    let id = track.id.unwrap();
+    services.library.record_play(track.uri, 7).unwrap();
+    assert!(watch.changed().await.is_some());
+    assert_eq!(
+        services.track_updates(&mut first).unwrap()[&id].play_count,
+        1
+    );
+    services.library.record_play(track.uri, 8).unwrap();
+    services.click_track_star(id, 4).await.unwrap();
+    for cursor in [&mut first, &mut second] {
+        let delta = services.track_updates(cursor).unwrap();
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[&id].play_count, 2);
+        assert_eq!(delta[&id].rating.unwrap().stars, 4);
+        assert!(services.track_updates(cursor).unwrap().is_empty());
+    }
+    assert!(services.track_updates(&mut sorted).is_none());
+    assert!(services.track_updates(&mut filtered).is_none());
+    services.set_track_enabled(id, false).await.unwrap();
+    assert!(!services.track_updates(&mut first).unwrap()[&id].enabled);
+    services
+        .library
+        .mutate(|library| Ok(library.remove_uris(&[track.uri.to_string()])))
+        .unwrap();
+    assert!(services.track_updates(&mut first).is_none());
+}
