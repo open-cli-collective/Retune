@@ -159,8 +159,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn review_import<T>(
-    service: &Service,
+pub(super) async fn review_import<T, R: Send + 'static>(
+    service: &Arc<Service>,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     library: &crate::store::LibraryState,
@@ -168,7 +168,8 @@ pub(super) async fn review_import<T>(
     connection_state: impl FnOnce() -> Result<bool, UserMessage>,
     key: ReviewBatchKey,
     action: ReviewAction,
-) -> Result<ImportStateView, UserMessage>
+    publish: impl Fn(bool) -> R + Send + 'static,
+) -> Result<(ImportStateView, R), UserMessage>
 where
     T: retune_spotify::client::Transport,
 {
@@ -187,26 +188,40 @@ where
     .await?
     .0;
     drop(membership_guard);
-    service
-        .review_action(
-            &binding.lastfm_username,
-            &binding.spotify_account_id,
-            key.batch_id,
-            action,
-            &key.artist,
-            &key.album,
-        )
-        .await?;
-    if action.sweeps_backlog() {
-        service
-            .sweep_backlog_with_mappings(
-                library,
+    // The decision and its optional sweep are distinct publications. Either
+    // can outlive the caller. Only the follow-up projection is cancellable.
+    let writer = Arc::clone(service);
+    let catalog = library.clone();
+    let published = crate::tasks::spawn(async move {
+        writer
+            .review_action(
                 &binding.lastfm_username,
                 &binding.spotify_account_id,
+                key.batch_id,
+                action,
+                &key.artist,
+                &key.album,
             )
             .await?;
-    }
-    current_import_view(service, lastfm).await
+        let revision = publish(false);
+        if action.sweeps_backlog() {
+            let result = writer
+                .sweep_backlog_with_mappings(
+                    &catalog,
+                    &binding.lastfm_username,
+                    &binding.spotify_account_id,
+                )
+                .await;
+            // Refresh may fail after committing increments. Invalidate even
+            // on failure and when only the projected backlog changed.
+            publish(true);
+            result?;
+        }
+        Ok::<_, UserMessage>(revision)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok((current_import_view(service, lastfm).await?, published))
 }
 
 pub(super) async fn update_import_options<T>(

@@ -331,37 +331,55 @@ impl Services {
         next: Option<ReviewTarget>,
     ) -> Result<ReviewReceipt, UserMessage> {
         let batch_id = batch.batch_id;
-        self.importer()
-            .apply(
-                batch,
-                selected_ids,
-                archive_batch,
-                archive_remainder,
-                options,
-                next,
-                || self.start_apply_worker(),
-                || self.import_changed(),
-            )
-            .await
-            .inspect_err(|error| {
-                log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}")
-            })
+        let selected_ids = selected_ids.to_vec();
+        let services = Arc::clone(self);
+        let task = self.review_activity.dispatch(move |turn| async move {
+            let next = next.filter(|_| turn.current());
+            services
+                .importer()
+                .apply(
+                    batch,
+                    &selected_ids,
+                    archive_batch,
+                    archive_remainder,
+                    options,
+                    next,
+                    || services.start_apply_worker(),
+                    || services.import_changed(),
+                )
+                .await
+                .map(|mut receipt| {
+                    if !turn.current() {
+                        receipt.prepared = None;
+                        receipt.advance = None;
+                    }
+                    receipt
+                })
+        });
+        task.await.map_err(|e| e.to_string())?.inspect_err(
+            |error| log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}"),
+        )
     }
 
     pub async fn retry_import(
         self: &Arc<Self>,
         batch_id: u32,
     ) -> Result<ImportStateView, UserMessage> {
-        self.importer()
-            .retry_apply(
-                batch_id,
-                || self.start_apply_worker(),
-                || self.import_changed(),
-            )
-            .await
-            .inspect_err(|error| {
-                log::warn!(target: "lastfm_import", "retry refused batch={batch_id}: {error}")
-            })
+        let services = Arc::clone(self);
+        let task = self.review_activity.dispatch(move |turn| async move {
+            let _guard = turn;
+            services
+                .importer()
+                .retry_apply(
+                    batch_id,
+                    || services.start_apply_worker(),
+                    || services.import_changed(),
+                )
+                .await
+        });
+        task.await.map_err(|e| e.to_string())?.inspect_err(
+            |error| log::warn!(target: "lastfm_import", "retry refused batch={batch_id}: {error}"),
+        )
     }
 
     /// Waits until no download, sync or apply is running. For a host that has

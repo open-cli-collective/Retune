@@ -1485,7 +1485,9 @@ describe('mounted native interaction boundaries', () => {
     expect([...view.querySelector<HTMLSelectElement>('select[aria-label="Queue view"]')!.options].find((option) => option.value === 'archives')?.textContent).toBe('Archives (0)')
   })
 
-  it.each(['Archive Batch', 'Ignore batch'])('reconciles %s from the saved review without extra reads', async button => {
+  it.each([
+    ['Archive Batch', 'before'], ['Ignore batch', 'before'], ['Archive Batch', 'after'], ['Ignore batch', 'other'],
+  ])('reconciles %s with notification delivered %s', async (button, timing) => {
     const { state, queue, pages } = importerFixtures()
     const save = deferred<void>()
     const archive = button === 'Archive Batch'
@@ -1501,7 +1503,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_review') {
         await save.promise
         saved = true
-        return args?.view ? { state, queue: window() } : state
+        return args?.view ? { revision: 17, state, queue: window() } : state
       }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
@@ -1512,11 +1514,14 @@ describe('mounted native interaction boundaries', () => {
     const start = invokeMock.mock.calls.length
     await clickText(view, button)
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
-    await emitNativeEvent('lastfm-import-changed', null)
+    if (timing === 'other') pages.set(2, { ...pages.get(2)!, album: 'Edited elsewhere' })
+    if (timing !== 'after') await emitNativeEvent('lastfm-import-changed', { revision: timing === 'other' ? 18 : 17 })
     await act(async () => save.resolve())
+    if (timing === 'other') await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Edited elsewhere'))
+    if (timing === 'after') await emitNativeEvent('lastfm-import-changed', { revision: 17 })
     const calls = invokeMock.mock.calls.slice(start)
     expect(calls.filter(([name]) => name === 'lastfm_import_review')).toHaveLength(1)
-    expect(calls.filter(([name]) => name === 'lastfm_import_state' || name === 'lastfm_import_queue')).toHaveLength(0)
+    expect(calls.filter(([name]) => name === 'lastfm_import_state' || name === 'lastfm_import_queue')).toHaveLength(timing === 'other' ? 2 : 0)
     expect(view.querySelectorAll('[data-import-nav="queue"]')).toHaveLength(1)
   })
 

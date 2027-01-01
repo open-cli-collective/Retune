@@ -149,7 +149,11 @@ returned queue only if the original view still matches. If the queue is
 missing or stale, reopen it without repeating the action. A caller that
 only needs state can still use `reviewImportBatch`. In the CLI, add
 `--view` with the same JSON open request to `retune import review` to
-receive the queue alongside the saved state.
+receive the queue alongside the saved state. A coordinated commit publishes
+`importReviewCommitted` with the same `revision` as its reply. This number is
+local to the service lifetime, separate from the queue revision. Suppress
+only the exact notification already covered by an installed reply. Treat
+unrecognized or missed changes as a reason to read again.
 
 Retune's importer can be the window of another frontend, so a frontend needs
 none of its own. Retroamp uses it like this:

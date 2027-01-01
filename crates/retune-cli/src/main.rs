@@ -102,6 +102,7 @@ fn host(program: Option<Output>, loaded: Arc<AtomicBool>) -> Host {
                     | AppEvent::SyncStatusChanged
                     | AppEvent::LastfmChanged
                     | AppEvent::ImportChanged
+                    | AppEvent::ImportReviewCommitted { .. }
                     | AppEvent::ImportDetailReturned { .. }
             );
             if news || loaded.load(Ordering::Acquire) {
