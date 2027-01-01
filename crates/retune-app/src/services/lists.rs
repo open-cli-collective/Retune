@@ -318,6 +318,25 @@ impl TrackList {
         }
     }
 
+    /// Complete library metadata from this list's snapshot. An external
+    /// row or a queue entry without a matching identity returns None.
+    pub fn library_track(&self, index: usize) -> Option<Track> {
+        let position = match &self.rows {
+            Rows::Library(plan) => plan.position(index)?,
+            Rows::Playlist { rows, .. } => match rows.get(self.source_row(index)?)? {
+                PlaylistEntry::Library(row) => *row,
+                PlaylistEntry::Outside(_) => return None,
+            },
+            Rows::Queue(_) => self.snapshot.visible_position(self.get(index)?.id?)?,
+        };
+        let library = self.snapshot.library();
+        let track = library.tracks().get(position)?;
+        Some(Track::new(TrackView::from_track(
+            track,
+            library.effective_rating(track),
+        )))
+    }
+
     /// The first row with a track.
     pub fn position(&self, uri: &str) -> Option<usize> {
         match &self.rows {

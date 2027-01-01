@@ -390,6 +390,11 @@ async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_posit
         assert_eq!(wire_rows[at]["uri"], native.get(at).unwrap().uri);
     }
     assert_eq!(native.get(0).unwrap().id, None);
+    assert!(native.library_track(0).is_none());
+    let pinned = native.library_track(1).unwrap();
+    services.click_track_star(pinned.id, 4).await.unwrap();
+    assert_eq!(native.library_track(2).unwrap(), pinned);
+    assert_ne!(services.track(pinned.id).unwrap().rating, pinned.rating);
     assert_eq!(native.source_row(3), None);
     services.play_list(&native, Some(2)).await.unwrap();
     let playing = services.track_list(ListSource::Queue).await.unwrap();

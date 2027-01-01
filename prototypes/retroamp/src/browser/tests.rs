@@ -195,6 +195,23 @@ fn the_library_finds_plays_and_adds_music() {
         assert_eq!(browser.mine.info(), "7 tracks, 35:50");
     });
 
+    // A rating written by a different client emits no shell event. The
+    // library observer patches the existing rows, even with no player change.
+    let id = tasks::block_on(
+        rig.services
+            .track_list(retune_app::api::ListSource::Library),
+    )
+    .unwrap()
+    .get(0)
+    .unwrap()
+    .id
+    .unwrap();
+    for expected in [4, 0] {
+        tasks::block_on(rig.services.click_track_star(id, 4)).unwrap();
+        rig.until(window, "rating patch", |browser, _| {
+            browser.mine.test_rating(id) == Some(expected)
+        });
+    }
     // An artist, in the order the albums came out, then one of them.
     let [artists, albums, tracks] = [Pane::Artists, Pane::Albums, Pane::Tracks]
         .map(|pane| rig.see(window, |browser, _| browser.area(pane)));
@@ -294,6 +311,10 @@ fn the_library_finds_plays_and_adds_music() {
     });
     rig.until(window, "top rated", |browser, _| {
         browser.mine.info() == "0 tracks, 0:00"
+    });
+    tasks::block_on(rig.services.click_track_star(id, 4)).unwrap();
+    rig.until(window, "rating changes membership", |browser, _| {
+        browser.len(Pane::Tracks) == 1
     });
     tasks::block_on(rig.services.shutdown());
 }

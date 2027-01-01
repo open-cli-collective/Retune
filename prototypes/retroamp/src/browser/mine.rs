@@ -17,8 +17,8 @@ use crate::{
 use chrono::{DateTime, Local};
 use gpui::{div, prelude::*, Context, Div, Entity, Task, Window};
 use retune_app::api::{
-    PlaylistListView, Services, Sort, SortColumn, Track, TrackFilter, TrackRef, UserMessage,
-    UNCATEGORIZED,
+    MessageCode, PlaylistListView, Services, Sort, SortColumn, Track, TrackCursor, TrackFilter,
+    TrackRef, UserMessage, UNCATEGORIZED,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -142,27 +142,41 @@ impl Song {
     }
 }
 
-async fn songs(on: &Arc<Services>, view: View, sort: Sort) -> Result<Vec<Song>, UserMessage> {
-    let View::Playlist(id) = view else {
-        let page = on.tracks(view.filter(), sort).await?;
-        return Ok(page.tracks.into_iter().map(Song::track).collect());
+async fn songs(
+    on: &Arc<Services>,
+    view: View,
+    sort: Sort,
+) -> Result<(Vec<Song>, Option<TrackCursor>), UserMessage> {
+    let list = match view {
+        View::Playlist(id) => on.playlist_list(id, sort).await?,
+        _ => match on.library_list(view.filter(), sort).await {
+            Ok(list) => list,
+            // An oversized library can still use the scan-only projection.
+            Err(e) if e.reason == MessageCode::LibraryChanged => {
+                let page = on.tracks(view.filter(), sort).await?;
+                return Ok((page.tracks.into_iter().map(Song::track).collect(), None));
+            }
+            Err(e) => return Err(e),
+        },
     };
-    let list = on.sorted_playlist(id, sort).await?;
-    let song = |(_, row): (usize, retune_app::api::ListRow<'_>)| {
-        let known = row.id.and_then(|id| on.track(id)).map(Song::track);
-        known.unwrap_or_else(|| Song {
-            uri: row.uri.into(),
-            name: row.name.into(),
-            artist: row.art.into(),
-            album: row.alb.into(),
-            genre: UNCATEGORIZED.into(),
-            secs: row.duration_secs,
-            enabled: row.enabled,
-            find: format!("{}\n{}\n{}", row.name, row.art, row.alb).to_lowercase(),
-            ..Default::default()
+    let song = |at| {
+        let known = list.library_track(at).map(Song::track);
+        known.unwrap_or_else(|| {
+            let row = list.get(at).expect("row in pinned list");
+            Song {
+                uri: row.uri.into(),
+                name: row.name.into(),
+                artist: row.art.into(),
+                album: row.alb.into(),
+                genre: UNCATEGORIZED.into(),
+                secs: row.duration_secs,
+                enabled: row.enabled,
+                find: format!("{}\n{}\n{}", row.name, row.art, row.alb).to_lowercase(),
+                ..Default::default()
+            }
         })
     };
-    Ok(list.rows().map(song).collect())
+    Ok(((0..list.len()).map(song).collect(), list.cursor()))
 }
 
 pub struct Mine {
@@ -171,6 +185,7 @@ pub struct Mine {
     sort: Sort,
     playlists: Vec<PlaylistListView>,
     songs: Vec<Song>,
+    cursor: Option<TrackCursor>,
     pub shown: Shown,
     /// Chosen in the lists, or all of them.
     genre: Option<String>,
@@ -202,6 +217,7 @@ impl Mine {
             sort: Sort::default(),
             playlists: vec![],
             songs: vec![],
+            cursor: None,
             shown,
             genre: None,
             artist: None,
@@ -385,6 +401,14 @@ impl Mine {
         });
     }
 
+    #[cfg(test)]
+    pub(super) fn test_rating(&self, id: u64) -> Option<u8> {
+        self.songs
+            .iter()
+            .find(|song| song.id == Some(id))
+            .map(|song| song.stars)
+    }
+
     /// That a song was heard, which would take days.
     #[cfg(test)]
     pub fn pretend(&mut self, song: usize, plays: u32, stars: u8, last_played: u64) {
@@ -566,13 +590,40 @@ impl Browser {
             .find(|&row| mine.view_at(row).as_ref() == Some(&mine.view));
     }
 
+    pub(super) fn library_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(updates) = self
+            .mine
+            .cursor
+            .as_mut()
+            .and_then(|cursor| self.services.track_updates(cursor))
+        else {
+            self.read_songs(cx);
+            return;
+        };
+        if updates.is_empty() {
+            return;
+        }
+        // Every occurrence in a playlist shares the same activity.
+        for song in &mut self.mine.songs {
+            if let Some(update) = song.id.and_then(|id| updates.get(&id)) {
+                song.enabled = update.enabled;
+                song.plays = update.play_count;
+                song.last_played = update.last_played_at;
+                song.stars = update.rating.map_or(0, |rating| rating.stars);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn read_songs(&mut self, cx: &mut Context<Self>) {
+        self.mine.cursor = None;
         let (view, sort) = (self.mine.view.clone(), self.mine.sort);
         let work = move |on: Arc<Services>| async move { songs(&on, view, sort).await };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| {
             this.mine.loaded = true;
             match result {
-                Ok(songs) => {
+                Ok((songs, cursor)) => {
+                    this.mine.cursor = cursor;
                     // Rows hold places in the old songs until they are arranged.
                     let track = this.mine.track_rows.selected;
                     let uri =
