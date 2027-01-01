@@ -10181,6 +10181,62 @@ fn batch_ignores_defer_backlog_sweeps() {
 }
 
 #[tokio::test]
+async fn shared_review_controller_rejects_bad_views_then_archives_and_advances_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, _) = test_app_state(dir.path(), Library::new(), &[]);
+    let mut session = apply_test_session_with_two_batches();
+    session.lastfm_username = "user".into();
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    service.save(session).await.unwrap();
+    let services = crate::api::Services::for_test(
+        dir.path(),
+        Library::new(),
+        SpotifyLibraryState {
+            account_id: "spotify-user".into(),
+            complete: true,
+            ..Default::default()
+        },
+        lastfm,
+        Arc::clone(&service),
+    );
+    services
+        .token_store
+        .save(&Tokens {
+            access: "access".into(),
+            refresh: "refresh".into(),
+            expires_at: u64::MAX,
+            scopes: "user-library-modify".into(),
+            playback_credentials: None,
+        })
+        .unwrap();
+    let original = services
+        .import_queue_window(projection_open())
+        .await
+        .unwrap()
+        .unwrap();
+    let key = || ReviewBatchKey {
+        batch_id: 1,
+        artist: "Artist".into(),
+        album: "Album".into(),
+    };
+    let commit = |query: &str| {
+        services.commit_import_review(
+            key(),
+            ReviewAction::ArchiveBatch,
+            resume_review(original.revision, query),
+        )
+    };
+    assert!(commit(&"x".repeat(1025)).await.is_err());
+    assert_eq!(services.import_state().await.unwrap().remaining, 2);
+    let result = commit("").await.unwrap();
+    let window = result.queue.unwrap();
+    assert_eq!(result.state.remaining, 1);
+    assert_eq!(window.cursor.unwrap().selected, Some(2));
+    assert!(window.revision > original.revision);
+    assert_eq!(services.import_state().await.unwrap().remaining, 1);
+}
+
+#[tokio::test]
 async fn fully_ignored_review_action_reaches_done_and_has_queue_status() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
