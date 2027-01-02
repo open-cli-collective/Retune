@@ -1480,7 +1480,11 @@ fn overlapping_spotify_pages_keep_the_selected_row_and_independent_track_cursor(
     rig.wait("empty", |p| p.title() == "Connect Spotify to start");
     rig.click(ML.0, ML.1);
     let window = rig.open_library();
-    rig.see(window, |browser, _| {
+    rig.see(window, |browser, cx| {
+        browser
+            .spotify
+            .search
+            .update(cx, |field, cx| field.set("a", cx));
         browser.show_results(
             "a".into(),
             serde_json::from_value(fixture["head"].clone()).unwrap(),
@@ -1497,5 +1501,15 @@ fn overlapping_spotify_pages_keep_the_selected_row_and_independent_track_cursor(
         assert_eq!(browser.spotify.len(Pane::Artists), 3);
         assert_eq!(browser.spotify.len(Pane::Albums), 3);
         assert_eq!(browser.spotify.len(Pane::Tracks), 1);
+        browser.connection_changed(
+            ConnectionState {
+                connected: false,
+                ..connection(false)
+            },
+            cx,
+        );
+        assert_eq!(browser.spotify.search.read(cx).text(), "");
+        assert_eq!(browser.spotify.rows(Pane::Side).unwrap().selected, None);
+        assert_eq!(browser.spotify.len(Pane::Tracks), 0);
     });
 }

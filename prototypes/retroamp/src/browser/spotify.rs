@@ -659,6 +659,8 @@ impl Browser {
             spotify.following = Arc::new([]);
             spotify.found = None;
             spotify.searches.clear();
+            spotify.side.selected = None;
+            spotify.search.update(cx, |field, cx| field.set("", cx));
             spotify.pages.clear();
             spotify.searching = None;
         }
@@ -1410,6 +1412,16 @@ fn panel(extra: Extra) -> Div {
 }
 
 #[cfg(test)]
+impl Spotify {
+    pub fn apply_test_page(&mut self, offset: u32, page: SearchResults) -> &SearchResults {
+        let found = self.found.as_mut().unwrap();
+        let request = found.search.page(offset).unwrap();
+        found.search.receive(request, page);
+        found.search.results()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
@@ -1442,15 +1454,5 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(read(serve("404 Not Found", vec![])).is_err());
-    }
-}
-
-#[cfg(test)]
-impl Spotify {
-    pub fn apply_test_page(&mut self, offset: u32, page: SearchResults) -> &SearchResults {
-        let found = self.found.as_mut().unwrap();
-        let request = found.search.page(offset).unwrap();
-        found.search.receive(request, page);
-        found.search.results()
     }
 }
