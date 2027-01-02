@@ -1461,6 +1461,17 @@ A temporary size probe on this Mac measured 280 bytes per old Song. The byte fig
 
 Counts follow the production paths and 4,000-entry tests. The sidebar still compares borrowed IDs linearly. Group totals come from the grouping pass, and sorting still builds a position order. No latency claim or change to the cumulative timing sum.
 
+### [#266](https://github.com/open-cli-collective/Retune/pull/266) · Native playback from the displayed songs
+
+| Play click | a2e6a92a | d05ac46c |
+| --- | ---: | ---: |
+| 4,000-track full library, frontend TrackRef entries | 4,000 | 0 |
+| 111 results within 4,000 sorted tracks, frontend TrackRef entries | 111 | 0 |
+| Three-entry playlist with a repeated recording, frontend TrackRef entries | 3 | 0 |
+| Two matching entries within that playlist, explicit references | 2 | 2 |
+
+Counts are the lengths of the removed reference vectors on tested paths. The plain source uses its revision. Sorted or filtered orders can still carry positions, including 111 positions for the filtered library fixture. Queue resolution and final playback storage remain. No claim about click-to-audio timing.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
