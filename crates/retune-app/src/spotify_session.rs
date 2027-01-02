@@ -104,6 +104,7 @@ impl SpotifySession {
             // Also fence operations started after replacement authorization
             // but before the new client was published.
             state.revision = state.revision.wrapping_add(1);
+            self.recent_artists.retire_before(state.revision);
             self.cancel_preparation.notify_waiters();
             std::mem::replace(&mut state.provider, provider)
         };
@@ -247,12 +248,14 @@ impl SpotifySession {
             cancelled.store(true, Ordering::Release);
         }
         state.revision = state.revision.wrapping_add(1);
+        self.recent_artists.retire_before(state.revision);
         self.cancel_preparation.notify_waiters();
     }
 
     fn bump_revision(&self) {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         state.revision = state.revision.wrapping_add(1);
+        self.recent_artists.retire_before(state.revision);
         self.cancel_preparation.notify_waiters();
     }
 
@@ -467,6 +470,20 @@ mod tests {
         }
         drop(grant);
         disconnect.await;
+    }
+
+    #[tokio::test]
+    async fn disconnect_releases_artist_views_without_another_visit() {
+        let session = SpotifySession::default();
+        let old = session.revision();
+        let visit = session.recent_artists().visit(old, "artist");
+        let weak = Arc::downgrade(&visit);
+        drop(visit);
+        assert!(weak.upgrade().is_some());
+        session.invalidate().await;
+        assert!(weak.upgrade().is_none());
+        let stale = session.recent_artists().visit(old, "artist");
+        assert_eq!(Arc::strong_count(&stale), 1);
     }
 
     #[tokio::test]

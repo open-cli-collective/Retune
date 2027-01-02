@@ -996,6 +996,12 @@ test('Spotify origin keeps search navigation rooted in results', () => {
   const direct = reducer(initialState, playbackOriginAction({ ...origin, query: '' }))
   assert.deepEqual(direct.spotifyRestore?.origin.navigation[0], origin.navigation[0])
   assert.equal(restored.spotifyRestore?.origin.search, origin.search)
+  const connected = (sessionRevision: number) => ({ ...restored.connection, connected: true, sessionRevision })
+  const first = { ...restored, connectionHydrated: true, connection: connected(2) }
+  const replacement = reducer(first, { type: 'connection', connection: connected(3) })
+  assert.equal(replacement.spotifyRestore, undefined)
+  assert.equal(reducer(replacement, { type: 'connection', connection: connected(2) }), replacement)
+  assert.equal(reducer(first, { type: 'connection', connection: connected(2) }).spotifyRestore, first.spotifyRestore)
   assert.equal(reducer(restored, { type: 'query', query: 'new' }).spotifyRestore, undefined)
   assert.equal(reducer(restored, { type: 'scope', scope: 'library' }).spotifyRestore, undefined)
   assert.equal(reducer(restored, { type: 'connection', connection: { ...restored.connection, connected: false } }).spotifyRestore, undefined)

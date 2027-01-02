@@ -713,3 +713,11 @@ After preceding mutations settle, the lifecycle checks that generation,
 ownership and item coverage before copying the playlist cache or starting a
 remote write. Even a change elsewhere in the playlist cache may invalidate a
 generation. Reject stale positions and reload instead of retrying them.
+
+### Account changes
+
+Connection snapshots carry a process-local `sessionRevision`. A new revision
+retires artist caches immediately and fences replies from previous sessions,
+including connected-to-connected replacements. Desktop and Retroamp discard
+pending browser callbacks and navigation on replacement. The revision never
+identifies an account and must not be persisted.

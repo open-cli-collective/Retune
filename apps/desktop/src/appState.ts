@@ -213,15 +213,24 @@ export function reducer(state: State, action: Action): State {
       return action.prompt
         ? { ...state, playbackAuthorization: action.prompt, info: undefined, setup: false }
         : { ...state, playbackAuthorization: null }
-    case 'connection':
+    case 'connection': {
+      const previous = state.connection.sessionRevision ?? 0
+      const revision = action.connection.sessionRevision ?? 0
+      if (revision < previous) return state
+      const replaced = state.connectionHydrated && (revision !== previous || !action.connection.connected)
       return {
         ...state,
+        ...(replaced && {
+          spotifyResults: null, spotifySearching: false, spotifySearchError: undefined, spotifyNavigation: undefined,
+          playing: state.playing?.origin?.kind === 'spotify' ? { ...state.playing, origin: undefined } : state.playing,
+        }),
         connection: action.connection,
-        spotifyRestore: action.connection.connected ? state.spotifyRestore : undefined,
+        spotifyRestore: !replaced && action.connection.connected ? state.spotifyRestore : undefined,
         connectionHydrated: true,
         spotifySyncStatus: { ...state.spotifySyncStatus, connected: action.connection.connected },
         playbackAuthorization: action.connection.playbackAuthorized ? null : state.playbackAuthorization,
       }
+    }
     case 'spotifySyncStatus':
       return { ...state, spotifySyncStatus: action.status, spotifySyncHydrated: true }
     case 'lastfm':

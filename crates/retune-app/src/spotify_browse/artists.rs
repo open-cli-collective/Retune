@@ -29,6 +29,13 @@ struct Recent {
 }
 
 impl RecentArtists {
+    pub(crate) fn retire_before(&self, revision: u64) {
+        let mut recent = self.0.lock().expect("recent artists mutex poisoned");
+        if revision > recent.revision {
+            recent.forget(revision);
+        }
+    }
+
     /// A session revision covers one account and client, so a newer one drops
     /// everything. Work from an older one gets a visit that nobody else sees.
     pub fn visit(&self, revision: u64, id: &str) -> Arc<RecentArtist> {

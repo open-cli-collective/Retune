@@ -27,6 +27,8 @@ use std::{sync::Arc, time::Duration};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionState {
+    /// Process-local generation, never an account identifier.
+    pub session_revision: u64,
     pub connected: bool,
     pub needs_reauth: bool,
     pub playback_authorized: bool,
@@ -43,6 +45,7 @@ impl ConnectionState {
             .map(String::from)
             .collect::<Vec<_>>();
         Self {
+            session_revision: 0,
             connected: tokens.is_some(),
             needs_reauth: !missing_scopes.is_empty(),
             playback_authorized: tokens
@@ -191,9 +194,16 @@ impl Services {
     /// Reads the token store, which may ask the system credential store.
     pub async fn connection(&self) -> Result<ConnectionState, UserMessage> {
         let token_store = Arc::clone(&self.token_store);
-        crate::tasks::spawn_blocking(move || stored_connection_state(&token_store))
-            .await
-            .map_err(|error| error.to_string())?
+        let revision = self.spotify_session.revision();
+        let mut connection =
+            crate::tasks::spawn_blocking(move || stored_connection_state(&token_store))
+                .await
+                .map_err(|error| error.to_string())??;
+        if revision != self.spotify_session.revision() {
+            return Err(MessageCode::SpotifyConnectionChanged.into());
+        }
+        connection.session_revision = revision;
+        Ok(connection)
     }
 
     pub(super) async fn publish_connection(&self) -> Result<(), UserMessage> {
@@ -757,6 +767,7 @@ mod tests {
         assert_eq!(
             stored_connection_state(&shared_token_store(Some(legacy))).unwrap(),
             ConnectionState {
+                session_revision: 0,
                 connected: true,
                 needs_reauth: true,
                 playback_authorized: false,
@@ -770,6 +781,7 @@ mod tests {
         assert_eq!(
             stored_connection_state(&shared_token_store(Some(current.clone()))).unwrap(),
             ConnectionState {
+                session_revision: 0,
                 connected: true,
                 needs_reauth: false,
                 playback_authorized: true,

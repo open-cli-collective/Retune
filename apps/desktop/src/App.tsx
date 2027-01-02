@@ -85,12 +85,17 @@ function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): Pla
   return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, artist, album, durationSecs, enabled }
 }
 
-function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
+function usePlayer(connected: boolean, sessionRevision: number | undefined, dispatch: React.Dispatch<Action>) {
   const [progress] = useState(createPlaybackProgress)
   const origin = useRef<PlaybackOrigin | undefined>(undefined)
   const playGeneration = useRef(0)
   // Importer requests and shortcuts need the live session even while WebKit is hidden.
   const playingRef = useRef<Playing | null>(null)
+  useLayoutEffect(() => {
+    if (origin.current?.kind === 'spotify') origin.current = undefined
+    const current = playingRef.current
+    if (current?.origin?.kind === 'spotify') playingRef.current = { ...current, origin: undefined }
+  }, [connected, sessionRevision])
   const deferred = useRef(false)
   const volumeTimer = useRef<number>(undefined)
   useLayoutEffect(() => subscribeDocumentVisibility(() => {
@@ -270,7 +275,7 @@ function App() {
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation || state.spotifyRestore)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
-  const player = usePlayer(state.connection.connected, dispatch)
+  const player = usePlayer(state.connection.connected, state.connection.sessionRevision, dispatch)
 
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
     spotifyPlayRequested: player.playRequestedTrack,
@@ -521,7 +526,7 @@ function App() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [state.scope, state.query, state.connection.connected, state.spotifyRestore, spotifySearchRetry])
+  }, [state.scope, state.query, state.connection.connected, state.connection.sessionRevision, state.spotifyRestore, spotifySearchRetry])
 
   const retrySpotifySearch = useCallback(() => {
     const query = state.query.trim()
@@ -871,6 +876,7 @@ function App() {
           {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t reconnect Spotify. Try again.` }))}><Trans>Reconnect</Trans></button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
+              key={state.connection.sessionRevision}
               queryReset={state.queryReset}
               restore={state.spotifyRestore}
               query={state.query.trim()}

@@ -708,13 +708,22 @@ impl Browser {
         let spotify = &mut self.spotify;
         // An older answer must not replace this.
         spotify.reading_connection = None;
+        if spotify
+            .connection
+            .as_ref()
+            .is_some_and(|old| old.session_revision > connection.session_revision)
+        {
+            return;
+        }
+        let replaced = spotify
+            .connection
+            .as_ref()
+            .is_some_and(|old| old.session_revision != connection.session_revision);
         let connected = connection.connected;
         spotify.connection = Some(connection);
         spotify.waiting = false;
         spotify.reading_following = None;
-        if connected {
-            self.look_at_spotify(cx);
-        } else {
+        if !connected || replaced {
             // Another account has other results.
             spotify.following = Arc::new([]);
             spotify.found = None;
@@ -723,6 +732,9 @@ impl Browser {
             spotify.side.selected = None;
             spotify.search.update(cx, |field, cx| field.set("", cx));
             spotify.searching = None;
+        }
+        if connected {
+            self.look_at_spotify(cx);
         }
         cx.notify();
     }
@@ -1657,6 +1669,7 @@ mod tests {
                     .saved_individually
             );
             let state = |connected| ConnectionState {
+                session_revision: 0,
                 connected,
                 needs_reauth: false,
                 playback_authorized: false,

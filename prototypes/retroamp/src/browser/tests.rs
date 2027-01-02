@@ -495,6 +495,7 @@ fn an_empty_player_leads_to_connecting() {
 
 fn connection(playback_authorized: bool) -> ConnectionState {
     ConnectionState {
+        session_revision: 0,
         connected: true,
         needs_reauth: false,
         playback_authorized,
@@ -1503,6 +1504,7 @@ fn overlapping_spotify_pages_keep_the_selected_row_and_independent_track_cursor(
         assert_eq!(browser.spotify.len(Pane::Tracks), 1);
         browser.connection_changed(
             ConnectionState {
+                session_revision: 0,
                 connected: false,
                 ..connection(false)
             },
