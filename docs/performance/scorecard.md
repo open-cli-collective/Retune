@@ -1507,7 +1507,7 @@ Baseline counts follow the unconditional call sites before coordination. The new
 | Rows displayed after editing to a new one-match query | 0 | 1 |
 | Playback commands through return and edit | 1 | 1 |
 
-Measured with the same mounted App sequence, mocked Tauri replies and fake timers advanced past the debounce on both revisions. Counts are commands at the desktop boundary. A provider cache can satisfy search commands locally. No live Spotify, latency or cumulative timing claim. Opening a detail and pressing Back now each incur one local route call. Its payload scales with the path and query, independent of result and queue size. Play adds no route call.
+Measured with the same mounted App sequence, mocked Tauri replies and fake timers advanced past the debounce on both revisions. Counts are commands at the desktop boundary. A provider cache can satisfy search commands locally. No live Spotify, latency or cumulative timing claim. Opening a detail inside the Spotify view and pressing Back each make one local route call. Direct entry from Library initializes the path locally. The route payload scales with the path and query, independent of result and queue size. Play adds no route call.
 
 ## Updating this record
 
