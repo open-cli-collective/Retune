@@ -674,7 +674,9 @@ The desktop dispatches this command asynchronously.
 Interactive track saves check the active catalog and archived identities before
 looking at playlists. They borrow an existing browse URI index when warm and
 scan without building a catalog-wide set when cold. Batch scratch space scales
-with the request. Only missing URIs go to playlist metadata lookup. Provider
+with the request. Only missing URIs go to playlist metadata lookup, which stops at the last
+required hit before taking the membership gate. Preparation rechecks the
+catalog under the gate to handle concurrent changes. Provider
 writes, membership persistence and local restoration still use the original
 requested identities.
 

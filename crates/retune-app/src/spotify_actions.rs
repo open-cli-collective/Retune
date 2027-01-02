@@ -258,6 +258,15 @@ pub async fn save_tracks<G: ActionGuard>(
     revision: u64,
 ) -> Result<Vec<u64>, G::Error> {
     let provider = session.provider()?;
+    // Playlist lookup can walk the entire cache. Keep it outside the gate.
+    // prepare_tracks rechecks the current catalog under the gate and fetches
+    // any newly missing metadata from the provider.
+    let missing = missing_tracks(&library_owner.browse_snapshot(), &uris);
+    let cached_tracks = if missing.is_empty() {
+        vec![]
+    } else {
+        cached_tracks(&missing)
+    };
     let added_at = crate::unix_now();
     let ((mut guard, prepared), _grant) = session
         .prepare_edit(revision, async {
@@ -298,7 +307,7 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
         library_owner,
         cooldown_store,
         uris,
-        |_| cached_tracks,
+        cached_tracks,
         added_at,
     )
     .await?;
@@ -362,7 +371,7 @@ async fn prepare_tracks<T: Transport, E: From<String> + From<UserMessage>>(
     library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
     cooldown_store: &(impl ActionErrors<E> + Sync),
     uris: Vec<String>,
-    cached_tracks: impl FnOnce(&[String]) -> Vec<NewTrack>,
+    cached_tracks: Vec<NewTrack>,
     added_at: u64,
 ) -> Result<PreparedTracks, E> {
     let mut uris = uris;
@@ -375,11 +384,6 @@ async fn prepare_tracks<T: Transport, E: From<String> + From<UserMessage>>(
     }
     let requested_uris = uris;
     let missing_uris = missing_tracks(&library_owner.browse_snapshot(), &requested_uris);
-    let cached_tracks = if missing_uris.is_empty() {
-        vec![]
-    } else {
-        cached_tracks(&missing_uris)
-    };
     let mut tracks = cached_tracks
         .into_iter()
         .map(|mut track| {

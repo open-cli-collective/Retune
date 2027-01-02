@@ -384,5 +384,6 @@ request size limits. An oversized request returns an error without a new route.
 Native clients can pass a `SpotifyMembershipChange` to
 `Services::change_spotify_membership`. The individual save/remove methods
 use the same session coordinator. Track saves return library IDs. For several
-tracks use `save_spotify_tracks` to preserve the requested order. Keep pending
+tracks, `save_spotify_tracks` returns one ID per distinct URI in order of first
+occurrence. Keep pending
 visuals local and wait for confirmation before assuming a write succeeded.

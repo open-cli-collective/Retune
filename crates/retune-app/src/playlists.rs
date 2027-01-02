@@ -326,6 +326,7 @@ pub fn cached_library_tracks(
                 && track.duration > 0
                 && seen.insert(track.uri.as_str())
         })
+        .take(wanted.len())
         .map(|track| retune_core::model::NewTrack {
             uri: track.uri.clone(),
             source: retune_core::model::SourceId::Music,

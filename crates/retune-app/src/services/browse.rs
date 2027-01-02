@@ -180,7 +180,7 @@ impl Services {
             .map(drop)
     }
 
-    /// Returns the library ID of each track, in order.
+    /// Returns one library ID per distinct URI, in first-occurrence order.
     pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, UserMessage> {
         actions::validate_spotify_track_uris(&uris)?;
         let revision = self.spotify_session.revision();
