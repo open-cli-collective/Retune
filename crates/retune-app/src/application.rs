@@ -57,6 +57,19 @@ impl LibraryPlan {
     pub(crate) fn queue(&self) -> LibraryQueue {
         Self::playback(self.revision, self.order.clone())
     }
+    /// The grouped browser retains original display positions. Translate
+    /// only the visible subset, avoiding a copy of the full display order.
+    pub(crate) fn selected_queue(&self, visible: &[usize]) -> LibraryQueue {
+        if visible.len() == self.len() {
+            return self.queue();
+        }
+        let order = visible
+            .iter()
+            .map(|&i| self.source_row(i).expect("visible display row"))
+            .collect();
+        Self::playback(self.revision, Some(order))
+    }
+
     pub(crate) fn into_queue(self) -> LibraryQueue {
         Self::playback(self.revision, self.order)
     }

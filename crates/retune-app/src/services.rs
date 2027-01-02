@@ -28,8 +28,8 @@ use importer_window::ImporterWindow;
 pub use importer_window::IMPORTER_WINDOW;
 pub use lists::{
     ListRow, ListSource, PlaylistTracks, Queue, Song, SongBrowser, SongFacet, SongFocus,
-    SongGroups, SongList, SongQuery, SongRead, SongReply, SongSelection, SongView, Sort, Track,
-    TrackActivity, TrackCursor, TrackFilter, TrackList, TrackPage, TrackRef,
+    SongGroups, SongList, SongPlayback, SongQuery, SongRead, SongReply, SongSelection, SongView,
+    Sort, Track, TrackActivity, TrackCursor, TrackFilter, TrackList, TrackPage, TrackRef,
 };
 use player::Player;
 pub use spotify::{ConnectionState, SpotifySyncStatus};

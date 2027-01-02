@@ -820,3 +820,11 @@ continue through the shared inspection path.
 A native sidebar resolves its current playlist by borrowed ID after each
 playlist refresh. Choosing an unavailable playlist leaves the current view
 intact. The frontend owns the section headings and their row offsets.
+
+
+The browser captures a playback request when a user clicks. A complete
+library view uses the pinned plan. A filtered view translates its increasing
+display positions through the plan, keeping repeated and sorted rows in
+order. Playlist requests use the pinned playlist revision and a full
+permutation. A playlist subset or scan-only library uses explicit track
+references. All paths use the existing playback controller.
