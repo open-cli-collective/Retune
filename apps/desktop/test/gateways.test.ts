@@ -1236,3 +1236,20 @@ test('a refused command says why as text and as a code', () => {
   const bug = new TypeError('x')
   assert.equal(commandError(bug), bug)
 })
+
+test('playlist position edits carry the generation that supplied the rows', async () => {
+  const calls: unknown[] = []
+  const spotify = createSpotifyGateway(async <T>(command: string, args?: Record<string, unknown>) => {
+    if (command === 'playlist_tracks') return { revision: 'one', rows: [], queue: { id: 'mix', generation: 7, metadata: 2 } } as T
+    calls.push([command, args])
+    return undefined as T
+  })
+  const rows = await spotify.playlistTracks('mix')
+  const generation = spotify.playlistQueue(rows)?.generation
+  await spotify.removeFromPlaylist('mix', [0], generation)
+  await spotify.reorderPlaylist('mix', 1, 3, 1, generation)
+  assert.deepEqual(calls, [
+    ['playlist_remove', { id: 'mix', indices: [0], generation: 7 }],
+    ['playlist_reorder', { id: 'mix', rangeStart: 1, insertBefore: 3, rangeLength: 1, generation: 7 }],
+  ])
+})

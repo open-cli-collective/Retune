@@ -705,3 +705,11 @@ refresh if it contains the target. A read in progress checks all edits that
 completed during the read and requests at most one follow-up for those edits.
 Back and reopen retain the pending state. A failed edit rolls back just
 that URI without refreshing the page.
+
+### Position edits
+
+Desktop sends the generation from the playlist queue with reorder and remove.
+After preceding mutations settle, the lifecycle checks that generation,
+ownership and item coverage before copying the playlist cache or starting a
+remote write. Even a change elsewhere in the playlist cache may invalidate a
+generation. Reject stale positions and reload instead of retrying them.

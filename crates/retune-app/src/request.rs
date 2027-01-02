@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{path::PathBuf, sync::Arc};
 
+#[derive(Serialize, JsonSchema)]
+pub struct PlaylistPage {
+    generation: u64,
+    rows: PlaylistTracks,
+}
+
 /// Reports on a request that is still running.
 pub type OnProgress<'a> = &'a (dyn Fn(Progress) + Send + Sync);
 
@@ -285,6 +291,8 @@ requests! { |services, progress|
     /// `moveInPlaylist` and `removeFromPlaylist`, however the list is sorted.
     ListPlaylistTracks { id: String, #[serde(default)] sort: Sort } -> PlaylistTracks
         = services.sorted_playlist(id, sort).await;
+    /// Rows and the generation to return with position edits in this serve session.
+    OpenPlaylist { id: String, #[serde(default)] sort: Sort } -> PlaylistPage = services.sorted_playlist(id,sort).await.map(|rows| PlaylistPage { generation:rows.generation(),rows });
     /// Create an empty playlist.
     CreatePlaylist { name: String } -> PlaylistListView = services.create_playlist(&name).await;
     /// Delete your playlist, or stop following someone else's.
@@ -295,11 +303,11 @@ requests! { |services, progress|
     AddAlbumToPlaylist { id: String, album: String, label: Option<String> } -> ()
         = services.add_album_to_playlist(&id, album, label.as_deref()).await;
     /// Move tracks in front of another position. Positions start at 0.
-    MoveInPlaylist { id: String, from: u32, before: u32, #[serde(default = "one")] count: u32 } -> ()
-        = services.move_in_playlist(&id, from, before, count).await;
+    MoveInPlaylist { id: String, from: u32, before: u32, generation: Option<u64>, #[serde(default = "one")] count: u32 } -> ()
+        = services.move_in_playlist_at(&id, from, before, count, generation).await;
     /// Remove tracks by position.
-    RemoveFromPlaylist { id: String, positions: Vec<u32> } -> ()
-        = services.remove_from_playlist(&id, &positions).await;
+    RemoveFromPlaylist { id: String, positions: Vec<u32>, generation:Option<u64> } -> ()
+        = services.remove_from_playlist_at(&id, &positions,generation).await;
     /// Set the order of the playlist list.
     OrderPlaylists { ids: Vec<String> } -> () = services.reorder_playlists(&ids).await;
     /// Other people's playlists that can be copied.

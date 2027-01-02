@@ -1723,7 +1723,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     setMutating(true)
     setInsertBefore(undefined)
     try {
-      await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length)
+      await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length, spotifyGateway.playlistQueue(tracks)?.generation)
     } catch {
       onError(tNow`Couldn’t confirm track order in this playlist. Refresh Spotify and try again.`)
     } finally {
@@ -1743,7 +1743,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     if (!count || !window.confirm(t`Remove ${plural(count, { one: '# selected track', other: '# selected tracks' })} from “${name}”?`)) return
     setMutating(true)
     try {
-      await spotifyGateway.removeFromPlaylist(playlist.id, indices)
+      await spotifyGateway.removeFromPlaylist(playlist.id, indices, spotifyGateway.playlistQueue(tracks)?.generation)
     } catch {
       onError(tNow`Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again.`)
     } finally {

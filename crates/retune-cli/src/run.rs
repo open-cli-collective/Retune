@@ -288,12 +288,17 @@ fn playlist(command: Playlist) -> Request {
             before,
             count,
         } => Request::MoveInPlaylist {
+            generation: None,
             id,
             from,
             before,
             count,
         },
-        Playlist::Remove { id, positions } => Request::RemoveFromPlaylist { id, positions },
+        Playlist::Remove { id, positions } => Request::RemoveFromPlaylist {
+            id,
+            positions,
+            generation: None,
+        },
         Playlist::Order { ids } => Request::OrderPlaylists { ids },
         Playlist::ShadowCandidates => Request::ListShadowCandidates {},
         Playlist::Shadow { id, account } => Request::ShadowPlaylist { id, account },

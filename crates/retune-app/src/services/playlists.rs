@@ -140,7 +140,20 @@ impl Services {
         insert_before: u32,
         range_length: u32,
     ) -> Result<(), UserMessage> {
+        self.move_in_playlist_at(id, range_start, insert_before, range_length, None)
+            .await
+    }
+
+    pub async fn move_in_playlist_at(
+        &self,
+        id: &str,
+        range_start: u32,
+        insert_before: u32,
+        range_length: u32,
+        generation: Option<u64>,
+    ) -> Result<(), UserMessage> {
         self.edit_playlist(Edit::Reorder {
+            generation,
             id,
             range_start,
             insert_before,
@@ -151,9 +164,22 @@ impl Services {
     }
 
     pub async fn remove_from_playlist(&self, id: &str, indices: &[u32]) -> Result<(), UserMessage> {
-        self.edit_playlist(Edit::Remove { id, indices })
-            .await
-            .map(|_| ())
+        self.remove_from_playlist_at(id, indices, None).await
+    }
+
+    pub async fn remove_from_playlist_at(
+        &self,
+        id: &str,
+        indices: &[u32],
+        generation: Option<u64>,
+    ) -> Result<(), UserMessage> {
+        self.edit_playlist(Edit::Remove {
+            id,
+            indices,
+            generation,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Playlists of other people that can be copied.

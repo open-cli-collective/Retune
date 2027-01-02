@@ -387,3 +387,13 @@ use the same session coordinator. Track saves return library IDs. For several
 tracks, `save_spotify_tracks` returns one ID per distinct URI in order of first
 occurrence. Keep pending
 visuals local and wait for confirmation before assuming a write succeeded.
+
+### Editing a playlist from a view
+
+Within one `retune serve` session, `openPlaylist` returns `rows` and
+`generation`. Send that generation with `moveInPlaylist` or
+`removeFromPlaylist` and use source positions. Native callers use
+`TrackList::playlist_generation` and the corresponding `_at` methods.
+After a stale response, reload before asking for a new edit. Never persist
+the generation across launches. One-shot commands without a generation act
+on current positions.

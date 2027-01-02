@@ -289,6 +289,14 @@ impl TrackList {
         self.duration_secs
     }
 
+    /// Session-local guard for edits by source position.
+    pub fn playlist_generation(&self) -> Option<u64> {
+        match &self.rows {
+            Rows::Playlist { queue, .. } => Some(queue.generation),
+            _ => None,
+        }
+    }
+
     /// For the queue, its `SessionState::queue_revision`.
     pub fn queue_revision(&self) -> Option<u64> {
         match &self.rows {
@@ -479,6 +487,12 @@ struct PlaylistTrack<'a> {
 }
 
 impl PlaylistTracks {
+    pub fn generation(&self) -> u64 {
+        self.list
+            .playlist_generation()
+            .expect("a playlist always has a queue")
+    }
+
     /// Each row, and its place in the playlist.
     pub fn rows(&self) -> impl Iterator<Item = (usize, ListRow<'_>)> {
         (0..self.list.len()).filter_map(|at| Some((self.list.source_row(at)?, self.list.get(at)?)))

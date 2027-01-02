@@ -30,12 +30,14 @@ pub enum Edit<'a> {
         library: &'a Library,
     },
     Reorder {
+        generation: Option<u64>,
         id: &'a str,
         range_start: u32,
         insert_before: u32,
         range_length: u32,
     },
     Remove {
+        generation: Option<u64>,
         id: &'a str,
         indices: &'a [u32],
     },
@@ -47,7 +49,7 @@ impl Edit<'_> {
             Edit::Unfollow(id) => format!("delete or unfollow id={id}"),
             Edit::Add { id, uris, .. } => format!("add id={id} tracks={}", uris.len()),
             Edit::Reorder { id, .. } => format!("reorder id={id}"),
-            Edit::Remove { id, indices } => format!("remove id={id} tracks={}", indices.len()),
+            Edit::Remove { id, indices, .. } => format!("remove id={id} tracks={}", indices.len()),
         }
     }
 }
@@ -165,7 +167,28 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                 playlists::validate_playlist_id(id)?
             }
         }
-        let (mut operation, mut cache) = self.state.begin_mutation().await?;
+        // Check positions only after any earlier edit has settled. Reject a
+        // stale command before copying the cache or marking remote work begun.
+        let (mut operation, snapshot) = self.state.begin_read().await?;
+        if let Edit::Remove { generation, id, .. } | Edit::Reorder { generation, id, .. } = &edit {
+            if let Some(expected) = generation {
+                if self.state.versioned_snapshot()?.generation() != *expected {
+                    return Err(MessageCode::PlaylistsOutdated.into());
+                }
+            }
+            let playlist = snapshot
+                .playlists
+                .iter()
+                .find(|row| row.id == *id)
+                .ok_or(MessageCode::PlaylistNotFound)?;
+            if !playlist.owned {
+                return Err(MessageCode::PlaylistNotOwned.into());
+            }
+            if playlist.track_count != playlist.tracks.len() {
+                return Err(MessageCode::PlaylistItemsUnsupported.into());
+            }
+        }
+        let mut cache = snapshot.as_ref().clone();
         // The shared token store may change between batches. Keep the grant stable through publication.
         let guard = self.session.commit_revision(revision).await?;
         let creating = matches!(edit, Edit::Create(_));
@@ -193,6 +216,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                     })
             }
             Edit::Reorder {
+                generation: _,
                 id,
                 range_start,
                 insert_before,
@@ -208,7 +232,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                 )
                 .await
             }
-            Edit::Remove { id, indices } => {
+            Edit::Remove { id, indices, .. } => {
                 playlists::remove(client, &mut cache, id, indices).await
             }
         };
@@ -405,6 +429,42 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn stale_positions_never_reach_spotify_or_poison_the_current_list() {
+        let state = PlaylistState::<_, Policy>::new(cached(), Store::default());
+        let session = SpotifySession::default();
+        let service = PlaylistLifecycle {
+            state: &state,
+            session: &session,
+            changed: || panic!(),
+        };
+        let client = fake_client([], &retune_spotify::auth::SCOPES);
+        let generation = Some(state.versioned_snapshot().unwrap().generation());
+        let (operation, mut cache) = state.begin_mutation().await.unwrap();
+        cache.playlists[0].name = "new".into();
+        state.commit(operation, cache).await.unwrap();
+        for edit in [
+            Edit::Remove {
+                id: "playlist",
+                generation,
+                indices: &[0],
+            },
+            Edit::Reorder {
+                id: "playlist",
+                generation,
+                range_start: 0,
+                insert_before: 2,
+                range_length: 1,
+            },
+        ] {
+            assert!(
+                matches!(service.execute(&client,session.revision(),edit).await,Err(e) if e == MessageCode::PlaylistsOutdated.into())
+            );
+        }
+        assert!(client.transport().requests().is_empty());
+        assert_eq!(state.read_snapshot().unwrap().playlists[0].name, "new");
+    }
+
+    #[tokio::test]
     async fn failed_refresh_blocks_edits_without_replaying_the_write() {
         let library = Library::new();
         for edit in [
@@ -414,6 +474,7 @@ mod tests {
                 library: &library,
             },
             Edit::Remove {
+                generation: None,
                 id: "playlist",
                 indices: &[0],
             },
@@ -669,6 +730,7 @@ mod tests {
                 &client,
                 session.revision(),
                 Edit::Remove {
+                    generation: None,
                     id: "playlist",
                     indices: &[0]
                 }
