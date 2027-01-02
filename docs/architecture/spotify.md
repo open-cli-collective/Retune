@@ -643,3 +643,8 @@ eight distinct recent queries. Reopening that first entry reuses the existing
 rows. Opening a detail, returning home, going back or disconnecting retires
 a pending search. This deliberately scopes navigation independently of the
 shared provider reads. Desktop retains its own playback-origin restore stack.
+
+Retroamp stores the per-page rows, artwork and response tasks in the native
+history. Selecting the current search restores its text and selection without
+a read. Switching to a followed artist starts a new detail path. The desktop
+and Retroamp both use the same session read coordination through Services.
