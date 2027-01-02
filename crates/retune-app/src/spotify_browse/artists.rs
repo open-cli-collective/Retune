@@ -74,10 +74,27 @@ impl RecentArtists {
         // Held across the write, so neither a cancelled write nor an
         // overlapping read can leave the old list behind.
         let mut list = followed.0.lock().await;
-        *list = None;
+        let previous = list.take();
         self.visit(revision, artist_id)
             .follow(provider, artist_id, follow, now)
-            .await
+            .await?;
+        // Keep the original expiry. A new follow may lack a display record.
+        if let Some(mut cached) = previous.filter(|entry| entry.fresh(now, FOLLOWING_SECS)) {
+            let present = cached.value.iter().any(|artist| artist.id == artist_id);
+            if !follow && present {
+                cached.value = cached
+                    .value
+                    .iter()
+                    .filter(|artist| artist.id != artist_id)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into();
+            }
+            if !follow || present {
+                *list = Some(cached);
+            }
+        }
+        Ok(())
     }
 }
 

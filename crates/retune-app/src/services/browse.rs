@@ -142,15 +142,23 @@ impl Services {
     }
 
     pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), UserMessage> {
-        let (provider, _grant) = actions::mutation_client(&self.spotify_session).await?;
-        browse::follow_artist(
-            &self.spotify_session,
-            provider.as_ref(),
-            artist_id,
-            follow,
-            unix_now(),
-        )
-        .await
+        let revision = self.spotify_session.revision();
+        let id = spotify_id(artist_id, "artist")?;
+        self.spotify_session
+            .writes
+            .follow(revision, id, follow, async {
+                let (provider, _grant) =
+                    actions::mutation_client(&self.spotify_session, revision).await?;
+                browse::follow_artist(
+                    &self.spotify_session,
+                    provider.as_ref(),
+                    artist_id,
+                    follow,
+                    unix_now(),
+                )
+                .await
+            })
+            .await
     }
 
     pub async fn save_spotify_album(

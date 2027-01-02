@@ -62,6 +62,7 @@ pub async fn membership_edit<M: sync::Membership>(
 
 pub async fn mutation_client(
     session: &SpotifySession,
+    revision: u64,
 ) -> Result<
     (
         Arc<SpotifyClient<HttpTransport>>,
@@ -70,9 +71,7 @@ pub async fn mutation_client(
     UserMessage,
 > {
     let provider = session.provider()?;
-    let grant = session
-        .commit_revision(session.revision_for(&provider)?)
-        .await?;
+    let grant = session.commit_revision(revision).await?;
     Ok((provider, grant))
 }
 pub fn album_id(uri: &str) -> Option<&str> {
