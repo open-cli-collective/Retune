@@ -778,3 +778,11 @@ by ID. Apply these to all matching occurrences. A missed window, changed
 catalog or activity-sensitive order or filter requires reopening the list.
 The cursor owns no tracks and advances only on a successful patch. Queue,
 playlist membership and settings notifications remain independent.
+
+Native clients that borrow rows can use `Services::library_songs` or
+`playlist_songs`. A `SongList` borrows display fields from the pinned list
+on demand. Its `refresh` replaces just the snapshot when the catalog identity
+and order are stable. This also covers repeated playlist entries and readers
+that missed more than the row history. Reopen on `None`, including for the
+scan fallback, activity-sensitive views after changes, or a new catalog.
+Playlist membership and settings still require independent invalidation.

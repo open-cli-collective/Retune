@@ -27,8 +27,8 @@ pub use clients::{ClientEvents, ClientUpdate};
 use importer_window::ImporterWindow;
 pub use importer_window::IMPORTER_WINDOW;
 pub use lists::{
-    ListRow, ListSource, PlaylistTracks, Queue, Sort, Track, TrackActivity, TrackCursor,
-    TrackFilter, TrackList, TrackPage, TrackRef,
+    ListRow, ListSource, PlaylistTracks, Queue, Song, SongList, Sort, Track, TrackActivity,
+    TrackCursor, TrackFilter, TrackList, TrackPage, TrackRef,
 };
 use player::Player;
 pub use spotify::{ConnectionState, SpotifySyncStatus};
