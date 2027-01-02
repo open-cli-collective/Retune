@@ -17,8 +17,8 @@ use crate::{
 use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    SearchResults, Services, SettingsPatch, SpotifyReleases, SpotifySearch, TrackRef, UserMessage,
-    SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
+    SearchResults, Services, SettingsPatch, SpotifyReleases, SpotifySearch, SpotifyTracks,
+    TrackRef, UserMessage, SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -385,11 +385,14 @@ impl Spotify {
         } else if let (Some(Page::Album(album)), Some(row)) = (self.pages.last(), row) {
             choices.push(choice(Action::Play, t!("play-button")));
             choices.push(choice(Action::Add, t!("add-button")));
-            let track = album.view.as_ref().and_then(|view| view.tracks.get(row));
-            choices.extend(track.map(|track| {
-                let label = match track.saved_individually {
-                    true => t!("remove-track-button"),
-                    false => t!("save-track-button"),
+            let track = album
+                .view
+                .as_ref()
+                .and_then(|view| SpotifyTracks::Album(&view.tracks).save_target(row));
+            choices.extend(track.map(|save| {
+                let label = match save {
+                    false => t!("remove-track-button"),
+                    true => t!("save-track-button"),
                 };
                 choice(Action::Save, label)
             }));
@@ -401,7 +404,10 @@ impl Spotify {
             } else if let Some(track) = found.search.results().tracks.items.get(row) {
                 choices.push(choice(Action::Play, t!("play-button")));
                 choices.push(choice(Action::Add, t!("add-button")));
-                if !track.in_library {
+                if SpotifyTracks::Search(&found.search.results().tracks.items)
+                    .save_target(row)
+                    .is_some()
+                {
                     choices.push(choice(Action::Save, t!("save-track-button")));
                 }
                 if track.album_uri.is_some() {
@@ -1011,51 +1017,56 @@ impl Browser {
         let Some(row) = row else {
             return;
         };
-        let (uris, saved): (Vec<String>, bool) =
-            match (self.spotify.pages.last(), &self.spotify.found) {
-                (Some(Page::Album(album)), _) => {
-                    let Some(view) = &album.view else {
-                        return;
-                    };
-                    let uris = view.tracks.iter().map(|track| track.uri.clone());
-                    let saved = view
-                        .tracks
-                        .get(row)
-                        .is_some_and(|track| track.saved_individually);
-                    (uris.collect(), saved)
+        let tracks = match (self.spotify.pages.last(), &self.spotify.found) {
+            (Some(Page::Album(album)), _) => {
+                let Some(view) = &album.view else {
+                    return;
+                };
+                SpotifyTracks::Album(&view.tracks)
+            }
+            (None, Some(found)) if found.active == Pane::Artists => {
+                if let (Action::Open, Some(artist)) =
+                    (action, found.search.results().artists.items.get(row))
+                {
+                    self.open_artist(artist.clone(), cx);
                 }
-                (None, Some(found)) if found.active == Pane::Artists => {
-                    let artist = found.search.results().artists.items.get(row).cloned();
-                    if let (Action::Open, Some(artist)) = (action, artist) {
-                        self.open_artist(artist, cx);
+                return;
+            }
+            (None, Some(found)) if found.active == Pane::Tracks => {
+                let rows = &found.search.results().tracks.items;
+                if let (Action::Open, Some(track)) = (action, rows.get(row)) {
+                    if let Some(uri) = &track.album_uri {
+                        self.open_album(
+                            uri.clone(),
+                            track.alb.clone(),
+                            track.image_url.clone(),
+                            cx,
+                        );
                     }
                     return;
                 }
-                (None, Some(found)) => {
-                    let tracks = &found.search.results().tracks.items;
-                    if let (Action::Open, Some(track)) = (action, tracks.get(row).cloned()) {
-                        if let Some(uri) = track.album_uri {
-                            self.open_album(uri, track.alb, track.image_url, cx);
-                        }
-                        return;
-                    }
-                    (
-                        tracks.iter().map(|track| track.uri.clone()).collect(),
-                        false,
-                    )
-                }
-                _ => return,
-            };
-        let Some(uri) = uris.get(row).cloned() else {
+                SpotifyTracks::Search(rows)
+            }
+            _ => return,
+        };
+        let Some(uri) = tracks.uri(row) else {
             return;
         };
         match action {
             Action::Play => {
-                let tracks = uris.into_iter().map(TrackRef::Uri).collect();
-                self.play(move |_| async { Ok(tracks) }, Some(row), cx);
+                if let Some((queue, start)) = tracks.play(row) {
+                    self.play(move |_| async { Ok(queue) }, Some(start), cx);
+                }
             }
-            Action::Add => self.add(move |_| async { Ok(vec![TrackRef::Uri(uri)]) }, cx),
-            Action::Save => self.save_track(uri, !saved, cx),
+            Action::Add => {
+                let uri = uri.to_owned();
+                self.add(move |_| async { Ok(vec![TrackRef::Uri(uri)]) }, cx);
+            }
+            Action::Save => {
+                if let Some(save) = tracks.save_target(row) {
+                    self.save_track(uri.to_owned(), save, cx);
+                }
+            }
             _ => {}
         }
     }

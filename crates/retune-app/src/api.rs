@@ -67,6 +67,7 @@ pub use crate::{
     spotify_browse::{
         AlbumPageTrackView, AlbumPageView, ArtistPageView, Cooldown, CooldownKind, SearchAlbum,
         SearchArtist, SearchGroup, SearchTrack, SpotifyReleases, SpotifySearch, SpotifySearchPage,
+        SpotifyTracks,
     },
     spotify_provider::{ArtistAlbumsPage, SearchResults},
     spotify_sync::{LibraryKind, SectionProgress, SyncProgressCount},

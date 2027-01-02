@@ -621,3 +621,8 @@ Native artist pages use `SpotifyReleases` to serialize reads, retry a failed
 offset and count saved releases once per URI. The host holds one artwork task
 and one data task per open page. A new album read supersedes the previous
 response handler without cancelling shared provider work.
+
+`SpotifyTracks` borrows search or album rows in display order. Add and Save
+target one URI. Play materializes the queue at the chosen index. Only album
+details expose individual save status, so a search hit already in the library
+cannot be used to remove an individual save.

@@ -1,5 +1,6 @@
 //! Spotify result projection and browsing independent of the desktop runtime.
 mod search;
+mod selection;
 use crate::{
     library::BrowseSnapshot,
     library_view::{rating_view, RatingView},
@@ -12,6 +13,7 @@ use retune_spotify::{
     spotify_id,
 };
 pub use search::{SpotifyReleases, SpotifySearch, SpotifySearchPage};
+pub use selection::SpotifyTracks;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
