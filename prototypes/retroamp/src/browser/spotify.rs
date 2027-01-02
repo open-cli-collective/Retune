@@ -101,6 +101,26 @@ struct Album {
     artwork: Option<Task<()>>,
 }
 
+impl Album {
+    fn new(uri: String, name: String, area: Area) -> Self {
+        Self {
+            uri,
+            name,
+            picture: None,
+            view: None,
+            rows: super::rows(area),
+            reading: None,
+            artwork: None,
+        }
+    }
+
+    // Dropping the old GPUI task retires its response handler. Cover art
+    // belongs to the page and can still arrive after a membership refresh.
+    fn replace_read(&mut self, reading: Task<()>) {
+        self.reading = Some(reading);
+    }
+}
+
 enum Page {
     Artist(Artist),
     Album(Album),
@@ -915,15 +935,7 @@ impl Browser {
         image: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let mut page = Album {
-            uri: uri.clone(),
-            name,
-            picture: None,
-            view: None,
-            rows: super::rows(self.spotify.page_area()),
-            reading: None,
-            artwork: None,
-        };
+        let mut page = Album::new(uri.clone(), name, self.spotify.page_area());
         if let Some(url) = image {
             let (work, uri) = (move |_| cover(url), uri.clone());
             let then = move |this: &mut Self,
@@ -949,7 +961,7 @@ impl Browser {
         };
         let reading = self.ask(work, then, cx);
         if let Some(page) = self.spotify.album_page(&uri) {
-            page.reading = Some(reading);
+            page.replace_read(reading);
         }
     }
 
@@ -1454,5 +1466,59 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(read(serve("404 Not Found", vec![])).is_err());
+    }
+
+    #[test]
+    fn refreshing_album_retires_old_reply_but_keeps_pending_artwork() {
+        use crate::{
+            browser::tests::{live, ML},
+            player::tests::Rig,
+        };
+        use tokio::sync::oneshot;
+        let mut rig = Rig::open();
+        rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+        rig.click(ML.0, ML.1);
+        let window = rig.open_library();
+        let uri = live(false).uri;
+        let (old, first) = oneshot::channel::<AlbumPageView>();
+        let (new, second) = oneshot::channel::<AlbumPageView>();
+        let (art, picture) = oneshot::channel::<art::Picture>();
+        rig.see(window, |browser, cx| {
+            browser.forget_what_was_asked();
+            let mut page = Album::new(uri.clone(), String::new(), browser.spotify.page_area());
+            let target = uri.clone();
+            page.artwork = Some(cx.spawn(async move |this, cx| {
+                let picture = picture.await.unwrap();
+                this.update(cx, |browser, _| {
+                    browser.spotify.album_page(&target).unwrap().picture = Some(Arc::new(picture));
+                })
+                .unwrap();
+            }));
+            browser.spotify.pages.push(Page::Album(page));
+        });
+        for response in [first, second] {
+            rig.see(window, |browser, cx| {
+                let target = uri.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    let view = response.await.unwrap();
+                    this.update(cx, |browser, _| browser.show_album(&target, view))
+                        .unwrap();
+                });
+                browser.spotify.album_page(&uri).unwrap().replace_read(task);
+            });
+            rig.cx.run_until_parked();
+        }
+        new.send(live(true)).unwrap();
+        rig.cx.run_until_parked();
+        let _ = old.send(live(false));
+        assert!(art
+            .send(art::Picture::read(&art::tests::cover()).unwrap())
+            .is_ok());
+        rig.cx.run_until_parked();
+        rig.see(window, |browser, _| {
+            let album = browser.spotify.album_page(&uri).unwrap();
+            assert!(album.view.as_ref().unwrap().saved_album);
+            assert!(album.picture.is_some());
+        });
     }
 }

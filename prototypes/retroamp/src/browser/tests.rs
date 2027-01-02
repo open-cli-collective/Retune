@@ -8,18 +8,18 @@ use retune_app::api::{
 };
 use std::{path::Path, time::Instant};
 
-const ML: (f32, f32) = (190., 61.);
+pub(super) const ML: (f32, f32) = (190., 61.);
 
 impl Rig {
     #[track_caller]
-    fn open_library(&mut self) -> WindowHandle<Browser> {
+    pub(super) fn open_library(&mut self) -> WindowHandle<Browser> {
         self.wait("the other window", |player| player.library.is_some());
         let window = self.read(|player| player.library).unwrap();
         self.at = window.into();
         window
     }
 
-    fn see<T>(
+    pub(super) fn see<T>(
         &mut self,
         window: WindowHandle<Browser>,
         see: impl FnOnce(&mut Browser, &mut Context<Browser>) -> T,
@@ -546,7 +546,7 @@ fn group<T>(items: Vec<T>, total: u32) -> SearchGroup<T> {
     }
 }
 
-fn live(saved: bool) -> AlbumPageView {
+pub(super) fn live(saved: bool) -> AlbumPageView {
     let tracks = [
         ("Humming", 387),
         ("Cowboys", 302),
