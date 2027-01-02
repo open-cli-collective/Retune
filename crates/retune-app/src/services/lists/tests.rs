@@ -797,3 +797,18 @@ async fn song_playback_pins_the_clicked_order_before_the_next_filter() {
     assert_eq!(uris(&queue), visible);
     assert_eq!(services.playback.queue().await.index(), Some(1));
 }
+
+#[tokio::test]
+async fn spotify_search_wire_and_native_hosts_agree_without_a_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(0));
+    let native = services.search_spotify(" ", 0).await.unwrap();
+    let json = wire(&services, "searchSpotify", serde_json::json!({"query":" "})).await;
+    assert_eq!(json, serde_json::to_value(native).unwrap());
+    for key in ["albums", "tracks", "artists"] {
+        assert_eq!(
+            json[key],
+            serde_json::json!({"items":[], "nextOffset":null, "total":0})
+        );
+    }
+}

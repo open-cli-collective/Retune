@@ -1,4 +1,6 @@
 //! Spotify result projection and browsing independent of the desktop runtime.
+mod search;
+mod selection;
 use crate::{
     library::BrowseSnapshot,
     library_view::{rating_view, RatingView},
@@ -10,6 +12,8 @@ use retune_spotify::{
     client::{Album, Artist, HttpTransport, Image, Page, SearchSource, SpotifyClient, Transport},
     spotify_id,
 };
+pub use search::{SpotifyReleases, SpotifySearch, SpotifySearchPage};
+pub use selection::SpotifyTracks;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -18,7 +22,9 @@ pub use artists::RecentArtists;
 
 const SEARCH_PAGE_SIZE: u32 = 10;
 /// Album search metadata before the provider supplies its tracks.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchAlbum {
     pub uri: String,
@@ -31,7 +37,9 @@ pub struct SearchAlbum {
     pub in_library: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchArtist {
     pub id: String,
@@ -42,7 +50,9 @@ pub struct SearchArtist {
     pub image_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistAlbumsPage {
     pub albums: Vec<SearchAlbum>,
@@ -50,7 +60,9 @@ pub struct ArtistAlbumsPage {
     pub total: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchTrack {
     pub uri: String,
@@ -64,7 +76,9 @@ pub struct SearchTrack {
     pub in_library: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "{T}Group")]
 pub struct SearchGroup<T> {
@@ -73,7 +87,9 @@ pub struct SearchGroup<T> {
     pub next_offset: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
     pub artists: SearchGroup<SearchArtist>,

@@ -8,18 +8,18 @@ use retune_app::api::{
 };
 use std::{path::Path, time::Instant};
 
-const ML: (f32, f32) = (190., 61.);
+pub(super) const ML: (f32, f32) = (190., 61.);
 
 impl Rig {
     #[track_caller]
-    fn open_library(&mut self) -> WindowHandle<Browser> {
+    pub(super) fn open_library(&mut self) -> WindowHandle<Browser> {
         self.wait("the other window", |player| player.library.is_some());
         let window = self.read(|player| player.library).unwrap();
         self.at = window.into();
         window
     }
 
-    fn see<T>(
+    pub(super) fn see<T>(
         &mut self,
         window: WindowHandle<Browser>,
         see: impl FnOnce(&mut Browser, &mut Context<Browser>) -> T,
@@ -546,7 +546,7 @@ fn group<T>(items: Vec<T>, total: u32) -> SearchGroup<T> {
     }
 }
 
-fn live(saved: bool) -> AlbumPageView {
+pub(super) fn live(saved: bool) -> AlbumPageView {
     let tracks = [
         ("Humming", 387),
         ("Cowboys", 302),
@@ -1467,5 +1467,49 @@ fn filtering_keeps_the_second_playlist_occurrence_selected() {
     rig.see(window, |b, _| {
         assert_eq!(titles(b), ["Repeat", "Repeat"]);
         assert_eq!(b.mine.rows(Pane::Tracks).selected, Some(1));
+    });
+}
+
+#[test]
+fn overlapping_spotify_pages_keep_the_selected_row_and_independent_track_cursor() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/retune-app/src/spotify_browse/search-pages.json"
+    ))
+    .unwrap();
+    let mut rig = Rig::open();
+    rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.see(window, |browser, cx| {
+        browser
+            .spotify
+            .search
+            .update(cx, |field, cx| field.set("a", cx));
+        browser.show_results(
+            "a".into(),
+            serde_json::from_value(fixture["head"].clone()).unwrap(),
+        );
+        browser.spotify.rows_mut(Pane::Artists).unwrap().selected = Some(1);
+        let result = browser
+            .spotify
+            .apply_test_page(2, serde_json::from_value(fixture["more"].clone()).unwrap());
+        assert_eq!(serde_json::to_value(result).unwrap(), fixture["expected"]);
+        assert_eq!(
+            browser.spotify.rows(Pane::Artists).unwrap().selected,
+            Some(1)
+        );
+        assert_eq!(browser.spotify.len(Pane::Artists), 3);
+        assert_eq!(browser.spotify.len(Pane::Albums), 3);
+        assert_eq!(browser.spotify.len(Pane::Tracks), 1);
+        browser.connection_changed(
+            ConnectionState {
+                connected: false,
+                ..connection(false)
+            },
+            cx,
+        );
+        assert_eq!(browser.spotify.search.read(cx).text(), "");
+        assert_eq!(browser.spotify.rows(Pane::Side).unwrap().selected, None);
+        assert_eq!(browser.spotify.len(Pane::Tracks), 0);
     });
 }

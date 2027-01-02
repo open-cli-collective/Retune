@@ -397,8 +397,11 @@ group as `items`, `total`, and `nextOffset`. Type-restricted searches may omit
 the other result groups; the shared client deserializes omitted groups as empty
 pages so provider mapping remains uniform.
 
-The search view stores successful pages by offset, merges every group returned
-by a page, and deduplicates artists by Spotify ID and albums/tracks by URI.
+Each search keeps the first row per artist ID or album/track URI. A response
+advances only groups whose next provider offset matches the request, including
+siblings that share the cursor. Duplicates count toward the provider offset.
+Native clients use `SpotifySearch` in retune-app. Desktop folds responses into
+immutable groups and shares the native session's search-pages.json test cases.
 Album and track rows carry exact membership flags from the local Spotify state
 when available, otherwise the legacy local-presence fallback, so the explicit
 Add action can render its current state without changing Spotify playback
@@ -406,8 +409,8 @@ behavior. Successful membership mutations are retained as search-level URI
 overrides while navigating into album or artist pages, so returning to cached
 results cannot restore stale action state.
 Visible counts are transient UI state: All starts at five per group and a
-filtered group starts at ten. Query changes discard pages; filter changes reset
-visible counts but retain pages for the same query. A failed later page leaves
+filtered group starts at ten. Query changes discard results. Filter changes reset
+visible counts but retain rows for the same query. A failed later page leaves
 existing rows visible and can be retried for that group.
 
 Last.fm source download and aggregation do not use Spotify or its account
@@ -613,3 +616,13 @@ back into the Web API grant. No librespot version or fork change is required.
 [spotify-search-migration]: https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide
 [spotify-save-library]: https://developer.spotify.com/documentation/web-api/reference/save-library-items
 [spotify-remove-library]: https://developer.spotify.com/documentation/web-api/reference/remove-library-items
+
+Native artist pages use `SpotifyReleases` to serialize reads, retry a failed
+offset and count saved releases once per URI. The host holds one artwork task
+and one data task per open page. A new album read supersedes the previous
+response handler without cancelling shared provider work.
+
+`SpotifyTracks` borrows search or album rows in display order. Add and Save
+target one URI. Play materializes the queue at the chosen index. Only album
+details expose individual save status, so a search hit already in the library
+cannot be used to remove an individual save.

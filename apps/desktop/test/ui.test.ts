@@ -1,3 +1,4 @@
+import pages from '../../../crates/retune-app/src/spotify_browse/search-pages.json'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'vitest'
@@ -1208,4 +1209,33 @@ test('playlist rows keep their place in the Spotify order however Rust sorts the
   assert.deepEqual(playlistRows(tracks, [1, 0, 2]), [
     { track: 'Alpha', upstreamIndex: 1 }, { track: 'Zulu', upstreamIndex: 0 }, { track: 'Zulu', upstreamIndex: 2 },
   ])
+})
+
+test('Spotify pages follow the same independent cursors as the native session', () => {
+  const initial = replaceSpotifySearchResults(createSpotifySearchState('a'), pages.head)
+  const state = receiveSpotifySearchPage(initial, 'artists', 2, pages.more, initial.generation)
+  assert.deepEqual(state.groups, pages.expected)
+  assert.equal(state.groups.tracks, initial.groups.tracks)
+  const replay = receiveSpotifySearchPage(state, 'albums', 2, pages.more, state.generation)
+  assert.equal(replay.groups, state.groups)
+})
+
+test('a finished Spotify page still exposes rows beyond the All preview', () => {
+  const page = searchPage()
+  const artists = { ...page.artists, nextOffset: null, total: 10 }
+  const state = replaceSpotifySearchResults(createSpotifySearchState('a'), { ...page, artists })
+  assert.equal(moreSpotifySearchLabel(state, 'artists'), 'View 5 more artists')
+  const expanded = expandSpotifySearchGroup(state, 'artists')
+  assert.equal(expanded.request, undefined)
+  assert.equal(moreSpotifySearchLabel(expanded.state, 'artists'), undefined)
+})
+
+test('a sibling page clears errors only for groups whose cursor it satisfies', () => {
+  const start = replaceSpotifySearchResults(createSpotifySearchState('a'), pages.head)
+  const artists = failSpotifySearchGroup(expandSpotifySearchGroup(start, 'artists').state, 'artists', 'offline', start.generation)
+  const tracks = failSpotifySearchGroup(expandSpotifySearchGroup(artists, 'tracks').state, 'tracks', 'retry', start.generation)
+  const albums = expandSpotifySearchGroup(tracks, 'albums')
+  const recovered = receiveSpotifySearchPage(albums.state, 'albums', albums.request!.offset, pages.more, start.generation)
+  assert.deepEqual(recovered.errors, { tracks: 'retry' })
+  assert.equal(recovered.groups.artists.nextOffset, null)
 })
