@@ -376,6 +376,5 @@ The CLI accepts the same route object directly.
 retune spotify route '{"query":"jazz","navigation":[],"action":{"kind":"restore","uri":"spotify:track:example"}}'
 ```
 
-Routes accept up to 128 detail entries, including the new entry for Open.
-IDs, URIs and highlights each allow 512 UTF-8 bytes. Queries use the existing
-4 KiB search limit. An oversized request returns an error without a new route.
+See [Spotify route limits](architecture/spotify.md#spotify-route-limits) for
+request size limits. An oversized request returns an error without a new route.

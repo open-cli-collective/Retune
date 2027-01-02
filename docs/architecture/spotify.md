@@ -664,6 +664,9 @@ playlist selection or disconnect clears the restoration so new results can
 replace the launch rows. The route is resolved only on navigation or reveal.
 Starting playback still captures its path locally.
 
-The shared route resolver checks the search query limit, a 128-detail depth
-limit and 512 bytes per identifier, URI or highlight before producing a reply.
+### Spotify route limits
+
+The shared route resolver allows 4 KiB per query, up to 128 detail entries
+including the new entry for Open, and 512 UTF-8 bytes per identifier, URI
+or highlight.
 The desktop dispatches this command asynchronously.
