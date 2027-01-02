@@ -1033,6 +1033,14 @@ impl Browser {
     fn back(&mut self, cx: &mut Context<Self>) {
         self.spotify.searching = None;
         self.spotify.history.back();
+        if self.spotify.history.pages().is_empty() {
+            if let Some(found) = &self.spotify.found {
+                let query = found.search.query();
+                self.spotify
+                    .search
+                    .update(cx, |field, cx| field.set(query, cx));
+            }
+        }
         self.spotify.select_side();
         cx.notify();
     }
@@ -1533,6 +1541,16 @@ mod tests {
                 .update(cx, |field, cx| field.set("elsewhere", cx));
             browser.search(cx);
             assert!(browser.spotify.history.searching());
+            browser.back(cx);
+            assert_eq!(browser.spotify.search.read(cx).text(), "first");
+            assert_eq!(browser.path(), "first");
+            assert!(!browser.spotify.history.searching());
+            browser.open_album("spotify:album:test".into(), "Detail".into(), None, cx);
+            browser
+                .spotify
+                .search
+                .update(cx, |field, cx| field.set("elsewhere", cx));
+            browser.search(cx);
             browser.choose_side(1, cx);
             assert!(!browser.spotify.history.searching());
             assert!(browser.spotify.searching.is_none());
