@@ -486,11 +486,21 @@ function useMembershipFeedback({ sessionRevision, changes }: SpotifySearchProps)
 }
 
 export function SpotifySearch(props: SpotifySearchProps) {
+  return <ConnectedSearch key={props.sessionRevision} {...props} />
+}
+
+function ConnectedSearch(props: SpotifySearchProps) {
+  const active = useRef(true)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  const report = (error: string) => { if (active.current) props.onError(error) }
   const feedback = useMembershipFeedback(props)
   const key = JSON.stringify([props.query, props.navigation ?? null, props.queryReset])
   const { setConfirmed } = feedback
   useLayoutEffect(() => { setConfirmed(noConfirmedEdits) }, [key, props.restore, setConfirmed])
-  return <SpotifyResultsView key={key} {...props} feedback={feedback} />
+  return <SpotifyResultsView key={key} {...props} onError={report} feedback={feedback} />
 }
 
 function SpotifyResultsView({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError, feedback }: SpotifySearchProps & { feedback: ReturnType<typeof useMembershipFeedback> }) {
@@ -531,25 +541,30 @@ function SpotifyResultsView({ query, searching, results, searchError, navigation
     page.then((next) => setSearchState((state) => receiveSpotifySearchPage(state, request.group, request.offset, next, request.generation)))
       .catch((error) => setSearchState((state) => failSpotifySearchGroup(state, request.group, String(error), request.generation)))
   }
+  const failed = (message: string) => (error: unknown): never => { onError(message); throw error }
   const add = (album: { uri: string; name: string; artist: string }) =>
-    mutateMembership(album.uri, true, () => onAdd(album))
+    mutateMembership(album.uri, true, () => onAdd(album).catch(failed(t`Couldn’t confirm adding this album to Retune. Refresh your library and try again.`)))
   const remove = (uri: string) => mutateMembership(uri, false, () =>
     spotifyGateway.removeAlbum(uri).catch((error) => { onError(t`Couldn’t confirm removing this album from Retune. Refresh your library and try again.`); throw error }))
-  const addTrack = (uri: string) => mutateMembership(uri, true, () => onAddTrack(uri))
-  const removeTrack = (uri: string) => mutateMembership(uri, false, () => onRemoveTrack(uri))
+  const addTrack = (uri: string) => mutateMembership(uri, true, () => onAddTrack(uri).catch(failed(t`Couldn’t confirm adding this track to Retune. Refresh your library and try again.`)))
+  const removeTrack = (uri: string) => mutateMembership(uri, false, () => onRemoveTrack(uri).catch(failed(t`Couldn’t confirm removing this track from Retune. Refresh your library and try again.`)))
   const play = (id: number, tracks: readonly PlaybackTrack[]) => onPlay(id, tracks, { kind: 'spotify', query, navigation: nav, search: { ...searchState, loading: new Set() } })
   const restoredRow = useRef<HTMLDivElement>(null)
   useEffect(() => { restoredRow.current?.scrollIntoView({ block: 'nearest' }) }, [route?.reveal])
+  const playGeneration = useRef(0)
+  useLayoutEffect(() => () => { playGeneration.current++ }, [])
   const playAlbum = async (album: SearchAlbum) => {
+    const generation = ++playGeneration.current
     setPlayingAlbum(album.uri)
     try {
       const page = await spotifyGateway.albumPage(album.uri)
+      if (generation !== playGeneration.current) return
       const tracks = albumPlaybackTracks(page)
       if (tracks.length) play(tracks[0].id, tracks)
     } catch {
-      onError(t`Couldn’t play this Spotify album. Playback is unchanged. Try again.`)
+      if (generation === playGeneration.current) onError(t`Couldn’t play this Spotify album. Playback is unchanged. Try again.`)
     } finally {
-      setPlayingAlbum(undefined)
+      if (generation === playGeneration.current) setPlayingAlbum(undefined)
     }
   }
   const open = (entry: SpotifyNavEntry) => navigate({ kind: 'open', entry })

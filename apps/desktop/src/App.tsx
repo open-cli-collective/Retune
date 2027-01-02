@@ -877,7 +877,6 @@ function App() {
           {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t reconnect Spotify. Try again.` }))}><Trans>Reconnect</Trans></button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
-              key={state.connection.sessionRevision}
               changes={spotifyChanges}
               sessionRevision={state.connection.sessionRevision}
               queryReset={state.queryReset}
@@ -888,12 +887,9 @@ function App() {
               searchError={state.spotifySearchError}
               navigation={state.spotifyNavigation}
               playingUri={state.playing?.uri ?? null}
-              onAdd={(album) => spotifyGateway.addAlbum(album)
-                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this album to Retune. Refresh your library and try again.` }); throw error })}
-              onAddTrack={(uri) => spotifyGateway.addTrack(uri)
-                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this track to Retune. Refresh your library and try again.` }); throw error })}
-              onRemoveTrack={(uri) => spotifyGateway.removeTrack(uri)
-                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm removing this track from Retune. Refresh your library and try again.` }); throw error })}
+              onAdd={spotifyGateway.addAlbum}
+              onAddTrack={spotifyGateway.addTrack}
+              onRemoveTrack={spotifyGateway.removeTrack}
               onPlay={player.start}
               onPlaylist={setPlaylistSubject}
               onClose={() => dispatch({ type: 'scope', scope: 'library' })}

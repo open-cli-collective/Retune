@@ -880,6 +880,39 @@ describe('mounted native interaction boundaries', () => {
     expect(button('✓ Following')).toBeDefined()
   })
 
+  it('retires pending playback and follow errors across account replacement', async () => {
+    const album = { uri: 'spotify:album:a', name: 'First', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const empty = { items: [], total: 0, nextOffset: null }
+    const results = { artists: empty, albums: { ...empty, items: [album], total: 1 }, tracks: empty }
+    const read = deferred<AlbumPageView>()
+    const follow = deferred<void>()
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_album_page') return read.promise
+      if (command === 'spotify_artist_page') return { id: 'artist', name: 'Artist', genre: null, followers: null, imageUrl: null }
+      if (command === 'spotify_artist_following') return false
+      if (command === 'spotify_artist_albums') return { albums: [], nextOffset: null, total: 0 }
+      if (command === 'spotify_follow_artist') { await follow.promise; throw new Error('retired') }
+      return null
+    })
+    const onPlay = vi.fn()
+    const onError = vi.fn()
+    const search = (sessionRevision: number, artist = false) => <SpotifySearch sessionRevision={sessionRevision}
+      query="first" navigation={artist ? { kind: 'artist', id: 'artist' } : undefined} searching={false} results={results} playingUri={null}
+      onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={vi.fn()} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={onError} />
+    const view = await render(search(1))
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Play First"]')!.click())
+    await act(async () => show(search(2, true)))
+    await act(async () => read.resolve({ ...album, artistId: 'artist', totalDurationSecs: 60, savedAlbum: false, contentComplete: false,
+      addedAt: null, albumRating: null, tracks: [{ uri: 'spotify:track:t', name: 'T', durationSecs: 60, trackNo: 1, enabled: true, trackId: 1, savedIndividually: true, rating: null }] }))
+    const button = [...view.querySelectorAll('button')].find((candidate) => candidate.textContent === '+ Follow')!
+    await act(async () => button.click())
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'spotify_follow_artist')).toBe(true)
+    await act(async () => show(search(3)))
+    await act(async () => follow.resolve())
+    expect(onPlay).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('returns to every loaded release and restores a follow change that failed', async () => {
     const albums = Array.from({ length: 12 }, (_, index) => ({ uri: `spotify:album:${index}`, name: `Release ${index}`, artist: 'Artist A', year: null, imageUrl: null, albumType: 'Album', trackCount: 1, inLibrary: false }))
     invokeMock.mockImplementation(async (command) => {

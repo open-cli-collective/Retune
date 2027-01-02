@@ -1348,7 +1348,7 @@ msgstr "Last.fmの操作を完了できませんでした。取り込みキュ�
 msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
 msgstr "Retuneへの曲の追加を確認できませんでした。ライブラリを更新してから、もう一度お試しください。"
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this album to Retune. Refresh your library and try again."
 msgstr "Retuneへのアルバムの追加を確認できませんでした。ライブラリを更新してから、もう一度お試しください。"
 
@@ -1357,6 +1357,7 @@ msgid "Couldn’t confirm adding this selection to the playlist. Refresh Spotify
 msgstr "プレイリストへの追加を確認できませんでした。Spotifyを更新してから、もう一度お試しください。"
 
 #: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this track to Retune. Refresh your library and try again."
 msgstr "Retuneへの曲の追加を確認できませんでした。ライブラリを更新してから、もう一度お試しください。"
 
@@ -1376,7 +1377,7 @@ msgstr "プレイリストの順序を確認できませんでした。Spotify�
 msgid "Couldn’t confirm removing this album from Retune. Refresh your library and try again."
 msgstr "Retuneからのアルバムの削除を確認できませんでした。ライブラリを更新してから、もう一度お試しください。"
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm removing this track from Retune. Refresh your library and try again."
 msgstr "Retuneからの曲の削除を確認できませんでした。ライブラリを更新してから、もう一度お試しください。"
 

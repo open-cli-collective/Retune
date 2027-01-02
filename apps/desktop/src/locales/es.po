@@ -1348,7 +1348,7 @@ msgstr "No se ha podido completar esa operación de Last.fm. Tu cola de importac
 msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
 msgstr "No se ha podido confirmar que estas canciones se hayan añadido a Retune. Actualiza tu biblioteca e inténtalo de nuevo."
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this album to Retune. Refresh your library and try again."
 msgstr "No se ha podido confirmar que este álbum se haya añadido a Retune. Actualiza tu biblioteca e inténtalo de nuevo."
 
@@ -1357,6 +1357,7 @@ msgid "Couldn’t confirm adding this selection to the playlist. Refresh Spotify
 msgstr "No se ha podido confirmar que esta selección se haya añadido a la playlist. Actualiza Spotify e inténtalo de nuevo."
 
 #: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this track to Retune. Refresh your library and try again."
 msgstr "No se ha podido confirmar que esta canción se haya añadido a Retune. Actualiza tu biblioteca e inténtalo de nuevo."
 
@@ -1376,7 +1377,7 @@ msgstr "No se ha podido confirmar el orden de las playlists. Actualiza las playl
 msgid "Couldn’t confirm removing this album from Retune. Refresh your library and try again."
 msgstr "No se ha podido confirmar que este álbum se haya quitado de Retune. Actualiza tu biblioteca e inténtalo de nuevo."
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm removing this track from Retune. Refresh your library and try again."
 msgstr "No se ha podido confirmar que esta canción se haya quitado de Retune. Actualiza tu biblioteca e inténtalo de nuevo."
 
