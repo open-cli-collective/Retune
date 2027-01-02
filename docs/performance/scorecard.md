@@ -1450,6 +1450,17 @@ The queue test at `81f3ded0` measured 4,000 × 96 bytes of row storage on this M
 
 A temporary size probe on this Mac measured 280 bytes per old Song. The byte figures multiply that size by row count, excluding string contents, spare capacity and other storage. The new view keeps a shared snapshot, list order, group positions and one search buffer with one end offset per row. The scan fallback retains owned application tracks. These figures describe the removed presentation vector and code paths, not process RSS or elapsed time.
 
+### [#265](https://github.com/open-cli-collective/Retune/pull/265) · Native song navigation and presentation
+
+| Operation | a04b6966 | 5990b673 |
+| --- | ---: | ---: |
+| Complete 4,000-track sort, temporary ID map entries | 4,000 | 0 |
+| Complete sort, full browse projections to recover positions | 1 | 0 |
+| Restore last playlist among 4,000, playlist IDs cloned | 4,000 | 0 |
+| Group scans to draw both genre and artist totals | 2 | 0 |
+
+Counts follow the production paths and 4,000-entry tests. The sidebar still compares borrowed IDs linearly. Group totals come from the grouping pass, and sorting still builds a position order. No latency claim or change to the cumulative timing sum.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
