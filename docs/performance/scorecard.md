@@ -1472,6 +1472,19 @@ Counts follow the production paths and 4,000-entry tests. The sidebar still comp
 
 Counts are the lengths of the removed reference vectors on tested paths. The plain source uses its revision. Sorted or filtered orders can still carry positions, including 111 positions for the filtered library fixture. Queue resolution and final playback storage remain. No claim about click-to-audio timing.
 
+### [#268](https://github.com/open-cli-collective/Retune/pull/268) · Spotify search, artist pages and track actions
+
+| Work per operation | Before (9b2bc5b1) | After |
+| --- | ---: | ---: |
+| Retroamp Add or Save from 1,000 tracks, URI copies before dispatch | 1,001 | 1 |
+| Play from the same rows, queue entries | 1,000 | 1,000 |
+| Overlapping test page, duplicate artist and album rows in Retroamp | 2 | 0 |
+| Desktop replay of the same shared response, groups rebuilt | 3 | 0 |
+| Artist header at end of pagination, release rows inspected per render | All | 0 |
+| Data task handles retained per open page after N reads | N | At most 1 |
+
+These are operation counts from the code paths and synthetic fixtures. Native searches pay for an index key per unique row. Desktop still copies and indexes each advancing group. Artwork has a separate task slot. No live Spotify timing, network cancellation or process memory claim.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
