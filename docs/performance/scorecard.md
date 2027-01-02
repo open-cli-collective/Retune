@@ -1509,6 +1509,17 @@ Baseline counts follow the unconditional call sites before coordination. The new
 
 Measured with the same mounted App sequence, mocked Tauri replies and fake timers advanced past the debounce on both revisions. Counts are commands at the desktop boundary. A provider cache can satisfy search commands locally. No live Spotify, latency or cumulative timing claim. Opening a detail inside the Spotify view and pressing Back each make one local route call. Direct entry from Library initializes the path locally. The route payload scales with the path and query, independent of result and queue size. Play adds no route call.
 
+### [#274](https://github.com/open-cli-collective/Retune/pull/274) · Spotify membership coordination across frontends
+
+| Work per scenario | Before (ee72cb75) | After |
+| --- | ---: | ---: |
+| Temporary catalog URI keys for one known track in the 50k fixture | 50,000 | 0 |
+| Playlist metadata lookups for that save | 1 | 0 |
+| Write bodies for 32 overlapping identical single saves in one session | 32 | 1 |
+| Desktop pending-track registries on an album page | 2 | 1 |
+
+These are operation counts. The baseline follows the previous unconditional paths. The Rust fixture covers active, merged, removed and missing tracks with and without a built index. A cold lookup can still scan the library. The concurrency test counts synthetic work invocations for both failure and a subsequent successful attempt. Actual provider calls depend on local state. No live account writes or wall-clock estimates.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
