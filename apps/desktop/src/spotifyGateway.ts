@@ -128,8 +128,8 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     playlistQueue: (rows: readonly PlaylistTrack[]) => queues.get(rows),
     addToPlaylist: (id: string, uris: string[]) => invoke<void>('playlist_add', { id, uris }),
     addAlbumToPlaylist: (id: string, albumUri: string, albumLabel: string) => invoke<void>('playlist_add_album', { id, albumUri, albumLabel }),
-    reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number, generation?: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength, ...(generation === undefined ? {} : { generation }) }),
-    removeFromPlaylist: (id: string, indices: number[], generation?: number) => invoke<void>('playlist_remove', { id, indices, ...(generation === undefined ? {} : { generation }) }),
+    reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number, generation: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength, generation }),
+    removeFromPlaylist: (id: string, indices: number[], generation: number) => invoke<void>('playlist_remove', { id, indices, generation }),
     openPlaylist: (id: string, target: 'app' | 'web') => invoke<void>('open_spotify_playlist', { id, target }),
   }
 }

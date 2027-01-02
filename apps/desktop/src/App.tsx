@@ -1477,6 +1477,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   const latestTracks = useRef(tracks)
   latestTracks.current = tracks
   // Rows stay visible while a newer revision loads, but their positions may be stale.
+  const [reloadRows, setReloadRows] = useState(0)
   const [rowsRevision, setRowsRevision] = useState<number>()
   useEffect(() => {
     onTotals({ playlistId: playlist.id, counts: playlistRowsReady(trackState, playlist.id) ? {
@@ -1574,7 +1575,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         onErrorRef.current(tNow`Couldn’t load this playlist. Existing tracks are unchanged. Try again.`)
       })
     return () => { active = false }
-  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist, orderRows])
+  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist, orderRows, reloadRows])
   useEffect(() => {
     const selectAll = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'a' || (event.target as Element | null)?.closest('input, textarea, select')) return
@@ -1707,15 +1708,27 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const indices = target !== undefined && !selected.has(target) ? [target] : [...selected]
     return indices.sort((left, right) => left - right)
   }
+  const editGeneration = () => {
+    const generation = spotifyGateway.playlistQueue(tracks)?.generation
+    if (generation == null) {
+      setRowsRevision(undefined)
+      setReloadRows((current) => current + 1)
+      setMenu(undefined)
+      setInsertBefore(undefined)
+    }
+    return generation
+  }
   const reorder = async (range: { start: number; length: number }, index: number) => {
     if (index >= range.start && index <= range.start + range.length) {
       setInsertBefore(undefined)
       return
     }
+    const generation = editGeneration()
+    if (generation == null) return
     setMutating(true)
     setInsertBefore(undefined)
     try {
-      await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length, spotifyGateway.playlistQueue(tracks)?.generation)
+      await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length, generation)
     } catch {
       onError(tNow`Couldn’t confirm track order in this playlist. Refresh Spotify and try again.`)
     } finally {
@@ -1733,9 +1746,11 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const indices = selectedIndices(target)
     const count = indices.length
     if (!count || !window.confirm(t`Remove ${plural(count, { one: '# selected track', other: '# selected tracks' })} from “${name}”?`)) return
+    const generation = editGeneration()
+    if (generation == null) return
     setMutating(true)
     try {
-      await spotifyGateway.removeFromPlaylist(playlist.id, indices, spotifyGateway.playlistQueue(tracks)?.generation)
+      await spotifyGateway.removeFromPlaylist(playlist.id, indices, generation)
     } catch {
       onError(tNow`Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again.`)
     } finally {

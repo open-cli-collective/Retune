@@ -901,8 +901,8 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
   await spotify.playlistTracks('playlist-id')
   await spotify.addToPlaylist('playlist-id', ['spotify:track:a', 'spotify:track:b'])
   await spotify.addAlbumToPlaylist('playlist-id', 'spotify:album:a', 'Album · Album')
-  await spotify.reorderPlaylist('playlist-id', 2, 5, 3)
-  await spotify.removeFromPlaylist('playlist-id', [1, 4])
+  await spotify.reorderPlaylist('playlist-id', 2, 5, 3, 0)
+  await spotify.removeFromPlaylist('playlist-id', [1, 4], 0)
   await spotify.openPlaylist('playlist-id', 'web')
 
   assert.deepEqual(calls, [
@@ -932,8 +932,8 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
     ['playlist_tracks', { id: 'playlist-id' }],
     ['playlist_add', { id: 'playlist-id', uris: ['spotify:track:a', 'spotify:track:b'] }],
     ['playlist_add_album', { id: 'playlist-id', albumUri: 'spotify:album:a', albumLabel: 'Album · Album' }],
-    ['playlist_reorder', { id: 'playlist-id', rangeStart: 2, insertBefore: 5, rangeLength: 3 }],
-    ['playlist_remove', { id: 'playlist-id', indices: [1, 4] }],
+    ['playlist_reorder', { id: 'playlist-id', generation: 0, rangeStart: 2, insertBefore: 5, rangeLength: 3 }],
+    ['playlist_remove', { id: 'playlist-id', generation: 0, indices: [1, 4] }],
     ['open_spotify_playlist', { id: 'playlist-id', target: 'web' }],
   ])
 })
@@ -1245,7 +1245,7 @@ test('playlist position edits carry the generation that supplied the rows', asyn
     return undefined as T
   })
   const rows = await spotify.playlistTracks('mix')
-  const generation = spotify.playlistQueue(rows)?.generation
+  const generation = spotify.playlistQueue(rows)!.generation
   await spotify.removeFromPlaylist('mix', [0], generation)
   await spotify.reorderPlaylist('mix', 1, 3, 1, generation)
   assert.deepEqual(calls, [

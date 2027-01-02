@@ -3175,6 +3175,7 @@ describe('mounted native interaction boundaries', () => {
   })
 
   it('windows playlist rows while retaining duplicate positions, range selection, playback, and drag indices', async () => {
+    let reads = 0
     const tracks = Array.from({ length: 4000 }, (_, index) => ({ ...track(index, `Track ${index % 100}`), id: null, uri: `spotify:track:${index % 100}` }))
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
@@ -3183,7 +3184,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: tracks.length }]
-      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks, queue: ++reads === 1 ? undefined : { id: 'fixture', generation: 5, metadata: 0 } }
       if (command === 'play_tracks') return 'started'
       return null
     })
@@ -3207,7 +3208,10 @@ describe('mounted native interaction boundaries', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     try {
       await act(async () => view.querySelector<HTMLButtonElement>('.playlist-header button')!.click())
-      expect(invokeMock).toHaveBeenCalledWith('playlist_remove', { id: 'fixture', indices: Array.from({ length: 4000 }, (_, index) => index) })
+      expect(reads).toBe(2)
+      expect(invokeMock.mock.calls.some(([command]) => command === 'playlist_remove')).toBe(false)
+      await act(async () => view.querySelector<HTMLButtonElement>('.playlist-header button')!.click())
+      expect(invokeMock).toHaveBeenCalledWith('playlist_remove', { id: 'fixture', generation: 5, indices: Array.from({ length: 4000 }, (_, index) => index) })
     } finally { confirm.mockRestore() }
     const scroll = view.querySelector<HTMLElement>('.playlist-track-scroll')!
     await act(async () => { scroll.scrollTop = 40_000; scroll.dispatchEvent(new Event('scroll')) })
@@ -3218,7 +3222,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => pointer('pointerdown', 0))
     await act(async () => pointer('pointermove', 40))
     await act(async () => pointer('pointerup', 40))
-    expect(invokeMock).toHaveBeenCalledWith('playlist_reorder', { id: 'fixture', rangeStart: 2000, insertBefore: 2002, rangeLength: 1 })
+    expect(invokeMock).toHaveBeenCalledWith('playlist_reorder', { id: 'fixture', generation: 5, rangeStart: 2000, insertBefore: 2002, rangeLength: 1 })
     expect(view.querySelectorAll('.playlist-track-row').length).toBeLessThan(100)
   })
 

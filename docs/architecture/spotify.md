@@ -709,7 +709,8 @@ that URI without refreshing the page.
 
 ### Position edits
 
-Desktop sends the generation from the playlist queue with reorder and remove.
+Desktop requires the generation from the playlist queue for reorder and remove.
+A missing handle reloads the rows without replaying the edit.
 After preceding mutations settle, the lifecycle checks that generation,
 ownership and item coverage before copying the playlist cache or starting a
 remote write. Even a change elsewhere in the playlist cache may invalidate a
