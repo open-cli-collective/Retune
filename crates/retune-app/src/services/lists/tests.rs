@@ -413,8 +413,19 @@ async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_posit
     }
     assert_eq!(native.get(0).unwrap().id, None);
     assert!(native.library_track(0).is_none());
+    let mut songs = services.playlist_songs("mix".into(), sort).await.unwrap();
+    assert_eq!(songs.get(0).unwrap().name, "Far");
+    assert!(matches!(
+        songs.get(0).unwrap().reference(),
+        TrackRef::Uri(_)
+    ));
     let pinned = native.library_track(1).unwrap();
     services.click_track_star(pinned.id, 4).await.unwrap();
+    assert_eq!(songs.refresh(&services), Some(true));
+    for i in [1, 2] {
+        assert_eq!(songs.get(i).unwrap().stars, 4);
+    }
+    assert_eq!(songs.get(0).unwrap().stars, 0);
     assert_eq!(native.library_track(2).unwrap(), pinned);
     assert_ne!(services.track(pinned.id).unwrap().rating, pinned.rating);
     assert_eq!(native.source_row(3), None);
@@ -502,4 +513,90 @@ async fn live_cursors_coalesce_activity_and_reopen_when_order_or_catalog_changes
         .mutate(|library| Ok(library.remove_uris(&[track.uri.to_string()])))
         .unwrap();
     assert!(services.track_updates(&mut first).is_none());
+}
+
+#[tokio::test]
+async fn native_songs_borrow_the_snapshot_and_only_refresh_stable_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let mut songs = services
+        .library_songs(Default::default(), Sort::default())
+        .await
+        .unwrap();
+    let mut sorted = services
+        .library_songs(
+            Default::default(),
+            Sort {
+                column: Some(SortColumn::Plays),
+                desc: true,
+            },
+        )
+        .await
+        .unwrap();
+    let mut filtered = services
+        .library_songs(
+            TrackFilter {
+                played: Some(false),
+                ..Default::default()
+            },
+            Sort::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(songs.len(), 4000);
+    let song = songs.get(3999).unwrap();
+    let id = song.id.unwrap();
+    let uri = song.uri.to_owned();
+    let catalog = services.library.read_snapshot();
+    let original = catalog.get(retune_core::model::TrackId(id)).unwrap();
+    assert!(std::ptr::eq(song.name, original.name.as_str()));
+    assert!(std::ptr::eq(song.uri, original.uri.as_str()));
+    assert_eq!(songs.refresh(&services), Some(false));
+    services.library.record_play(&uri, 7).unwrap();
+    assert_eq!(songs.get(3999).unwrap().plays, 0);
+    assert_eq!(songs.refresh(&services), Some(true));
+    assert_eq!(songs.get(3999).unwrap().plays, 1);
+    assert_eq!(songs.get(3999).unwrap().last_played, Some(7));
+    assert_eq!(filtered.refresh(&services), None);
+    assert_eq!(sorted.refresh(&services), None);
+    services
+        .library
+        .mutate(|l| Ok(l.remove_uris(&[uri])))
+        .unwrap();
+    assert_eq!(songs.refresh(&services), None);
+    assert_eq!(songs.get(3999).unwrap().id, Some(id));
+}
+
+#[tokio::test]
+async fn song_groups_keep_list_order_and_repair_vanished_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let songs = services
+        .library_songs(Default::default(), Sort::default())
+        .await
+        .unwrap();
+    let mut selected = SongSelection {
+        artist: Some("Artist 1".into()),
+        album: Some("Album 3".into()),
+        ..Default::default()
+    };
+    let page = songs.groups(&mut selected, "", true, true);
+    assert_eq!(page.artists.iter().map(|(_, n)| n).sum::<usize>(), 4000);
+    assert_eq!(page.albums.len(), 5);
+    assert!(page.rows.windows(2).all(|pair| pair[0] < pair[1]));
+    let expected: Vec<_> = (0..songs.len())
+        .filter(|&i| {
+            let t = songs.get(i).unwrap();
+            t.artist == "Artist 1" && t.album == "Album 3"
+        })
+        .collect();
+    assert_eq!(page.rows, expected);
+    let one = songs.groups(&mut selected, " sOnG 3999 ", false, true);
+    assert_eq!(one.rows.len(), 1);
+    assert_eq!(one.secs, 4059);
+    assert!(selected.album.is_none() && selected.artist.is_none());
+    assert!(songs
+        .groups(&mut selected, "uncategorized", true, true)
+        .rows
+        .is_empty());
 }
