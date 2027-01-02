@@ -1469,3 +1469,33 @@ fn filtering_keeps_the_second_playlist_occurrence_selected() {
         assert_eq!(b.mine.rows(Pane::Tracks).selected, Some(1));
     });
 }
+
+#[test]
+fn overlapping_spotify_pages_keep_the_selected_row_and_independent_track_cursor() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/retune-app/src/spotify_browse/search-pages.json"
+    ))
+    .unwrap();
+    let mut rig = Rig::open();
+    rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.see(window, |browser, _| {
+        browser.show_results(
+            "a".into(),
+            serde_json::from_value(fixture["head"].clone()).unwrap(),
+        );
+        browser.spotify.rows_mut(Pane::Artists).unwrap().selected = Some(1);
+        let result = browser
+            .spotify
+            .apply_test_page(2, serde_json::from_value(fixture["more"].clone()).unwrap());
+        assert_eq!(serde_json::to_value(result).unwrap(), fixture["expected"]);
+        assert_eq!(
+            browser.spotify.rows(Pane::Artists).unwrap().selected,
+            Some(1)
+        );
+        assert_eq!(browser.spotify.len(Pane::Artists), 3);
+        assert_eq!(browser.spotify.len(Pane::Albums), 3);
+        assert_eq!(browser.spotify.len(Pane::Tracks), 1);
+    });
+}

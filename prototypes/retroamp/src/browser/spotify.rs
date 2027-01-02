@@ -1444,3 +1444,13 @@ mod tests {
         assert!(read(serve("404 Not Found", vec![])).is_err());
     }
 }
+
+#[cfg(test)]
+impl Spotify {
+    pub fn apply_test_page(&mut self, offset: u32, page: SearchResults) -> &SearchResults {
+        let found = self.found.as_mut().unwrap();
+        let request = found.search.page(offset).unwrap();
+        found.search.receive(request, page);
+        found.search.results()
+    }
+}
