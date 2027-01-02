@@ -58,9 +58,7 @@ runs:
       shell: bash
 
     - name: Build a frontend outside the repository
-      run: |
-        scripts/check-outside-frontend.sh
-        rm -r target/outside
+      run: CARGO_TARGET_DIR="$PWD/target" scripts/check-outside-frontend.sh
       shell: bash
 
     - name: Release native credential-store tests
