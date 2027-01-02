@@ -1,0 +1,28 @@
+name: Warm integration dependencies
+
+# PR caches are scoped to one PR. Seed the base branch when dependencies change.
+on:
+  push:
+    branches: [perf/shared-review-controller]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/rust-toolchain*'
+      - '**/.cargo/config*'
+      - '.github/actions/mac-relay/macos/action.yml'
+      - '.github/workflows/integration-cache.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-integration-dependencies
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    uses: open-cli-collective/mac-relay/.github/workflows/build.yml@97149e9eec877cf2db0a57b204b1c481697e11a2
+    with:
+      task: integration
+      hosted: macos-15
+      parameters: '{"arch":"arm64"}'

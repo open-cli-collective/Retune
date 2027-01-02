@@ -55,11 +55,11 @@ runs:
     - id: cache
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
       with:
-        shared-key: native-bundles
+        shared-key: ${{ inputs.version == '' && inputs.checks-only == 'true' && 'integration-debug-v1' || 'native-bundles' }}
         workspaces: |
           . -> target
           prototypes/retroamp -> target
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/perf/shared-review-controller' && inputs.checks-only == 'true' && inputs.version == '') }}
 
     - name: Install frontend dependencies
       working-directory: apps/desktop
@@ -79,7 +79,7 @@ runs:
     # The pull request already ran these. A release repeats them only without an
     # exact cache match, to save the test and lint dependencies that PRs restore.
     - name: Checks
-      if: inputs.version == '' || steps.cache.outputs.cache-hit != 'true'
+      if: github.event_name == 'pull_request' || steps.cache.outputs.cache-hit != 'true' || (inputs.version == '' && inputs.checks-only != 'true')
       uses: ./.github/actions/mac-relay/checks
       with:
         checks-only: ${{ inputs.version == '' && inputs.checks-only == 'true' }}
