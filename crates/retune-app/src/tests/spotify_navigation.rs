@@ -330,14 +330,14 @@ async fn followed_artists_load_once_and_sort_by_name() {
     );
     // Cancelled after Spotify received it, so it may have been applied.
     let sent = Duration::from_millis(REQUEST_MS as u64 / 2);
-    let cancelled = tokio::time::timeout(sent, app.follow(true, 4 * 60)).await;
+    let cancelled = tokio::time::timeout(sent, app.follow(true, 7 * 60)).await;
     assert!(cancelled.is_err());
     assert_eq!(app.requests(), 1);
-    names(1, 4 * 60).await;
+    names(1, 7 * 60).await;
     assert_eq!(app.requests(), 2);
-    names(1, 10 * 60).await;
+    names(1, 13 * 60).await;
     assert_eq!(app.requests(), 2, "another app may have changed it");
-    names(2, 10 * 60).await;
+    names(2, 13 * 60).await;
     assert_eq!(app.requests(), 2, "another account follows others");
 }
 

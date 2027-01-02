@@ -191,7 +191,9 @@ Spotify refuses requests.
 The list of followed artists has its own entry in the session, also for five
 minutes, and following or unfollowing drops it before the write is sent. Reads
 wait for the write, so a cancelled one cannot leave the old list behind.
-Consecutive identical artist intents share one write per session revision.
+Consecutive identical artist intents share a write while the first is in
+flight in the same session revision. Artist intents and membership edits
+have independent admission slots.
 A confirmed unfollow patches the fresh list without extending its expiry.
 A new follow needs a reload when the list lacks the artist. The browser
 loads every page, 50 artists each, because Spotify's order is not by name. Pages
@@ -695,13 +697,12 @@ IDs or error. Losing the leader interrupts waiters without replaying a write
 that might already have reached Spotify. No completed result is cached.
 
 Retroamp retains one GPUI reply task per pending URI across page changes.
-Disconnect drops those callbacks independently of the service work. A
-successful reply updates matching rows before rereading album details.
+Disconnect drops those callbacks independently of the service work.
 
 Desktop search keeps pending URIs and their requested directions above the
 query-specific results, artist releases and album controls. Query changes
-reset the confirmed overrides while pending operations retain their labels. A successful write asks the currently mounted album to
-refresh if it contains the target. A read in progress checks all edits that
+reset the confirmed overrides while pending operations retain their labels. Desktop
+and Retroamp apply the reactive browse rules below. A read in progress checks all edits that
 completed during the read and requests at most one follow-up for those edits.
 Back and reopen retain the pending state. A failed edit rolls back just
 that URI without refreshing the page.
