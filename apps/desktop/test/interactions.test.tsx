@@ -990,7 +990,7 @@ describe('mounted native interaction boundaries', () => {
     expect(onSeek).toHaveBeenCalledWith(42)
   })
 
-  it('returns to cached Spotify rows without another search and releases them on edit', async () => {
+  it.each(['edit', 'playlist'])('returns to cached Spotify rows without another search and releases them on %s', async (next) => {
     vi.useFakeTimers()
     const song = { uri: 'spotify:track:one', name: 'First Song', artist: 'Band', album: 'Record', durationSecs: 120, albumUri: null, inLibrary: false, imageUrl: null }
     const empty = { items: [], total: 0, nextOffset: null }
@@ -1002,7 +1002,8 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
-      if (command === 'playlists_list') return []
+      if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 1 }]
+      if (command === 'playlist_tracks') return { revision: 'r', rows: [track(1, 'Playlist Song')] }
       if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
       if (command === 'spotify_search') return { artists: empty, albums: empty, tracks: { items: [{ ...song, name: args?.query === 'first' ? song.name : 'Second Song' }], total: 1, nextOffset: null } }
       if (command === 'play_tracks') {
@@ -1028,6 +1029,14 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.spotify-results')?.textContent).toContain(song.name)
     expect(invokeMock.mock.calls.filter(([name]) => name === 'spotify_search')).toHaveLength(1)
     expect(invokeMock).toHaveBeenCalledWith('resolve_spotify_route', { route: { query: 'first', navigation: [], action: { kind: 'restore', uri: song.uri } } })
+    if (next === 'playlist') {
+      await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+      await act(async () => { vi.advanceTimersByTime(500) })
+      expect(view.querySelector('.spotify-results')).toBeNull()
+      expect(view.textContent).toContain('Playlist Song')
+      expect(invokeMock.mock.calls.filter(([name]) => name === 'spotify_search')).toHaveLength(1)
+      return
+    }
     await search('second')
     expect(view.querySelector('.spotify-results')?.textContent).toContain('Second Song')
     expect(invokeMock.mock.calls.filter(([name]) => name === 'spotify_search')).toHaveLength(2)

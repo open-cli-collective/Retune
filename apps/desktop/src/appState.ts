@@ -166,8 +166,12 @@ export function reducer(state: State, action: Action): State {
       return { ...state, error: undefined }
     case 'source':
       return { ...state, source: action.source, sel: restoreSelection(state.savedSelections, action.source), query: '', queryReset: state.queryReset + 1, spotifyRestore: undefined, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
-    case 'playlist':
-      return { ...state, selectedPlaylist: action.id, spotifyRestore: undefined, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
+    case 'playlist': {
+      const leaveSearch = action.id && state.scope === 'spotify'
+        ? { scope: 'library' as const, query: '', queryReset: state.queryReset + 1, spotifyResults: null, spotifySearching: false, spotifySearchError: undefined }
+        : {}
+      return { ...state, ...leaveSearch, selectedPlaylist: action.id, spotifyRestore: undefined, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
+    }
     case 'select': {
       const sel = selectionAfterFacet(state.sel, action.facet, action.values)
       return { ...state, sel, savedSelections: rememberSelection(state.savedSelections, state.source, sel), trackSelection: createTrackSelection() }
