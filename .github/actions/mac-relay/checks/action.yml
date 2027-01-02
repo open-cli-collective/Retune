@@ -1,5 +1,9 @@
 name: checks
 description: Lint and test everything on macOS
+inputs:
+  checks-only:
+    description: Skip release-mode tests on integration pull requests
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -59,5 +63,6 @@ runs:
       shell: bash
 
     - name: Release native credential-store tests
+      if: inputs.checks-only != 'true'
       run: cargo test --workspace --release --locked
       shell: bash

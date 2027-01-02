@@ -10,10 +10,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - if: inputs.task == 'macos'
+    - if: inputs.task == 'macos' || inputs.task == 'integration'
       uses: ./.github/actions/mac-relay/macos
       with:
+        checks-only: ${{ inputs.task == 'integration' }}
         parameters: ${{ inputs.parameters }}
-    - if: inputs.task != 'macos'
+    - if: inputs.task != 'macos' && inputs.task != 'integration'
       shell: bash
       run: echo "Unknown macOS job" >&2; exit 1

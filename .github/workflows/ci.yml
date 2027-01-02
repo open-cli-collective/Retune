@@ -3,19 +3,25 @@ name: CI
 # Drafts build nothing. Merges to main are built by auto-release.yml.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
-# A new push to a PR replaces its running CI.
+# A push or change of base replaces the running checks. An unrelated edit
+# must not cancel an active build even though its own job will be skipped.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
   cancel-in-progress: true
 
 jobs:
   # The steps are in .github/actions/mac-relay/macos.
   macos:
-    if: github.event.pull_request.draft == false
+    # Only the accumulation branch opts in. Keep the required macos / build
+    # name tied to the full job, including when a PR changes base.
+    name: &task ${{ github.base_ref == 'perf/shared-review-controller' && 'integration' || 'macos' }}
+    if: >-
+      github.event.pull_request.draft == false &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@97149e9eec877cf2db0a57b204b1c481697e11a2
     with:
-      task: macos
+      task: *task
       hosted: macos-15
       parameters: '{"arch":"arm64","bundle":"app","output":"macos"}'

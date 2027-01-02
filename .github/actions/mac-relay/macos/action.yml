@@ -1,6 +1,9 @@
 name: macos
 description: Check and build the macOS app in one job
 inputs:
+  checks-only:
+    description: Run integration checks without release tests or a native bundle
+    default: 'false'
   parameters:
     description: Matrix values
     default: '{}'
@@ -70,9 +73,11 @@ runs:
     - name: Checks
       if: inputs.version == '' || steps.cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/mac-relay/checks
+      with:
+        checks-only: ${{ inputs.version == '' && inputs.checks-only == 'true' }}
 
     - name: Build native bundle
-      if: inputs.version == ''
+      if: inputs.version == '' && inputs.checks-only != 'true'
       working-directory: apps/desktop
       run: npx tauri build --bundles ${{ fromJSON(inputs.parameters).bundle }}
       shell: bash
@@ -88,6 +93,7 @@ runs:
       shell: bash
 
     - name: Verify native bundle output
+      if: inputs.version != '' || inputs.checks-only != 'true'
       working-directory: apps/desktop
       run: |
         node -e "const fs = require('node:fs'); const path = '../../target/release/bundle/${{ fromJSON(inputs.parameters).output }}'; const suffix = { app: '.app', nsis: '.exe', deb: '.deb' }['${{ fromJSON(inputs.parameters).bundle }}']; const entries = fs.existsSync(path) ? fs.readdirSync(path) : []; if (!entries.some(entry => entry.endsWith(suffix))) throw new Error('missing ' + suffix + ' bundle in ' + path)"

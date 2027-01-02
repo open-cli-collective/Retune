@@ -75,20 +75,30 @@ secret `LASTFM_API_SECRET` to those backend-only values; CI receives neither.
 
 ### Pull requests
 
-A pull request builds once, in one macOS job. It starts when the PR is marked
-ready for review and again on each later push, which cancels the earlier run.
-Draft PRs build nothing. PR builds upload and publish nothing and receive no
-credentials.
+A ready pull request runs one macOS job on open, reopen, promotion from
+draft, push or a change of base branch. A new run cancels the previous one.
+Title and description edits do not interrupt running checks. Drafts
+build nothing. PR builds upload and publish nothing and receive no credentials.
 
-The job checks the PR title, the workflows, the repository, the frontend and the
-Rust code, then runs the release tests and builds the app. Its steps are in
-`.github/actions/mac-relay`. Same-repository PRs prefer a fresh Mac Relay VM
-while the supervisor heartbeat is current. Forks and offline builds use hosted
-macOS. The VM's disk is small, so the job deletes build output it no longer needs.
+Every ready PR checks the title, workflows, repository contracts, frontend
+tests, lint and production build. Both Rust workspaces run formatting,
+Clippy and debug tests. CI also compiles the example frontend outside the
+repository. The target branch determines what follows.
 
-`main` accepts only squash merges of pull requests that pass this job. A branch
-need not be up to date with `main`, so two PRs that pass separately can still
-break a Mac test together.
+- `perf/shared-review-controller` is the integration branch. Its
+  `integration / build` job stops after those checks.
+- All other targets, including `main`, run `macos / build`. This adds
+  release-mode Rust tests for the native credential store and builds and
+  verifies the app bundle, including the Retroamp executable.
+
+The steps live in `.github/actions/mac-relay`. Same-repository PRs prefer
+a fresh Mac Relay VM while the supervisor heartbeat is current. Forks and
+offline builds use hosted macOS. The VM's disk is small, so the job deletes
+build output it no longer needs.
+
+`main` requires the full `macos / build` check before a squash merge.
+A branch need not be up to date with `main`, so two PRs that pass separately
+can still break a Mac test together.
 
 Windows and Linux build only for releases. A failure specific to them stops the
 release after merging, before anything is tagged.
