@@ -1164,9 +1164,10 @@ describe('mounted native interaction boundaries', () => {
       await first.promise
       throw new Error('offline')
     })
-    const view = await render(<SpotifySearch query="one" searching={false} results={results} playingUri={null}
+    const search = (query: string) => <SpotifySearch query={query} searching={false} results={results} playingUri={null}
       onAdd={vi.fn(async () => {})} onRemove={vi.fn(async () => {})} onAddTrack={save} onRemoveTrack={vi.fn(async () => {})}
-      onPlay={vi.fn()} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+      onPlay={vi.fn()} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />
+    const view = await render(search('one'))
     const open = () => act(async () => view.querySelector<HTMLButtonElement>('[aria-label="View One"]')!.click())
     await open()
     const buttons = () => view.querySelectorAll<HTMLButtonElement>('.spotify-track-action.library')
@@ -1178,6 +1179,10 @@ describe('mounted native interaction boundaries', () => {
     await open()
     await waitFor(() => expect(buttons()[0]?.disabled).toBe(true))
     expect(buttons()[0].textContent).toBe('Adding…')
+    expect(buttons()[0].getAttribute('aria-label')).toBe('Adding… One')
+    await act(async () => show(search('two')))
+    await open()
+    await waitFor(() => expect(buttons()[0]?.disabled).toBe(true))
     expect(buttons()[0].getAttribute('aria-label')).toBe('Adding… One')
     await act(async () => buttons()[1].click())
     await waitFor(() => expect(buttons()[1]?.title).toBe('Remove from Library'))

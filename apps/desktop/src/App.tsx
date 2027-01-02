@@ -871,7 +871,7 @@ function App() {
           {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t reconnect Spotify. Try again.` }))}><Trans>Reconnect</Trans></button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
-              key={JSON.stringify([state.query.trim(), state.spotifyNavigation ?? null, state.queryReset])}
+              queryReset={state.queryReset}
               restore={state.spotifyRestore}
               query={state.query.trim()}
               searching={state.spotifySearching}

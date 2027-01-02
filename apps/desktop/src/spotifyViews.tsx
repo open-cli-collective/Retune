@@ -2,10 +2,10 @@ import { plural } from '@lingui/core/macro'
 import { Trans, useLingui } from '@lingui/react/macro'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, PlaybackTrack, PlaylistSubject, SearchAlbum, SearchArtist, SearchTrack, SpotifyNavEntry, SpotifyResults } from './types.ts'
-import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchGroupName, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
+import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchGroupName, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
 import { formatDate, formatNumber } from './formats.ts'
 import { beginPlaylistDrag } from './playlistDrag.ts'
-import { roomFor, beginRequestGeneration, beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
+import { roomFor, beginRequestGeneration, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, SYNTHETIC_BASE } from './ui.ts'
 import { SpotifyAlbumPresentation, SpotifyArtwork, type SpotifyAlbumPresentationData } from './spotifyAlbum.tsx'
 import { albumFacts, albumTypeName, artistFacts } from './labels.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
@@ -119,7 +119,7 @@ function BackButton({ to, onBack }: { to: BackTarget; onBack: () => void }) {
 function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membership, playingUri, onBack, onArtist, onAdd, onRemove, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onError }: {
   entry: Extract<SpotifyNavEntry, { kind: 'album' }>
   backTo: BackTarget
-  pending: ReadonlySet<string>
+  pending: ReadonlyMap<string, boolean>
   membershipChanged: RefObject<((uri: string) => void) | null>
   membership: SpotifyMembershipOverrides
   playingUri: string | null
@@ -239,7 +239,7 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
 function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, onAdd, onRemove, onPlaylist, onError }: {
   id: string
   backTo: BackTarget
-  adding: ReadonlySet<string>
+  adding: ReadonlyMap<string, boolean>
   membership: SpotifyMembershipOverrides
   onBack: () => void
   onAlbum: (uri: string) => void
@@ -396,7 +396,8 @@ function useSpotifyRoute(query: string, entry: SpotifyNavEntry | undefined, rest
   return { route, cancelRoute: () => beginRequestGeneration(generation), navigate: (action: SpotifyRouteAction) => { if (route) resolve(route.navigation, action) } }
 }
 
-export function SpotifySearch({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError }: {
+type SpotifySearchProps = {
+  queryReset?: number
   query: string
   searching: boolean
   results: SpotifyResults | null
@@ -413,28 +414,56 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   onRetrySearch?: () => void
   onDismissSearch?: () => void
   onError: (error: string) => void
-}) {
+}
+
+const noConfirmedEdits: SpotifyMembershipOverrides = {}
+
+// Keep pending operations above the keyed results, but within the connected browser.
+function useMembershipFeedback() {
+  const pending = useRef(new Map<string, boolean>())
+  const [adding, setAdding] = useState<ReadonlyMap<string, boolean>>(pending.current)
+  const membershipChanged = useRef<((uri: string) => void) | null>(null)
+  const [confirmed, setConfirmed] = useState<SpotifyMembershipOverrides>(noConfirmedEdits)
+  const membership = useMemo(() => adding.size ? { ...confirmed, ...Object.fromEntries(adding) } : confirmed, [adding, confirmed])
+  const mutateMembership = async (uri: string, saved: boolean, action: () => Promise<unknown>) => {
+    if (pending.current.has(uri)) return false
+    pending.current = new Map(pending.current).set(uri, saved)
+    setAdding(pending.current)
+    try {
+      await action()
+      setConfirmed((current) => ({ ...current, [uri]: saved }))
+      membershipChanged.current?.(uri)
+      return true
+    } catch {
+      return false
+    } finally {
+      pending.current = new Map(pending.current)
+      pending.current.delete(uri)
+      setAdding(pending.current)
+    }
+  }
+  return { adding, membership, membershipChanged, mutateMembership, setConfirmed }
+}
+
+export function SpotifySearch(props: SpotifySearchProps) {
+  const feedback = useMembershipFeedback()
+  const key = JSON.stringify([props.query, props.navigation ?? null, props.queryReset])
+  const { setConfirmed } = feedback
+  useLayoutEffect(() => { setConfirmed(noConfirmedEdits) }, [key, props.restore, setConfirmed])
+  return <SpotifyResultsView key={key} {...props} feedback={feedback} />
+}
+
+function SpotifyResultsView({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError, feedback }: SpotifySearchProps & { feedback: ReturnType<typeof useMembershipFeedback> }) {
+  const { adding, membership, membershipChanged, mutateMembership } = feedback
   const { t } = useLingui()
   const [searchState, setSearchState] = useState(() => restore?.origin.kind === 'spotify' ? restore.origin.search : createSpotifySearchState(query))
   const searchStateRef = useRef(searchState)
-  const [adding, setAdding] = useState<Set<string>>(new Set())
-  const membershipChanged = useRef<((uri: string) => void) | null>(null)
-  const pendingMembership = useRef(new Set<string>())
   const [playingAlbum, setPlayingAlbum] = useState<string>()
-  const [membership, setMembership] = useState<Record<string, boolean>>({})
   const { route, cancelRoute, navigate } = useSpotifyRoute(query, navigation, restore, onClose, onError)
   const nav = route?.navigation ?? []
   const [menu, setMenu] = useState<{ x: number; y: number; track: SpotifyResults['tracks']['items'][number] }>()
   const pendingPages = useRef(new Map<string, Promise<SpotifyResults>>())
   searchStateRef.current = searchState
-  useEffect(() => {
-    setSearchState((current) => {
-      const next = current.query === query ? current : resetSpotifySearchQuery(current, query)
-      searchStateRef.current = next
-      return next
-    })
-    setMembership({})
-  }, [query, navigation, restore])
   useEffect(() => {
     if (!results || restore) return
     setSearchState((current) => replaceSpotifySearchResults(current, results))
@@ -461,30 +490,6 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
     }
     page.then((next) => setSearchState((state) => receiveSpotifySearchPage(state, request.group, request.offset, next, request.generation)))
       .catch((error) => setSearchState((state) => failSpotifySearchGroup(state, request.group, String(error), request.generation)))
-  }
-  const mutateMembership = async (uri: string, saved: boolean, action: () => Promise<unknown>) => {
-    if (!beginPendingEntity(pendingMembership.current, uri)) return false
-    const hadOverride = uri in membership
-    const previous = membership[uri]
-    setMembership((current) => ({ ...current, [uri]: saved }))
-    setAdding(pendingEntities(pendingMembership.current))
-    try {
-      await action()
-      // The page that started this write may have closed and reopened.
-      membershipChanged.current?.(uri)
-      return true
-    } catch {
-      setMembership((current) => {
-        const next = { ...current }
-        if (hadOverride) next[uri] = previous
-        else delete next[uri]
-        return next
-      })
-      return false
-    } finally {
-      pendingMembership.current.delete(uri)
-      setAdding(pendingEntities(pendingMembership.current))
-    }
   }
   const add = (album: { uri: string; name: string; artist: string }) =>
     mutateMembership(album.uri, true, () => onAdd(album))
