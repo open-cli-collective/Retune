@@ -414,6 +414,24 @@ async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_posit
     assert_eq!(native.get(0).unwrap().id, None);
     assert!(native.library_track(0).is_none());
     let mut songs = services.playlist_songs("mix".into(), sort).await.unwrap();
+    let mut browser = SongBrowser::default();
+    browser.navigate(SongView::Playlist("mix".into()));
+    let read = browser.begin_read().load(&services).await;
+    browser
+        .finish(read, Default::default(), None)
+        .unwrap()
+        .unwrap();
+    browser.sort_by(Some(SortColumn::Name));
+    let read = browser.begin_read().load(&services).await;
+    let focus = browser
+        .finish(read, Default::default(), Some(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        focus.track,
+        Some(2),
+        "second copy stays selected after sorting"
+    );
     assert_eq!(songs.get(0).unwrap().name, "Far");
     assert!(matches!(
         songs.get(0).unwrap().reference(),
@@ -599,4 +617,53 @@ async fn song_groups_keep_list_order_and_repair_vanished_choices() {
         .groups(&mut selected, "uncategorized", true, true)
         .rows
         .is_empty());
+}
+
+#[tokio::test]
+async fn song_navigation_rejects_superseded_reads_and_owns_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let mut browser = SongBrowser::default();
+    let late = browser.begin_read().load(&services).await;
+    browser.navigate(SongView::Never);
+    let fresh = browser.begin_read().load(&services).await;
+    assert!(browser
+        .finish(late, Default::default(), None)
+        .unwrap()
+        .is_none());
+    let focus = browser
+        .finish(fresh, Default::default(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(focus, SongFocus::default());
+    assert_eq!(browser.groups().artist_tracks, 4000);
+    // NewTrack's default genre is the empty string, distinct from the placeholder.
+    assert_eq!(browser.groups().genres, [""]);
+    assert_eq!(browser.groups().named_genres, 1);
+    browser.select(SongFacet::Artist, Some(1));
+    let focus = browser.filter(Default::default(), None);
+    assert_eq!(focus.artist, Some(1));
+    assert_eq!(browser.song(0).unwrap().artist, "Artist 1");
+    browser.visible_facets(true, false, true);
+    let focus = browser.filter(Default::default(), None);
+    assert_eq!(focus.artist, None);
+    assert_eq!(browser.groups().rows.len(), 4000);
+    for expected in [60, 4059] {
+        browser.sort_by(Some(SortColumn::Time));
+        let reply = browser.begin_read().load(&services).await;
+        let focus = browser
+            .finish(reply, Default::default(), Some(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(browser.song(3999).unwrap().secs, expected);
+        assert!(focus.track.is_some());
+    }
+    browser.navigate(SongView::Played);
+    assert!(browser.song(0).is_none());
+    let reply = browser.begin_read().load(&services).await;
+    browser
+        .finish(reply, Default::default(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(browser.groups().rows.len(), 0);
 }

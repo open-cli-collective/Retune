@@ -1,6 +1,9 @@
 //! Lists of tracks to show and to play from, the same for every source.
 mod songs;
-pub use songs::{Song, SongGroups, SongList, SongSelection};
+pub use songs::{
+    Song, SongBrowser, SongFacet, SongFocus, SongGroups, SongList, SongQuery, SongRead, SongReply,
+    SongSelection, SongView,
+};
 mod updates;
 use super::{views::validate_browse_input, Services};
 use crate::library::BrowseSnapshot;
