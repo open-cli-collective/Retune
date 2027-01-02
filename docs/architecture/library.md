@@ -793,3 +793,8 @@ column visibility and excludes the placeholder for missing genres. The
 application repairs selections as choices disappear. Positions preserve
 display order, so a client can locate the same occurrence by binary search.
 Grouping skips inherited rating lookup. Displaying a song includes it.
+
+Search text uses one UTF-8 buffer and a byte end per entry. Offsets isolate
+adjacent songs, even for multi-byte lowercase expansions. The first query
+builds it on demand. Retroamp calls `prepare_search` in the loading task
+to keep that work off the window thread. Activity refreshes reuse it.

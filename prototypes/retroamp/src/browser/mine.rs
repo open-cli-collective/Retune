@@ -443,10 +443,12 @@ impl Browser {
         self.mine.refreshing = true;
         let (view, sort) = (self.mine.view.clone(), self.mine.sort);
         let work = move |on: Arc<Services>| async move {
-            match view {
+            let songs = match view {
                 View::Playlist(id) => on.playlist_songs(id, sort).await,
                 _ => on.library_songs(view.filter(), sort).await,
-            }
+            }?;
+            songs.prepare_search();
+            Ok(songs)
         };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| {
             this.mine.loaded = true;

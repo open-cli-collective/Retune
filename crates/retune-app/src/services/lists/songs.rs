@@ -43,11 +43,27 @@ enum Storage {
     Scan(Vec<Track>),
 }
 
-pub struct SongList(Storage, OnceLock<Vec<String>>);
+pub struct SongList {
+    storage: Storage,
+    search: OnceLock<SearchText>,
+}
+
+#[derive(Default)]
+struct SearchText {
+    text: String,
+    ends: Vec<usize>,
+}
+
+impl SearchText {
+    fn at(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.text[start..self.ends[i]]
+    }
+}
 
 impl Default for SongList {
     fn default() -> Self {
-        Self(Storage::Scan(Vec::new()), OnceLock::new())
+        Self::new(Storage::Scan(Vec::new()))
     }
 }
 
@@ -58,10 +74,10 @@ impl Services {
         sort: Sort,
     ) -> Result<SongList, UserMessage> {
         match self.library_list(filter.clone(), sort).await {
-            Ok(list) => Ok(SongList(Storage::Pinned(Box::new(list)), OnceLock::new())),
+            Ok(list) => Ok(SongList::new(Storage::Pinned(Box::new(list)))),
             Err(error) if error.reason == MessageCode::LibraryChanged => {
                 let page = self.tracks(filter, sort).await?;
-                Ok(SongList(Storage::Scan(page.tracks), OnceLock::new()))
+                Ok(SongList::new(Storage::Scan(page.tracks)))
             }
             Err(error) => Err(error),
         }
@@ -73,16 +89,52 @@ impl Services {
         sort: Sort,
     ) -> Result<SongList, UserMessage> {
         let list = self.playlist_list(id, sort).await?;
-        Ok(SongList(Storage::Pinned(Box::new(list)), OnceLock::new()))
+        Ok(SongList::new(Storage::Pinned(Box::new(list))))
     }
 }
 
 impl SongList {
+    fn new(storage: Storage) -> Self {
+        Self {
+            storage,
+            search: OnceLock::new(),
+        }
+    }
+
+    /// Optional warmup on a worker before giving a searchable list to a window.
+    pub fn prepare_search(&self) {
+        self.search_text();
+    }
+
+    fn search_text(&self) -> &SearchText {
+        self.search.get_or_init(|| {
+            use std::fmt::Write;
+            let mut keys = SearchText {
+                text: String::new(),
+                ends: Vec::with_capacity(self.len()),
+            };
+            let mut line = String::new();
+            for i in 0..self.len() {
+                let t = self.row(i, false).expect("row in pinned song list");
+                line.clear();
+                write!(line, "{}\n{}\n{}", t.name, t.artist, t.album).unwrap();
+                if line.is_ascii() {
+                    line.make_ascii_lowercase();
+                    keys.text.push_str(&line);
+                } else {
+                    keys.text.push_str(&line.to_lowercase());
+                }
+                keys.ends.push(keys.text.len());
+            }
+            keys
+        })
+    }
+
     /// None requires a fresh list. An activity-only snapshot preserves
     /// storage positions, including every duplicate occurrence. No history
     /// is needed, so even a long-suspended client can catch up in one swap.
     pub fn refresh(&mut self, services: &Services) -> Option<bool> {
-        let Storage::Pinned(list) = &mut self.0 else {
+        let Storage::Pinned(list) = &mut self.storage else {
             return None;
         };
         let next = services.library.browse_snapshot(None);
@@ -100,7 +152,7 @@ impl SongList {
     }
 
     pub fn len(&self) -> usize {
-        match &self.0 {
+        match &self.storage {
             Storage::Pinned(list) => list.len(),
             Storage::Scan(tracks) => tracks.len(),
         }
@@ -118,7 +170,7 @@ impl SongList {
         fn year(date: &str) -> Option<&str> {
             date.get(..4)
         }
-        let list = match &self.0 {
+        let list = match &self.storage {
             Storage::Pinned(list) => list,
             Storage::Scan(tracks) => {
                 let t = tracks.get(at)?;
@@ -207,22 +259,13 @@ impl SongList {
     ) -> SongGroups {
         let song = |i| self.row(i, false).expect("row in pinned song list");
         let query = query.trim().to_lowercase();
-        let keys = (!query.is_empty()).then(|| {
-            self.1.get_or_init(|| {
-                (0..self.len())
-                    .map(|i| {
-                        let t = song(i);
-                        format!("{}\n{}\n{}", t.name, t.artist, t.album).to_lowercase()
-                    })
-                    .collect()
-            })
-        });
+        let keys = (!query.is_empty()).then(|| self.search_text());
         let mut genres = BTreeSet::new();
         let mut rows = Vec::new();
         for i in 0..self.len() {
             let t = song(i);
             if let Some(keys) = keys {
-                if !keys[i].contains(&query)
+                if !keys.at(i).contains(&query)
                     && !(search_genre
                         && t.genre != retune_core::UNCATEGORIZED
                         && t.genre.to_lowercase().contains(&query))
