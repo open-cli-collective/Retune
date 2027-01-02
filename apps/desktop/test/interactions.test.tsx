@@ -990,6 +990,50 @@ describe('mounted native interaction boundaries', () => {
     expect(onSeek).toHaveBeenCalledWith(42)
   })
 
+  it('returns to cached Spotify rows without another search and releases them on edit', async () => {
+    vi.useFakeTimers()
+    const song = { uri: 'spotify:track:one', name: 'First Song', artist: 'Band', album: 'Record', durationSecs: 120, albumUri: null, inLibrary: false, imageUrl: null }
+    const empty = { items: [], total: 0, nextOffset: null }
+    let channel: { onmessage: (event: MainEvent) => void }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') return { facets: { genres: [], artists: [], albums: [] }, tracks: [], counts: { tracks: 0, totalSecs: 0, perSource: {} } }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
+      if (command === 'spotify_search') return { artists: empty, albums: empty, tracks: { items: [{ ...song, name: args?.query === 'first' ? song.name : 'Second Song' }], total: 1, nextOffset: null } }
+      if (command === 'play_tracks') {
+        channel.onmessage({ type: 'playerState', payload: { ...song, trackId: 1, elapsed: 0, isPlaying: true, external: false, shuffle: false } })
+        return 'started'
+      }
+      if (command === 'resolve_spotify_route') return { navigation: [], backTo: 'results', close: false, reveal: song.uri }
+      return null
+    })
+    const view = await render(<App />)
+    const scope = (name: string) => act(async () => [...view.querySelectorAll<HTMLButtonElement>('.scope-pills button')].find(button => button.textContent === name)!.click())
+    const search = async (query: string) => {
+      await typeInput(view.querySelector<HTMLInputElement>('input.search')!, query)
+      await act(async () => { vi.advanceTimersByTime(100) })
+      await act(async () => { vi.advanceTimersByTime(300) })
+    }
+    await scope('Spotify')
+    await search('first')
+    await act(async () => view.querySelector<HTMLButtonElement>('.spotify-play-round')!.click())
+    await scope('Library')
+    await act(async () => view.querySelector<HTMLElement>('.lcd.returnable')!.click())
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(view.querySelector('.spotify-results')?.textContent).toContain(song.name)
+    expect(invokeMock.mock.calls.filter(([name]) => name === 'spotify_search')).toHaveLength(1)
+    expect(invokeMock).toHaveBeenCalledWith('resolve_spotify_route', { route: { query: 'first', navigation: [], action: { kind: 'restore', uri: song.uri } } })
+    await search('second')
+    expect(view.querySelector('.spotify-results')?.textContent).toContain('Second Song')
+    expect(invokeMock.mock.calls.filter(([name]) => name === 'spotify_search')).toHaveLength(2)
+    expect(invokeMock.mock.calls.filter(([name]) => name === 'play_tracks')).toHaveLength(1)
+  })
+
   it('opens only the latest Spotify route and returns to the same rows', async () => {
     const late = deferred<unknown>()
     const empty = { items: [], total: 0, nextOffset: null }

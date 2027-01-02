@@ -656,3 +656,10 @@ for open, Back and playback-origin restore. A window can keep multiple saved
 paths without sharing a mutable cursor with other windows. The request carries
 route entries and the query. No search rows, artwork or playback queue cross
 this boundary, and route resolution performs no provider reads.
+
+Restoring Spotify playback reuses the launch search snapshot instead of
+starting the debounced first-page request. The snapshot survives navigation
+within that view. A query edit, source or scope change, direct destination,
+playlist selection or disconnect clears the restoration so new results can
+replace the launch rows. The route is resolved only on navigation or reveal.
+Starting playback still captures its path locally.

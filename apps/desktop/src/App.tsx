@@ -243,7 +243,7 @@ function App() {
   const [spotifySearchRetry, setSpotifySearchRetry] = useState(0)
   const [playingMenu, setPlayingMenu] = useState<{ x: number; y: number; uri: string; name: string; trackId?: number }>()
   const [browserPlayKey, setBrowserPlayKey] = useState<string>()
-  const [originReveal, setOriginReveal] = useState<{ uri: string; origin: PlaybackOrigin; queryReset: number }>()
+  const [originReveal, setOriginReveal] = useState<{ uri: string; origin: PlaybackOrigin }>()
   const libraryRevealHandled = useRef<typeof originReveal>(undefined)
   const search = useRef<HTMLInputElement>(null)
   const facetAnchors = useRef<Partial<Record<keyof Selection, string>>>({})
@@ -267,7 +267,7 @@ function App() {
   const sort = useMemo(() => settingsKnown ? { column: sortColumn, desc: sortDesc, ignoreLeadingThe } : undefined,
     [settingsKnown, sortColumn, sortDesc, ignoreLeadingThe])
   const projection = useMemo(() => projectTracks(view), [view])
-  const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
+  const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation || state.spotifyRestore)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, dispatch)
@@ -502,6 +502,7 @@ function App() {
 
   useEffect(() => {
     const query = state.query.trim()
+    if (state.spotifyRestore) return
     if (state.scope !== 'spotify' || !query || !state.connection.connected) {
       dispatch({ type: 'spotifyResults', results: null })
       return
@@ -520,7 +521,7 @@ function App() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [state.scope, state.query, state.connection.connected, spotifySearchRetry])
+  }, [state.scope, state.query, state.connection.connected, state.spotifyRestore, spotifySearchRetry])
 
   const retrySpotifySearch = useCallback(() => {
     const query = state.query.trim()
@@ -804,7 +805,7 @@ function App() {
     const origin = state.playing?.origin
     if (!origin) return
     facetAnchors.current = {}
-    setOriginReveal({ uri: state.playing!.uri!, origin, queryReset: state.queryReset + 1 })
+    setOriginReveal(origin.kind === 'spotify' ? undefined : { uri: state.playing!.uri!, origin })
     dispatch(playbackOriginAction(origin))
   }
   return (
@@ -871,7 +872,7 @@ function App() {
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
               key={JSON.stringify([state.query.trim(), state.spotifyNavigation ?? null, state.queryReset])}
-              restore={originReveal?.origin.kind === 'spotify' && originReveal.queryReset === state.queryReset ? originReveal : undefined}
+              restore={state.spotifyRestore}
               query={state.query.trim()}
               searching={state.spotifySearching}
               results={state.spotifyResults}
