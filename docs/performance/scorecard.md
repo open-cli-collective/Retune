@@ -1476,7 +1476,8 @@ Counts are the lengths of the removed reference vectors on tested paths. The pla
 
 | Work per operation | Before (9b2bc5b1) | After |
 | --- | ---: | ---: |
-| Retroamp Add or Save from 1,000 tracks, URI copies before dispatch | 1,001 | 1 |
+| Add or Save from 1,000 search tracks, track URI copies before calling add or save_track | 1,002 | 1 |
+| Same action from 1,000 album tracks | 1,001 | 1 |
 | Play from the same rows, queue entries | 1,000 | 1,000 |
 | Overlapping test page, duplicate artist and album rows in Retroamp | 2 | 0 |
 | Desktop replay of the same shared response, groups rebuilt | 3 | 0 |
