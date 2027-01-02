@@ -5,7 +5,7 @@ import { createTrackSelection, infoSelection, positionOf } from './trackSelectio
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { ShadowDiscovery } from './ShadowDiscovery'
-import { useTauriEvent } from './useTauriEvent.ts'
+import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
@@ -26,7 +26,7 @@ import { playbackEvents, playbackGateway } from './playbackGateway.ts'
 import { createPlaybackProgress, documentVisible, onlyPlaybackProgressChanged, subscribeDocumentVisibility } from './playbackProgress.ts'
 import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { useTrackWindow } from './useTrackWindow.ts'
-import { spotifyEvents, spotifyGateway, type PlaylistQueue } from './spotifyGateway.ts'
+import { spotifyEvents, spotifyGateway, type PlaylistQueue, type SpotifyChange } from './spotifyGateway.ts'
 import { dispatchMainEvent, subscribeMainEvents, type MainEvent, type SpotifyPlayRequest } from './ipc.ts'
 import { showLanguage } from './language.ts'
 import { messageText, type UserMessage } from './messages.ts'
@@ -59,6 +59,20 @@ const spotifyPageError = (destination: 'album' | 'artist') => destination === 'a
 const ZOOM_MIN = 0.7
 const ZOOM_MAX = 1.8
 const ZOOM_BASE = 1.15
+function useTauriEvent<T = unknown>(event: string, handler: (payload: T) => void, onError: (error: unknown) => void = () => {}) {
+  const handle = useEffectEvent(handler)
+  const reportError = useEffectEvent(onError)
+  useEffect(() => {
+    let active = true
+    const sub = listen<T>(event, ({ payload }) => { if (active) handle(payload) })
+    void sub.catch((error) => { if (active) reportError(error) })
+    return () => {
+      active = false
+      void sub.then((stop) => stop()).catch(() => {})
+    }
+  }, [event])
+}
+
 type PlaylistOrder = { sort: TrackSort; rows?: readonly PlaylistTrack[]; positions?: number[] }
 const UPSTREAM_ORDER: PlaylistOrder = { sort: { column: null, desc: false, ignoreLeadingThe: false } }
 
@@ -262,7 +276,9 @@ function App() {
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, state.connection.sessionRevision, dispatch)
 
+  const spotifyChanges = useRef<((change: SpotifyChange) => void) | null>(null)
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
+    spotifyChanged: (change) => spotifyChanges.current?.(change),
     spotifyPlayRequested: player.playRequestedTrack,
     playerState: player.onState,
     playbackAuthorizationRequired: player.onAuthorizationRequired,
@@ -862,6 +878,7 @@ function App() {
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
               key={state.connection.sessionRevision}
+              changes={spotifyChanges}
               sessionRevision={state.connection.sessionRevision}
               queryReset={state.queryReset}
               restore={state.spotifyRestore}

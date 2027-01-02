@@ -10,8 +10,7 @@ import { SpotifyAlbumPresentation, SpotifyArtwork, type SpotifyAlbumPresentation
 import { albumFacts, albumTypeName, artistFacts } from './labels.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
-import { useTauriEvent } from './useTauriEvent.ts'
-import { spotifyGateway, spotifyEvents, type SpotifyChange, type SpotifyUpdate, type SpotifyRoute, type SpotifyRouteAction } from './spotifyGateway.ts'
+import { spotifyGateway, type SpotifyChange, type SpotifyUpdate, type SpotifyRoute, type SpotifyRouteAction } from './spotifyGateway.ts'
 
 type MembershipUpdate = Exclude<SpotifyUpdate, { kind: 'artist' }>
 type SpotifyTab = 'all' | keyof SpotifyResults
@@ -417,6 +416,7 @@ function useSpotifyRoute(query: string, entry: SpotifyNavEntry | undefined, rest
 }
 
 type SpotifySearchProps = {
+  changes?: RefObject<((change: SpotifyChange) => void) | null>
   sessionRevision?: number
   queryReset?: number
   query: string
@@ -440,14 +440,14 @@ type SpotifySearchProps = {
 const noConfirmedEdits: SpotifyMembershipOverrides = {}
 
 // Keep pending operations above the keyed results, but within the connected browser.
-function useMembershipFeedback(sessionRevision?: number) {
+function useMembershipFeedback({ sessionRevision, changes }: SpotifySearchProps) {
   const pending = useRef(new Map<string, boolean>())
   const [adding, setAdding] = useState<ReadonlyMap<string, boolean>>(pending.current)
   const membershipChanged = useRef<((uri: string, update?: MembershipUpdate) => void) | null>(null)
   const [confirmed, setConfirmed] = useState<SpotifyMembershipOverrides>(noConfirmedEdits)
   const membership = useMemo(() => adding.size ? { ...confirmed, ...Object.fromEntries(adding) } : confirmed, [adding, confirmed])
   const received = useRef(new Set<string>())
-  useTauriEvent<SpotifyChange>(spotifyEvents.changed, (change) => {
+  const receive = useCallback((change: SpotifyChange) => {
     if (change.sessionRevision !== sessionRevision) return
     const { update } = change
     const key = update.kind === 'artist' ? `spotify:artist:${update.id}` : update.uri
@@ -455,7 +455,12 @@ function useMembershipFeedback(sessionRevision?: number) {
     if (pending.current.has(key)) received.current.add(key)
     setConfirmed((current) => ({ ...current, [key]: saved }))
     if (update.kind !== 'artist') membershipChanged.current?.(key, update)
-  })
+  }, [sessionRevision])
+  useLayoutEffect(() => {
+    if (!changes) return
+    changes.current = receive
+    return () => { changes.current = null }
+  }, [changes, receive])
   const mutateMembership = async (uri: string, saved: boolean, action: () => Promise<unknown>) => {
     if (pending.current.has(uri)) return false
     pending.current = new Map(pending.current).set(uri, saved)
@@ -481,7 +486,7 @@ function useMembershipFeedback(sessionRevision?: number) {
 }
 
 export function SpotifySearch(props: SpotifySearchProps) {
-  const feedback = useMembershipFeedback(props.sessionRevision)
+  const feedback = useMembershipFeedback(props)
   const key = JSON.stringify([props.query, props.navigation ?? null, props.queryReset])
   const { setConfirmed } = feedback
   useLayoutEffect(() => { setConfirmed(noConfirmedEdits) }, [key, props.restore, setConfirmed])

@@ -142,6 +142,7 @@ test('invalidation snapshot unregisters when initial hydration fails', async () 
 test('main event dispatch is exhaustive over the tagged contract', () => {
   const received: string[] = []
   const handlers = {
+    spotifyChanged: () => received.push('spotifyChanged'),
     spotifyPlayRequested: () => received.push('spotifyPlayRequested'),
     playerState: () => received.push('playerState'),
     playbackAuthorizationRequired: () => received.push('playbackAuthorizationRequired'),
@@ -152,10 +153,11 @@ test('main event dispatch is exhaustive over the tagged contract', () => {
     startupNotice: (payload: UserMessage) => received.push(messageText(payload)),
   }
   dispatchMainEvent({ type: 'operationError', payload: { code: 'spotify-sync-failed', message: 'error' } }, handlers)
+  dispatchMainEvent({ type: 'spotifyChanged', payload: { sessionRevision: 1, update: { kind: 'artist', id: 'a', following: true } } }, handlers)
   dispatchMainEvent({ type: 'spotifySyncError' }, handlers)
   dispatchMainEvent({ type: 'operationRecovered' }, handlers)
   dispatchMainEvent({ type: 'startupNotice', payload: { code: 'other', message: 'notice' } }, handlers)
-  assert.deepEqual(received, ['spotify-sync-failed', 'spotifySyncError', 'operationRecovered', 'notice'])
+  assert.deepEqual(received, ['spotify-sync-failed', 'spotifyChanged', 'spotifySyncError', 'operationRecovered', 'notice'])
 })
 
 test('main progress visibility follows the current subscription and stops on teardown', async () => {

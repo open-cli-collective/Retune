@@ -9,6 +9,7 @@ use retune_app::api::{ImportSummary, PlaybackAuthorizationPrompt, PlayerStateEve
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
 pub(crate) enum MainEvent {
+    SpotifyChanged(retune_app::api::SpotifyChange),
     SpotifyPlayRequested(SpotifyPlayRequest),
     PlayerState(PlayerStateEvent),
     PlaybackAuthorizationRequired(PlaybackAuthorizationPrompt),
@@ -49,7 +50,7 @@ impl MainEvent {
             }
             Self::OperationError(_) => Some(MainEventKind::OperationError),
             Self::SpotifySyncError => Some(MainEventKind::OperationError),
-            Self::OperationRecovered => None,
+            Self::OperationRecovered | Self::SpotifyChanged(_) => None,
             Self::LocalImportComplete(_) => Some(MainEventKind::LocalImportComplete),
             Self::StartupNotice(_) => Some(MainEventKind::StartupNotice),
         }
@@ -258,6 +259,11 @@ impl MainEventSink {
     }
 
     fn retain_locked(subscription: &mut Subscription, event: MainEvent) {
+        // Browse deltas describe an already open view. A new subscriber
+        // requests a fresh projection and must not replay an isolated delta.
+        if matches!(event, MainEvent::SpotifyChanged(_)) {
+            return;
+        }
         let Some(kind) = event.kind() else {
             subscription
                 .pending

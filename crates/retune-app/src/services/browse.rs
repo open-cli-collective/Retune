@@ -16,14 +16,14 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// A confirmed interactive edit, scoped to the connection that performed it.
-#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyChange {
     pub session_revision: u64,
     pub update: SpotifyUpdate,
 }
 
-#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",

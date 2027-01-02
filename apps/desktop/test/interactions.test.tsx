@@ -1143,6 +1143,8 @@ describe('mounted native interaction boundaries', () => {
 
   it('patches confirmed Spotify membership without reopening a stable album or accepting a retired session', async () => {
     const { readFileSync } = await import('node:fs')
+    const changes = createRef<(change: import('../src/spotifyGateway.ts').SpotifyChange) => void>()
+    const emit = (update: typeof change) => act(async () => changes.current!(update))
     const change = JSON.parse(readFileSync('../../crates/retune-app/tests/fixtures/spotify-change.json', 'utf8')).data
     const page: AlbumPageView = {
       uri: 'spotify:album:live', name: 'Live', artist: 'Portishead', artistId: 'portishead', albumType: 'Album', year: '1998',
@@ -1156,21 +1158,21 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'spotify_album_page') { reads++; return page }
       return null
     })
-    const view = await render(<SpotifySearch query="" sessionRevision={7} searching={false} results={null} navigation={{ kind: 'album', uri: page.uri }}
+    const view = await render(<SpotifySearch query="" changes={changes} sessionRevision={7} searching={false} results={null} navigation={{ kind: 'album', uri: page.uri }}
       playingUri={null} onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={() => removed.promise} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
     const button = () => view.querySelector<HTMLButtonElement>('.spotify-track-action.library')!
     await waitFor(() => expect(button()?.title).toBe('Remove from Library'))
-    await emitNativeEvent('spotify-changed', { ...change, sessionRevision: 6 })
+    await emit({ ...change, sessionRevision: 6 })
     expect(button().title).toBe('Remove from Library')
     await act(async () => button().click())
     expect(button().textContent).toBe('Removing…')
-    await emitNativeEvent('spotify-changed', change)
+    await emit(change)
     await act(async () => removed.resolve())
     expect(button().title).toBe('Add to Library')
     expect(reads).toBe(1)
     await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Play Roads"]')!.click())
     expect(onPlay.mock.calls[0][1][0]).toMatchObject({ id: 7, enabled: false })
-    await emitNativeEvent('spotify-changed', { ...change, update: { ...change.update, trackId: null, removedId: 7 } })
+    await emit({ ...change, update: { ...change.update, trackId: null, removedId: 7 } })
     expect(reads).toBe(2)
   })
 

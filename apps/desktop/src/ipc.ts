@@ -13,6 +13,7 @@ export const tauriInvoker: Invoker = <T>(command: string, args?: Record<string, 
 export type SpotifyPlayRequest = { uri: string; name: string; artist: string; album: string; durationSecs: number }
 
 export type MainEvent =
+  | { type: 'spotifyChanged'; payload: import('./spotifyGateway.ts').SpotifyChange }
   | { type: 'spotifyPlayRequested'; payload: SpotifyPlayRequest }
   | { type: 'playerState'; payload: PlayerState }
   | { type: 'playbackAuthorizationRequired'; payload: PlaybackAuthorizationPrompt }
@@ -30,6 +31,7 @@ export type MainEventHandlers = {
 
 export function dispatchMainEvent(event: MainEvent, handlers: MainEventHandlers) {
   switch (event.type) {
+    case 'spotifyChanged': handlers.spotifyChanged(event.payload); break
     case 'spotifyPlayRequested': handlers.spotifyPlayRequested(event.payload); break
     case 'playerState': handlers.playerState(event.payload); break
     case 'playbackAuthorizationRequired': handlers.playbackAuthorizationRequired(event.payload); break

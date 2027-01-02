@@ -100,7 +100,7 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
     let text = |error: tauri::Error| error.to_string();
     let send = |event| emit_main_event(app, event).map_err(text);
     match event {
-        AppEvent::SpotifyChanged(change) => emit_main(app, "spotify-changed", change).map_err(text),
+        AppEvent::SpotifyChanged(change) => send(main_events::MainEvent::SpotifyChanged(change)),
         AppEvent::LibraryChanged => emit_main(app, "library-changed", ()).map_err(text),
         AppEvent::PlaylistsChanged => emit_main(app, "playlists-changed", ()).map_err(text),
         AppEvent::SettingsChanged(_) => {

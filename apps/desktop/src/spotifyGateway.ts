@@ -21,7 +21,6 @@ export type SpotifyUpdate =
 export type SpotifyChange = { sessionRevision: number; update: SpotifyUpdate }
 
 export const spotifyEvents = {
-  changed: 'spotify-changed',
   connectionChanged: 'connection-changed',
   syncProgress: 'sync-progress',
   syncProgressCount: 'sync-progress-count',
