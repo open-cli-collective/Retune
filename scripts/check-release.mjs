@@ -70,7 +70,23 @@ for (const path of [
     assert.match(action, /^[^@]+@[0-9a-f]{40}$/, `${path}: action is not pinned to a full commit: ${action}`)
   }
 }
-assert.doesNotMatch(read(`${workflowDirectory}/ci.yml`), /secrets|LASTFM/, 'pull request builds must not receive credentials')
+const ci = read(`${workflowDirectory}/ci.yml`)
+assert.doesNotMatch(ci, /secrets|LASTFM/, 'pull request builds must not receive credentials')
+
+// The required status on main is "macos / build". Keep the displayed
+// name and the relay task bound to one selector, including after retargeting.
+required(ci, "name: &task ${{ github.base_ref == 'perf/shared-review-controller' && 'integration' || 'macos' }}")
+required(ci, 'task: *task')
+assert.match(ci, /types: \[.*\bedited\b.*\]/, 'retargeting must run the new base branch checks')
+required(ci, "github.event.action != 'edited' || github.event.changes.base != null")
+
+const relay = `${actionDirectory}/mac-relay`
+required(read(`${relay}/action.yml`), "checks-only: ${{ inputs.task == 'integration' }}")
+const macJob = read(`${relay}/macos/action.yml`)
+required(macJob, "checks-only: ${{ inputs.version == '' && inputs.checks-only == 'true' }}")
+required(macJob, "Build native bundle\n      if: inputs.version == '' && inputs.checks-only != 'true'")
+required(macJob, "Verify native bundle output\n      if: inputs.version != '' || inputs.checks-only != 'true'")
+required(read(`${relay}/checks/action.yml`), "if: inputs.checks-only != 'true'\n      run: cargo test --workspace --release --locked")
 
 // GitHub only finds release-jobs.yml at a commit that a branch or tag contains.
 // A squash merge leaves the pull request's own commits on neither, and then no
