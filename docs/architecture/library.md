@@ -805,8 +805,10 @@ Each native `SongBrowser` owns its source, order, pane choices and grouped
 results. Navigate clears the old rows immediately. The most recent
 `begin_read` issues the only ticket accepted by `finish`. Late replies,
 including failures, cannot replace a newer list. A refresh while a read is
-pending requests another load. The host supplies the current query, which
-panes are enabled, and the focused track when finishing or filtering.
+pending requests another load. When panes change, the host calls
+`visible_facets` to clear hidden selections. On finish or filter it supplies
+the current query and focused track. The query's `search_genre` flag controls
+only whether the text search examines genres.
 The returned positions are zero-based. Reordering restores by URI and
 original position when available, then by URI. Labels, scrolling and the
 extra row for “All” belong to the window.
@@ -820,3 +822,10 @@ continue through the shared inspection path.
 A native sidebar resolves its current playlist by borrowed ID after each
 playlist refresh. Choosing an unavailable playlist leaves the current view
 intact. The frontend owns the section headings and their row offsets.
+
+The browser captures a playback request when a user clicks. A complete
+library view uses the pinned plan. A filtered view translates its increasing
+display positions through the plan, keeping repeated and sorted rows in
+order. Playlist requests use the pinned playlist revision and a full
+permutation. A playlist subset or scan-only library uses explicit track
+references. All paths use the existing playback controller.

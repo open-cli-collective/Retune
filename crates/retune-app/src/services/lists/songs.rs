@@ -3,7 +3,9 @@
 mod navigation;
 use super::{Services, Sort, Track, TrackFilter, TrackList, TrackRef, UserMessage};
 use crate::api::MessageCode;
-pub use navigation::{SongBrowser, SongFacet, SongFocus, SongQuery, SongRead, SongReply, SongView};
+pub use navigation::{
+    SongBrowser, SongFacet, SongFocus, SongPlayback, SongQuery, SongRead, SongReply, SongView,
+};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, OnceLock},

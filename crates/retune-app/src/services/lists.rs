@@ -1,8 +1,8 @@
 //! Lists of tracks to show and to play from, the same for every source.
 mod songs;
 pub use songs::{
-    Song, SongBrowser, SongFacet, SongFocus, SongGroups, SongList, SongQuery, SongRead, SongReply,
-    SongSelection, SongView,
+    Song, SongBrowser, SongFacet, SongFocus, SongGroups, SongList, SongPlayback, SongQuery,
+    SongRead, SongReply, SongSelection, SongView,
 };
 mod updates;
 use super::{views::validate_browse_input, Services};
@@ -256,6 +256,28 @@ impl TrackList {
             Rows::Library(plan) => plan.len(),
             Rows::Playlist { rows, .. } => rows.len(),
         }
+    }
+
+    /// Visible positions are an increasing subsequence of this list.
+    fn playback_queue(&self, visible: Option<&[usize]>) -> Option<QueueRequest> {
+        Some(match &self.rows {
+            Rows::Library(plan) => QueueRequest::Library(match visible {
+                Some(rows) => plan.selected_queue(rows),
+                None => plan.queue(),
+            }),
+            Rows::Playlist { queue, order, .. } => {
+                // PlaylistQueue accepts only a full permutation.
+                if visible.is_some_and(|rows| rows.len() != self.len()) {
+                    return None;
+                }
+                let mut queue = queue.clone();
+                queue.positions = order
+                    .as_ref()
+                    .map(|order| order.iter().map(|&at| at as usize).collect());
+                QueueRequest::Playlist(queue)
+            }
+            Rows::Queue(_) => return None,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -794,20 +816,11 @@ impl Services {
         list: &TrackList,
         start: Option<usize>,
     ) -> Result<PlayOutcome, UserMessage> {
-        let queue = match &list.rows {
-            Rows::Queue(queue) => {
-                let index = start.or(queue.index()).unwrap_or(0);
-                return self.play_queued(queue.revision(), index).await;
-            }
-            Rows::Library(plan) => QueueRequest::Library(plan.queue()),
-            Rows::Playlist { queue, order, .. } => {
-                let mut queue = queue.clone();
-                queue.positions = order
-                    .as_ref()
-                    .map(|order| order.iter().map(|&at| at as usize).collect());
-                QueueRequest::Playlist(queue)
-            }
-        };
+        if let Rows::Queue(queue) = &list.rows {
+            let index = start.or(queue.index()).unwrap_or(0);
+            return self.play_queued(queue.revision(), index).await;
+        }
+        let queue = list.playback_queue(None).expect("complete non-queue list");
         self.play(PlayRequest { queue, start }, None).await
     }
 }

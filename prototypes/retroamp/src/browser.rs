@@ -492,6 +492,13 @@ impl Browser {
         let work = move |on: Arc<Services>| async move {
             on.play_tracks_from(tracks(Arc::clone(&on)), start).await
         };
+        self.play_with(work, cx);
+    }
+
+    fn play_with<F>(&self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
+    where
+        F: Future<Output = Result<PlayOutcome, UserMessage>> + Send + 'static,
+    {
         let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(PlayOutcome::Connect) => {
                 this.show(Tab::Spotify, cx);

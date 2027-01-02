@@ -3,7 +3,10 @@ use super::{
     Services, Song, SongGroups, SongList, SongSelection, Sort, Storage, TrackFilter, UserMessage,
 };
 use crate::playlist_view::PlaylistListView;
-use crate::track_order::SortColumn;
+use crate::{
+    playback::{PlayOutcome, PlayRequest},
+    track_order::SortColumn,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -109,6 +112,25 @@ pub struct SongFocus {
     pub track: Option<usize>,
 }
 
+/// An owned click intent. It can outlive the window or a subsequent filter.
+pub struct SongPlayback(Playback);
+
+enum Playback {
+    Native(PlayRequest),
+    Explicit(Vec<super::TrackRef>, Option<usize>),
+}
+
+impl SongPlayback {
+    pub async fn play(self, on: &Arc<Services>) -> Result<PlayOutcome, UserMessage> {
+        match self.0 {
+            Playback::Native(request) => on.play(request, None).await,
+            Playback::Explicit(tracks, start) => {
+                on.play_tracks_from(async { Ok(tracks) }, start).await
+            }
+        }
+    }
+}
+
 impl SongBrowser {
     /// Match by stable ID even when a refresh has reordered the sidebar.
     pub fn playlist_position(&self, playlists: &[PlaylistListView]) -> Option<usize> {
@@ -125,6 +147,19 @@ impl SongBrowser {
         }
         self.navigate(SongView::Playlist(playlist.id.clone()));
         true
+    }
+
+    pub fn playback(&self, start: Option<usize>) -> SongPlayback {
+        if let Storage::Pinned(list) = &self.songs.storage {
+            if let Some(queue) = list.playback_queue(Some(&self.groups.rows)) {
+                return SongPlayback(Playback::Native(PlayRequest { queue, start }));
+            }
+        }
+        SongPlayback(Playback::Explicit(self.references(), start))
+    }
+
+    pub fn reference(&self, row: usize) -> Option<super::TrackRef> {
+        self.songs.reference(*self.groups.rows.get(row)?)
     }
 
     pub fn view(&self) -> &SongView {

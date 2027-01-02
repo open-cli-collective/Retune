@@ -432,6 +432,27 @@ async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_posit
         Some(2),
         "second copy stays selected after sorting"
     );
+    browser.playback(focus.track).play(&services).await.unwrap();
+    assert_eq!(services.playback.queue().await.index(), Some(2));
+    let filtered = browser.filter(
+        SongQuery {
+            text: "Song",
+            ..Default::default()
+        },
+        focus.track,
+    );
+    assert_eq!(filtered.track, Some(1));
+    browser
+        .playback(filtered.track)
+        .play(&services)
+        .await
+        .unwrap();
+    let subset = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(
+        uris(&subset),
+        ["file:///missing/7.mp3", "file:///missing/7.mp3"]
+    );
+    assert_eq!(services.playback.queue().await.index(), Some(1));
     assert_eq!(songs.get(0).unwrap().name, "Far");
     assert!(matches!(
         songs.get(0).unwrap().reference(),
@@ -731,4 +752,48 @@ fn playlist_navigation_borrows_ids_and_preserves_the_view_on_denial() {
     assert_eq!(browser.playlist_position(&playlists), Some(1));
     playlists.remove(1);
     assert_eq!(browser.playlist_position(&playlists), None);
+}
+
+#[tokio::test]
+async fn song_playback_pins_the_clicked_order_before_the_next_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let mut browser = SongBrowser::default();
+    let read = browser.begin_read().load(&services).await;
+    browser
+        .finish(read, Default::default(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(browser.groups().rows.len(), 4000);
+    let first = browser.song(3999).unwrap().id.unwrap();
+    let all = browser.playback(Some(3999));
+    browser.sort_by(Some(SortColumn::Time));
+    let read = browser.begin_read().load(&services).await;
+    browser
+        .finish(
+            read,
+            SongQuery {
+                text: "Song 32",
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let selected = browser.playback(Some(1));
+    let visible: Vec<_> = (0..browser.groups().rows.len())
+        .map(|i| browser.song(i).unwrap().uri.to_owned())
+        .collect();
+    assert_eq!(visible.len(), 111);
+    assert!(browser.song(0).unwrap().secs > browser.song(1).unwrap().secs);
+    browser.navigate(SongView::Never);
+    all.play(&services).await.unwrap();
+    let queue = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(queue.len(), 4000);
+    assert_eq!(queue.get(3999).unwrap().id, Some(first));
+    assert_eq!(services.playback.queue().await.index(), Some(3999));
+    selected.play(&services).await.unwrap();
+    let queue = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(uris(&queue), visible);
+    assert_eq!(services.playback.queue().await.index(), Some(1));
 }
