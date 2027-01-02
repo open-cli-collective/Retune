@@ -1045,6 +1045,7 @@ describe('mounted native interaction boundaries', () => {
 
   it('opens only the latest Spotify route and returns to the same rows', async () => {
     const late = deferred<unknown>()
+    const afterTab = deferred<unknown>()
     const empty = { items: [], total: 0, nextOffset: null }
     const artists = ['A', 'B'].map(id => ({ id, name: id, imageUrl: null, genre: null, followers: null }))
     const results = { artists: { ...empty, items: artists, total: 2 }, tracks: empty, albums: empty }
@@ -1053,6 +1054,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'resolve_spotify_route') {
         calls.push(args?.route)
+        if (calls.length === 4) return afterTab.promise
         if (calls.length === 1) return late.promise
         return calls.length === 2 ? route('B') : route()
       }
@@ -1072,6 +1074,11 @@ describe('mounted native interaction boundaries', () => {
       ...['A', 'B'].map(id => ({ query: 'jazz', navigation: [], action: { kind: 'open', entry: { kind: 'artist', id } } })),
       { query: 'jazz', navigation: [{ kind: 'artist', id: 'B' }], action: { kind: 'back' } },
     ])
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="View A"]')!.click())
+    await act(async () => [...view.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent?.startsWith('Tracks'))!.click())
+    await act(async () => afterTab.resolve(route('A')))
+    expect(view.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Tracks')
+    expect(invokeMock.mock.calls.filter(([name]) => name === 'spotify_artist_page')).toHaveLength(1)
   })
 
   it('captures and restores the Spotify album launch view with its playing row', async () => {

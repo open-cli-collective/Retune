@@ -391,7 +391,7 @@ function useSpotifyRoute(query: string, entry: SpotifyNavEntry | undefined, rest
     if (restore?.origin.kind === 'spotify') resolve(restore.origin.navigation, { kind: 'restore', uri: restore.uri })
     return () => { beginRequestGeneration(generation) }
   }, [root, restore, resolve])
-  return { route, navigate: (action: SpotifyRouteAction) => { if (route) resolve(route.navigation, action) } }
+  return { route, cancelRoute: () => beginRequestGeneration(generation), navigate: (action: SpotifyRouteAction) => { if (route) resolve(route.navigation, action) } }
 }
 
 export function SpotifySearch({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError }: {
@@ -419,7 +419,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   const pendingMembership = useRef(new Set<string>())
   const [playingAlbum, setPlayingAlbum] = useState<string>()
   const [membership, setMembership] = useState<Record<string, boolean>>({})
-  const { route, navigate } = useSpotifyRoute(query, navigation, restore, onClose, onError)
+  const { route, cancelRoute, navigate } = useSpotifyRoute(query, navigation, restore, onClose, onError)
   const nav = route?.navigation ?? []
   const [menu, setMenu] = useState<{ x: number; y: number; track: SpotifyResults['tracks']['items'][number] }>()
   const pendingPages = useRef(new Map<string, Promise<SpotifyResults>>())
@@ -526,7 +526,10 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   return <div className="spotify-results-view">
     {searchError && <ErrorNotice className="spotify-search-error" actions={onRetrySearch ? <button type="button" onClick={onRetrySearch}><Trans>Retry</Trans></button> : undefined} onDismiss={onDismissSearch}><span>{searchError}</span></ErrorNotice>}
     <div className="spotify-tabs" role="tablist" aria-label={t`Spotify result filters`}>
-      {tabs.map((item) => <button key={item.key} role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => setSearchState((current) => setSpotifySearchTab(current, item.key))}>{item.label} ({formatNumber(item.count)})</button>)}
+      {tabs.map((item) => <button key={item.key} role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => {
+        cancelRoute()
+        setSearchState((current) => setSpotifySearchTab(current, item.key))
+      }}>{item.label} ({formatNumber(item.count)})</button>)}
       <span><Trans>Spotify · "{query}"</Trans></span>
     </div>
     <div className="spotify-results">
