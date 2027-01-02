@@ -133,6 +133,92 @@ impl SpotifySearch {
     }
 }
 
+/// One artist's releases. The requested offset remains available after failure.
+pub struct SpotifyReleases {
+    group: SearchGroup<super::SearchAlbum>,
+    positions: HashMap<String, usize>,
+    saved: usize,
+    loading: bool,
+}
+
+impl Default for SpotifyReleases {
+    fn default() -> Self {
+        Self {
+            group: SearchGroup {
+                items: Vec::new(),
+                total: 0,
+                next_offset: Some(0),
+            },
+            positions: HashMap::new(),
+            saved: 0,
+            loading: false,
+        }
+    }
+}
+
+impl SpotifyReleases {
+    pub fn albums(&self) -> &[super::SearchAlbum] {
+        &self.group.items
+    }
+    pub fn total(&self) -> Option<u32> {
+        (self.group.next_offset != Some(0)).then_some(self.group.total)
+    }
+    pub fn saved(&self) -> usize {
+        self.saved
+    }
+    pub fn next_offset(&self) -> Option<u32> {
+        self.group.next_offset
+    }
+
+    pub fn begin(&mut self) -> Option<u32> {
+        if self.loading {
+            return None;
+        }
+        let offset = self.group.next_offset?;
+        self.loading = true;
+        Some(offset)
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub fn finish(&mut self, offset: u32, result: Option<super::ArtistAlbumsPage>) {
+        if !self.loading || self.group.next_offset != Some(offset) {
+            return;
+        }
+        self.loading = false;
+        let Some(page) = result else {
+            return;
+        };
+        let start = self.group.items.len();
+        append(
+            &mut self.group,
+            &mut self.positions,
+            offset,
+            SearchGroup {
+                items: page.albums,
+                next_offset: page.next_offset,
+                total: page.total,
+            },
+            |a| &a.uri,
+        );
+        self.saved += self.group.items[start..]
+            .iter()
+            .filter(|album| album.in_library)
+            .count();
+    }
+
+    pub fn mark_album(&mut self, uri: &str, saved: bool) {
+        if let Some(&row) = self.positions.get(uri) {
+            let album = &mut self.group.items[row];
+            self.saved -= usize::from(album.in_library);
+            album.in_library = saved;
+            self.saved += usize::from(saved);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +252,34 @@ mod tests {
         assert_eq!(search.results(), &expected);
         assert!(search.page(2).is_none());
         assert!(search.page(1).is_some());
+    }
+
+    #[test]
+    fn releases_retry_without_advancing_or_double_counting_saved_albums() {
+        let pages: serde_json::Value =
+            serde_json::from_str(include_str!("search-pages.json")).unwrap();
+        let page = |name: &str| {
+            let results: SearchResults = serde_json::from_value(pages[name].clone()).unwrap();
+            super::super::ArtistAlbumsPage {
+                albums: results.albums.items,
+                next_offset: results.albums.next_offset,
+                total: results.albums.total,
+            }
+        };
+        let mut releases = SpotifyReleases::default();
+        assert_eq!(releases.begin(), Some(0));
+        assert_eq!(releases.begin(), None);
+        releases.finish(0, Some(page("head")));
+        releases.mark_album("spotify:album:b", true);
+        assert_eq!(releases.begin(), Some(2));
+        releases.finish(2, None);
+        assert_eq!(releases.begin(), Some(2));
+        releases.finish(2, Some(page("more")));
+        assert_eq!(releases.begin(), None);
+        assert_eq!(releases.albums().len(), 3);
+        assert_eq!(releases.total(), Some(3));
+        assert_eq!(releases.saved(), 1);
+        releases.mark_album("spotify:album:b", false);
+        assert_eq!(releases.saved(), 0);
     }
 }

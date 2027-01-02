@@ -17,7 +17,7 @@ use crate::{
 use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    SearchResults, Services, SettingsPatch, SpotifySearch, TrackRef, UserMessage,
+    SearchResults, Services, SettingsPatch, SpotifyReleases, SpotifySearch, TrackRef, UserMessage,
     SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
 };
 use std::{sync::Arc, time::Duration};
@@ -77,19 +77,16 @@ struct Artist {
     id: String,
     name: String,
     picture: Option<Arc<art::Picture>>,
-    albums: Vec<SearchAlbum>,
-    next: Option<u32>,
-    total: Option<u32>,
+    releases: SpotifyReleases,
     rows: Rows,
-    reading: Vec<Task<()>>,
+    reading: Option<Task<()>>,
+    artwork: Option<Task<()>>,
 }
 
 impl Artist {
-    fn show(&mut self, page: ArtistAlbumsPage) {
-        self.albums.extend(page.albums);
-        self.next = page.next_offset;
-        self.total = Some(page.total);
-        let first = (!self.albums.is_empty()).then_some(0);
+    fn show(&mut self, offset: u32, page: ArtistAlbumsPage) {
+        self.releases.finish(offset, Some(page));
+        let first = (!self.releases.albums().is_empty()).then_some(0);
         self.rows.selected = self.rows.selected.or(first);
     }
 }
@@ -100,7 +97,8 @@ struct Album {
     picture: Option<Arc<art::Picture>>,
     view: Option<AlbumPageView>,
     rows: Rows,
-    reading: Vec<Task<()>>,
+    reading: Option<Task<()>>,
+    artwork: Option<Task<()>>,
 }
 
 enum Page {
@@ -194,7 +192,7 @@ impl Spotify {
         let following = self.following.len().max(usize::from(self.needs_follow()));
         match (pane, self.pages.last(), &self.found) {
             (Pane::Side, _, _) => self.searches.len() + 2 + following,
-            (Pane::Tracks, Some(Page::Artist(artist)), _) => artist.albums.len(),
+            (Pane::Tracks, Some(Page::Artist(artist)), _) => artist.releases.albums().len(),
             (Pane::Tracks, Some(Page::Album(album)), _) => {
                 album.view.as_ref().map_or(0, |view| view.tracks.len())
             }
@@ -303,7 +301,7 @@ impl Spotify {
     fn album(&self) -> Option<&SearchAlbum> {
         let row = self.selected()?;
         match (self.pages.last(), &self.found) {
-            (Some(Page::Artist(artist)), _) => artist.albums.get(row),
+            (Some(Page::Artist(artist)), _) => artist.releases.albums().get(row),
             (None, Some(found)) if found.active == Pane::Albums => {
                 found.search.results().albums.items.get(row)
             }
@@ -357,7 +355,13 @@ impl Spotify {
     /// The offset of what MORE reads.
     fn next(&self) -> Option<u32> {
         match (self.pages.last(), &self.found) {
-            (Some(Page::Artist(artist)), _) => artist.next,
+            (Some(Page::Artist(artist)), _) => {
+                if artist.releases.loading() {
+                    None
+                } else {
+                    artist.releases.next_offset()
+                }
+            }
             (None, Some(found)) => match found.active {
                 Pane::Artists => found.search.results().artists.next_offset,
                 Pane::Albums => found.search.results().albums.next_offset,
@@ -419,13 +423,19 @@ impl Spotify {
             return t!("says-searching");
         }
         match (self.pages.last(), &self.found) {
-            (Some(Page::Artist(artist)), _) => match (artist.total, artist.next) {
-                (None, _) => t!("loading"),
-                (Some(total), Some(_)) => {
-                    t!("some-releases", shown = artist.albums.len(), count = total)
+            (Some(Page::Artist(artist)), _) => {
+                match (artist.releases.total(), artist.releases.next_offset()) {
+                    (None, _) => t!("loading"),
+                    (Some(total), Some(_)) => {
+                        t!(
+                            "some-releases",
+                            shown = artist.releases.albums().len(),
+                            count = total
+                        )
+                    }
+                    _ => String::new(),
                 }
-                _ => String::new(),
-            },
+            }
             (Some(Page::Album(album)), _) if album.view.is_none() => t!("loading"),
             (None, Some(found)) => {
                 let results = found.search.results();
@@ -478,7 +488,7 @@ impl Spotify {
                 (vec![cell(name)], color)
             }
             (_, Some(Page::Artist(artist)), _) => {
-                let release = artist.albums.get(row)?;
+                let release = artist.releases.albums().get(row)?;
                 let (name, kind, year) = album(release);
                 let tracks = cell(release.track_count.to_string());
                 (vec![name, kind, year, tracks], mine(release.in_library))
@@ -572,13 +582,9 @@ impl Spotify {
         if let Some(found) = &mut self.found {
             found.search.mark_album(uri, saved);
         }
-        let artists = self.pages.iter_mut().filter_map(|page| match page {
-            Page::Artist(artist) => Some(&mut artist.albums),
-            Page::Album(_) => None,
-        });
-        for album in artists.flatten() {
-            if album.uri == uri {
-                album.in_library = saved;
+        for page in &mut self.pages {
+            if let Page::Artist(artist) = page {
+                artist.releases.mark_album(uri, saved);
             }
         }
     }
@@ -776,7 +782,7 @@ impl Browser {
         };
         if let Some(Page::Artist(artist)) = self.spotify.pages.last() {
             let id = artist.id.clone();
-            return self.read_albums(id, offset, cx);
+            return self.read_albums(id, cx);
         }
         // A second click before the answer would read the same part again.
         if self.spotify.searching.is_some() {
@@ -841,11 +847,10 @@ impl Browser {
             id: id.clone(),
             name,
             picture: None,
-            albums: vec![],
-            next: None,
-            total: None,
+            releases: SpotifyReleases::default(),
             rows: super::rows(self.spotify.page_area()),
-            reading: vec![],
+            reading: None,
+            artwork: None,
         };
         if let Some(url) = image_url {
             let (work, id) = (move |_| cover(url), id.clone());
@@ -857,19 +862,22 @@ impl Browser {
                     page.picture = Some(Arc::new(picture));
                 }
             };
-            page.reading.push(self.ask(work, then, cx));
+            page.artwork = Some(self.ask(work, then, cx));
         }
         self.spotify.pages.push(Page::Artist(page));
         self.spotify.select_side();
-        self.read_albums(id, 0, cx);
+        self.read_albums(id, cx);
         cx.notify();
     }
 
-    fn read_albums(&mut self, id: String, offset: u32, cx: &mut Context<Self>) {
-        // Read once, however often MORE is clicked.
-        if let Some(page) = self.spotify.artist_page(&id) {
-            page.next = None;
-        }
+    fn read_albums(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(offset) = self
+            .spotify
+            .artist_page(&id)
+            .and_then(|page| page.releases.begin())
+        else {
+            return;
+        };
         let (asked, to) = (id.clone(), id.clone());
         let work =
             move |on: Arc<Services>| async move { on.spotify_artist_albums(&asked, offset).await };
@@ -878,16 +886,16 @@ impl Browser {
                 return;
             };
             match result {
-                Ok(albums) => page.show(albums),
+                Ok(albums) => page.show(offset, albums),
                 Err(error) => {
-                    page.next = Some(offset);
+                    page.releases.finish(offset, None);
                     this.say(words(error), cx);
                 }
             }
         };
         let reading = self.ask(work, then, cx);
         if let Some(page) = self.spotify.artist_page(&id) {
-            page.reading.push(reading);
+            page.reading = Some(reading);
         }
         cx.notify();
     }
@@ -905,7 +913,8 @@ impl Browser {
             picture: None,
             view: None,
             rows: super::rows(self.spotify.page_area()),
-            reading: vec![],
+            reading: None,
+            artwork: None,
         };
         if let Some(url) = image {
             let (work, uri) = (move |_| cover(url), uri.clone());
@@ -916,7 +925,7 @@ impl Browser {
                     page.picture = Some(Arc::new(picture));
                 }
             };
-            page.reading.push(self.ask(work, then, cx));
+            page.artwork = Some(self.ask(work, then, cx));
         }
         self.spotify.pages.push(Page::Album(page));
         self.read_album(uri, cx);
@@ -932,7 +941,7 @@ impl Browser {
         };
         let reading = self.ask(work, then, cx);
         if let Some(page) = self.spotify.album_page(&uri) {
-            page.reading.push(reading);
+            page.reading = Some(reading);
         }
     }
 
@@ -943,8 +952,14 @@ impl Browser {
         self.spotify.reading_connection = None;
         for page in &mut self.spotify.pages {
             match page {
-                Page::Artist(artist) => artist.reading.clear(),
-                Page::Album(album) => album.reading.clear(),
+                Page::Artist(artist) => {
+                    artist.reading = None;
+                    artist.artwork = None;
+                }
+                Page::Album(album) => {
+                    album.reading = None;
+                    album.artwork = None;
+                }
             }
         }
     }
@@ -952,7 +967,9 @@ impl Browser {
     #[cfg(test)]
     pub fn show_artist(&mut self, id: &str, albums: ArtistAlbumsPage, picture: art::Picture) {
         let page = self.spotify.artist_page(id).unwrap();
-        page.show(albums);
+        let offset = page.releases.next_offset().unwrap();
+        page.releases.begin();
+        page.show(offset, albums);
         page.picture = Some(Arc::new(picture));
     }
 
@@ -1270,11 +1287,14 @@ impl Browser {
             (Some(page), _) => {
                 let (columns, name, about, picture) = match page {
                     Page::Artist(artist) => {
-                        let mine = artist.albums.iter().filter(|album| album.in_library);
-                        let about = match (artist.total, artist.next) {
+                        let about = match (artist.releases.total(), artist.releases.next_offset()) {
                             (None, _) => String::new(),
                             (Some(total), None) => {
-                                t!("releases-and-mine", count = total, mine = mine.count())
+                                t!(
+                                    "releases-and-mine",
+                                    count = total,
+                                    mine = artist.releases.saved()
+                                )
                             }
                             (Some(total), _) => t!("releases", count = total),
                         };

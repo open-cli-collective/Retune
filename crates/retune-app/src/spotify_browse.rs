@@ -11,7 +11,7 @@ use retune_spotify::{
     client::{Album, Artist, HttpTransport, Image, Page, SearchSource, SpotifyClient, Transport},
     spotify_id,
 };
-pub use search::{SpotifySearch, SpotifySearchPage};
+pub use search::{SpotifyReleases, SpotifySearch, SpotifySearchPage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 

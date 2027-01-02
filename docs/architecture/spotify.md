@@ -616,3 +616,8 @@ back into the Web API grant. No librespot version or fork change is required.
 [spotify-search-migration]: https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide
 [spotify-save-library]: https://developer.spotify.com/documentation/web-api/reference/save-library-items
 [spotify-remove-library]: https://developer.spotify.com/documentation/web-api/reference/remove-library-items
+
+Native artist pages use `SpotifyReleases` to serialize reads, retry a failed
+offset and count saved releases once per URI. The host holds one artwork task
+and one data task per open page. A new album read supersedes the previous
+response handler without cancelling shared provider work.
