@@ -1486,6 +1486,17 @@ Counts are the lengths of the removed reference vectors on tested paths. The pla
 
 These are operation counts from the code paths and synthetic fixtures. Native searches pay for an index key per unique row. Desktop still copies and indexes each advancing group. Artwork has a separate task slot. No live Spotify timing, network cancellation or process memory claim.
 
+### [#270](https://github.com/open-cli-collective/Retune/pull/270) · Spotify navigation and concurrent browse reads
+
+| Deterministic scenario | Before (bb096317) | After |
+| --- | ---: | ---: |
+| Loader invocations for 32 overlapping calls with one key | 32 | 1 |
+| Loader invocations for four distinct keys across revision, query and offset | 4 | 4 |
+| Retroamp search jobs scheduled by 32 identical submits before completion | 32 | 1 |
+| Additional reads to reopen the current results | 0 | 0 |
+
+Baseline counts follow the unconditional call sites before coordination. The new counts use a yielding synthetic loader and native history tickets. These counts exclude underlying provider caches, network traffic and wall time. The table shares work only within a session. Distinct processes remain independent. Overlapping callers still receive owned results. These operation counts do not change the cumulative latency totals.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
