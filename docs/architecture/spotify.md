@@ -677,3 +677,14 @@ scan without building a catalog-wide set when cold. Batch scratch space scales
 with the request. Only missing URIs go to playlist metadata lookup. Provider
 writes, membership persistence and local restoration still use the original
 requested identities.
+
+### Interactive membership writes
+
+Each Spotify session shares the outcome of consecutive identical single-track
+or album edits while the first is in flight. The key includes the provider
+revision, direction and any supplied album metadata. A different interactive
+edit or a bulk request breaks the chain. The existing membership gate still
+serializes the work, including against importer writes. Only the leader runs
+the commit, playback cleanup and change notification. Waiters receive the same
+IDs or error. Losing the leader interrupts waiters without replaying a write
+that might already have reached Spotify. No completed result is cached.

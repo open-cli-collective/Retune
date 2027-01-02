@@ -19,6 +19,7 @@ pub struct SpotifySession {
     commit_gate: Arc<tokio::sync::RwLock<()>>,
     changed: tokio::sync::Notify,
     cancel_preparation: tokio::sync::Notify,
+    pub(crate) writes: crate::spotify_actions::writes::Writes,
     pub(crate) searches: crate::spotify_browse::reads::Reads<crate::spotify_browse::SearchResults>,
     pub(crate) albums: crate::spotify_browse::reads::Reads<retune_spotify::client::Album>,
     recent_artists: crate::spotify_browse::RecentArtists,

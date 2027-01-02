@@ -1,4 +1,5 @@
 //! Explicit Spotify library edits shared by interactive and import hosts.
+pub(crate) mod writes;
 use crate::{
     message::{MessageCode, UserMessage},
     persistence::{LibraryOwner, OverlayStore, WritePolicy},
@@ -40,6 +41,7 @@ pub trait ActionErrors<E> {
 }
 pub async fn membership_edit<M: sync::Membership>(
     session: &SpotifySession,
+    revision: u64,
     membership: &M,
 ) -> Result<
     (
@@ -50,7 +52,6 @@ pub async fn membership_edit<M: sync::Membership>(
     UserMessage,
 > {
     let provider = session.provider()?;
-    let revision = session.revision_for(&provider)?;
     let (guard, grant) = session
         .prepare_edit(revision, async {
             Ok::<_, UserMessage>(membership.lock().await)
@@ -254,10 +255,10 @@ pub async fn save_tracks<G: ActionGuard>(
     cooldown_store: &(impl ActionErrors<G::Error> + Sync),
     uris: Vec<String>,
     cached_tracks: impl FnOnce(&[String]) -> Vec<NewTrack>,
-    added_at: u64,
+    revision: u64,
 ) -> Result<Vec<u64>, G::Error> {
     let provider = session.provider()?;
-    let revision = session.revision_for(&provider)?;
+    let added_at = crate::unix_now();
     let ((mut guard, prepared), _grant) = session
         .prepare_edit(revision, async {
             let guard = membership.lock().await;
