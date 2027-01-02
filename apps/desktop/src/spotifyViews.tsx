@@ -1,16 +1,16 @@
 import { plural } from '@lingui/core/macro'
 import { Trans, useLingui } from '@lingui/react/macro'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, PlaybackTrack, PlaylistSubject, SearchAlbum, SearchArtist, SearchTrack, SpotifyNavEntry, SpotifyResults } from './types.ts'
 import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchGroupName, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
 import { formatDate, formatNumber } from './formats.ts'
 import { beginPlaylistDrag } from './playlistDrag.ts'
-import { roomFor, beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
+import { roomFor, beginRequestGeneration, beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
 import { SpotifyAlbumPresentation, SpotifyArtwork, type SpotifyAlbumPresentationData } from './spotifyAlbum.tsx'
 import { albumFacts, albumTypeName, artistFacts } from './labels.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
-import { spotifyGateway } from './spotifyGateway.ts'
+import { spotifyGateway, type SpotifyRoute, type SpotifyRouteAction } from './spotifyGateway.ts'
 
 type SpotifyTab = 'all' | keyof SpotifyResults
 
@@ -107,7 +107,7 @@ export function SpotifyPageBack({ label, onBack }: { label: string; onBack: () =
   return <button className="spotify-page-back" onClick={onBack}><Trans comment="{label} is Music, Podcasts or Audiobooks">‹ Back to {label}</Trans></button>
 }
 
-type BackTarget = 'library' | 'results' | SpotifyNavEntry['kind']
+type BackTarget = SpotifyRoute['backTo']
 
 function BackButton({ to, onBack }: { to: BackTarget; onBack: () => void }) {
   const { t } = useLingui()
@@ -363,6 +363,37 @@ function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, on
   </div>
 }
 
+// Each transition uses the path visible at the time of the click. Ignore a
+// late reply after a newer click, query change, new origin or unmount.
+function useSpotifyRoute(query: string, entry: SpotifyNavEntry | undefined, restore: { uri: string; origin: PlaybackOrigin } | undefined, onClose: () => void, onError: (error: string) => void) {
+  const { t } = useLingui()
+  const root = useMemo<SpotifyRoute | undefined>(() => {
+    if (restore?.origin.kind === 'spotify' && restore.origin.navigation.length) return undefined
+    return { navigation: entry ? [entry] : [], backTo: entry ? 'library' : 'results', close: false, reveal: null }
+  }, [entry, restore])
+  const [route, setRoute] = useState(root)
+  const generation = useRef(0)
+  const failureMessage = t`Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences.`
+  const callbacks = useRef({ onClose, onError, failureMessage })
+  useLayoutEffect(() => { callbacks.current = { onClose, onError, failureMessage } })
+  const resolve = useCallback((path: SpotifyNavEntry[], action: SpotifyRouteAction) => {
+    void loadCurrentGeneration(generation, () => spotifyGateway.route(query, path, action), next => {
+      if (next.close) callbacks.current.onClose()
+      else setRoute(next)
+    }, () => {
+      const { onClose, onError, failureMessage } = callbacks.current
+      if (action.kind === 'restore') onClose()
+      onError(failureMessage)
+    })
+  }, [query])
+  useLayoutEffect(() => {
+    setRoute(root)
+    if (restore?.origin.kind === 'spotify') resolve(restore.origin.navigation, { kind: 'restore', uri: restore.uri })
+    return () => { beginRequestGeneration(generation) }
+  }, [root, restore, resolve])
+  return { route, navigate: (action: SpotifyRouteAction) => { if (route) resolve(route.navigation, action) } }
+}
+
 export function SpotifySearch({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError }: {
   query: string
   searching: boolean
@@ -388,7 +419,8 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   const pendingMembership = useRef(new Set<string>())
   const [playingAlbum, setPlayingAlbum] = useState<string>()
   const [membership, setMembership] = useState<Record<string, boolean>>({})
-  const [nav, setNav] = useState<SpotifyNavEntry[]>(restore?.origin.kind === 'spotify' ? restore.origin.navigation : navigation ? [navigation] : [])
+  const { route, navigate } = useSpotifyRoute(query, navigation, restore, onClose, onError)
+  const nav = route?.navigation ?? []
   const [menu, setMenu] = useState<{ x: number; y: number; track: SpotifyResults['tracks']['items'][number] }>()
   const pendingPages = useRef(new Map<string, Promise<SpotifyResults>>())
   searchStateRef.current = searchState
@@ -399,7 +431,6 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
       return next
     })
     setMembership({})
-    setNav(restore?.origin.kind === 'spotify' ? restore.origin.navigation : navigation ? [navigation] : [])
   }, [query, navigation, restore])
   useEffect(() => {
     if (!results || restore) return
@@ -458,7 +489,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   const removeTrack = (uri: string) => mutateMembership(uri, false, () => onRemoveTrack(uri))
   const play = (id: number, tracks: readonly PlaybackTrack[]) => onPlay(id, tracks, { kind: 'spotify', query, navigation: nav, search: { ...searchState, loading: new Set() } })
   const restoredRow = useRef<HTMLDivElement>(null)
-  useEffect(() => { restoredRow.current?.scrollIntoView({ block: 'nearest' }) }, [restore, searchState])
+  useEffect(() => { restoredRow.current?.scrollIntoView({ block: 'nearest' }) }, [route?.reveal])
   const playAlbum = async (album: SearchAlbum) => {
     setPlayingAlbum(album.uri)
     try {
@@ -471,13 +502,14 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
       setPlayingAlbum(undefined)
     }
   }
-  const pushAlbum = (uri: string, highlight?: string) => setNav((current) => [...current, { kind: 'album', uri, highlight }])
-  const top = nav[nav.length - 1]
-  const below = nav[nav.length - 2]
-  const backTo = below?.kind ?? (navigation ? 'library' : 'results')
-  const back = () => nav.length === 1 && navigation ? onClose() : setNav((current) => current.slice(0, -1))
+  const open = (entry: SpotifyNavEntry) => navigate({ kind: 'open', entry })
+  const pushAlbum = (uri: string, highlight?: string) => open({ kind: 'album', uri, highlight })
+  const top = nav.at(-1)
+  const back = () => navigate({ kind: 'back' })
+  if (!route) return <div className="spotify-stub" aria-busy="true" />
+  const { backTo } = route
   if (searching) return <div className="spotify-stub"><Trans>Searching Spotify…</Trans></div>
-  if (top?.kind === 'album') return <SpotifyAlbumPage key={top.uri} entry={restore ? { ...top, highlight: restore.uri } : top} backTo={backTo} adding={adding.has(top.uri)} membership={membership} playingUri={playingUri} onBack={back} onArtist={(id) => setNav((current) => [...current, { kind: 'artist', id }])} onAdd={add} onRemove={remove} onAddTrack={addTrack} onRemoveTrack={removeTrack} onPlay={play} onPlaylist={onPlaylist} onError={onError} />
+  if (top?.kind === 'album') return <SpotifyAlbumPage key={top.uri} entry={top} backTo={backTo} adding={adding.has(top.uri)} membership={membership} playingUri={playingUri} onBack={back} onArtist={(id) => open({ kind: 'artist', id })} onAdd={add} onRemove={remove} onAddTrack={addTrack} onRemoveTrack={removeTrack} onPlay={play} onPlaylist={onPlaylist} onError={onError} />
   if (top?.kind === 'artist') return <SpotifyArtistPage key={top.id} id={top.id} backTo={backTo} adding={adding} membership={membership} onBack={back} onAlbum={pushAlbum} onAdd={add} onRemove={remove} onPlaylist={onPlaylist} onError={onError} />
   const tab = searchState.tab
   const counts = {
@@ -499,7 +531,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
     </div>
     <div className="spotify-results">
       {(tab === 'all' || tab === 'artists') && <SpotifySearchSection group="artists" state={searchState} onMore={() => requestGroup('artists')} onRetry={() => requestGroup('artists', true)} onDismiss={() => setSearchState((current) => dismissSpotifySearchGroup(current, 'artists'))}>
-        {searchState.groups.artists.items.slice(0, searchState.visible.artists).map((artist) => <SpotifyArtistRow key={artist.id} artist={artist} onOpen={() => setNav((current) => [...current, { kind: 'artist', id: artist.id }])} />)}
+        {searchState.groups.artists.items.slice(0, searchState.visible.artists).map((artist) => <SpotifyArtistRow key={artist.id} artist={artist} onOpen={() => open({ kind: 'artist', id: artist.id })} />)}
       </SpotifySearchSection>}
       {(tab === 'all' || tab === 'albums') && <SpotifySearchSection group="albums" state={searchState} onMore={() => requestGroup('albums')} onRetry={() => requestGroup('albums', true)} onDismiss={() => setSearchState((current) => dismissSpotifySearchGroup(current, 'albums'))}>
         {searchState.groups.albums.items.slice(0, searchState.visible.albums).map((album) => <SpotifyAlbumRow key={album.uri} album={album} adding={adding.has(album.uri)} added={spotifyMembership(album.inLibrary, album.uri, membership)} onAdd={() => { void add(album) }} onRemove={() => { void remove(album.uri) }} onOpen={() => pushAlbum(album.uri)} onPlaylist={onPlaylist} searchActions onPlay={() => { void playAlbum(album) }} playing={playingAlbum === album.uri || playingUri === album.uri} />)}
@@ -509,7 +541,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
           const open = () => { if (track.albumUri) pushAlbum(track.albumUri, track.uri) }
           const playback = searchTrackPlayback(track, index)
           const { name } = track
-          return <div ref={track.uri === restore?.uri ? restoredRow : undefined} className="spotify-row spotify-search-row playlist-draggable" key={track.uri} onDoubleClick={open} onPointerDown={(event) => beginPlaylistDrag(event, () => ({ kind: 'tracks', label: t`Track · ${name}`, uris: [track.uri] }))} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
+          return <div ref={track.uri === route.reveal ? restoredRow : undefined} className="spotify-row spotify-search-row playlist-draggable" key={track.uri} onDoubleClick={open} onPointerDown={(event) => beginPlaylistDrag(event, () => ({ kind: 'tracks', label: t`Track · ${name}`, uris: [track.uri] }))} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
             <SpotifyArtwork imageUrl={track.imageUrl} />
             <span className="spotify-copy"><strong>{name}</strong><small>{track.artist} · {track.album}</small></span>
             <SpotifyResultActions name={name} meta={formatTime(track.durationSecs)} onPlay={() => play(playback.id, [playback])} playing={playingUri === track.uri} adding={adding.has(track.uri)} added={spotifyMembership(track.inLibrary, track.uri, membership)} onAdd={() => { void addTrack(track.uri) }} onRemove={() => { void removeTrack(track.uri) }} onOpen={track.albumUri ? open : undefined} />

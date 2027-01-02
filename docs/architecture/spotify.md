@@ -642,7 +642,9 @@ search returns to the results root and moves its text to the front of the
 eight distinct recent queries. Reopening that first entry reuses the existing
 rows. Opening a detail, returning home, going back or disconnecting retires
 a pending search. This deliberately scopes navigation independently of the
-shared provider reads. Desktop retains its own playback-origin restore stack.
+shared provider reads. Desktop retains an immutable copy of the route at playback launch and
+uses the Rust transition to interpret it. Later navigation invalidates pending
+route replies. The playing URI targets only the restored album or result row.
 
 Retroamp stores the per-page rows, artwork and response tasks in the native
 history. Selecting the current search restores its text and selection without

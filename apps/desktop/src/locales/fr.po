@@ -3255,6 +3255,7 @@ msgid "Retune could not read or save its Last.fm data, so Last.fm stays off. Res
 msgstr "Retune n’a pas pu lire ou enregistrer ses données Last.fm ; Last.fm reste donc désactivé. Redémarrez Retune pour réessayer."
 
 #: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences."
 msgstr "Retune n’a pas pu terminer une opération. Réessayez. Si le problème persiste, consultez l’onglet Bug des préférences."
 
