@@ -339,3 +339,12 @@ a choice, then `filter` with the latest query. Read labels and totals from
 `groups()` and borrow visible songs with `song(row)`. Capture
 `playback(selected_row)` before leaving the view and await the resulting
 request's `play(&services)`. Positions are zero-based and preserve repeats.
+
+### Spotify search results
+
+Native hosts can pass the first `Services::search_spotify` response to
+`SpotifySearch::new`. Keep one session per open search. Get a ticket with
+`page` using the selected group's next offset, fetch with its query and offset,
+then pass the ticket and response to `receive`. Dropping a failed ticket leaves
+the cursor available for retry. Forward successful membership changes to
+`mark_album` and `mark_track`. Drop the session when the account changes.

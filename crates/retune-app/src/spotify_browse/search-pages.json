@@ -1,0 +1,211 @@
+{
+  "head": {
+    "artists": {
+      "items": [
+        {
+          "id": "a",
+          "name": "a",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        },
+        {
+          "id": "b",
+          "name": "b",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        }
+      ],
+      "total": 6,
+      "nextOffset": 2
+    },
+    "albums": {
+      "items": [
+        {
+          "uri": "spotify:album:a",
+          "name": "a",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        },
+        {
+          "uri": "spotify:album:b",
+          "name": "b",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        }
+      ],
+      "total": 4,
+      "nextOffset": 2
+    },
+    "tracks": {
+      "items": [
+        {
+          "uri": "spotify:track:a",
+          "name": "a",
+          "artist": "Artist",
+          "album": "Album",
+          "durationSecs": 1,
+          "imageUrl": null,
+          "albumUri": null,
+          "inLibrary": false
+        }
+      ],
+      "total": 3,
+      "nextOffset": 1
+    }
+  },
+  "more": {
+    "artists": {
+      "items": [
+        {
+          "id": "b",
+          "name": "Duplicate",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        },
+        {
+          "id": "c",
+          "name": "c",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        }
+      ],
+      "total": 4,
+      "nextOffset": null
+    },
+    "albums": {
+      "items": [
+        {
+          "uri": "spotify:album:b",
+          "name": "b",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        },
+        {
+          "uri": "spotify:album:c",
+          "name": "c",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        }
+      ],
+      "total": 3,
+      "nextOffset": null
+    },
+    "tracks": {
+      "items": [
+        {
+          "uri": "spotify:track:c",
+          "name": "c",
+          "artist": "Artist",
+          "album": "Album",
+          "durationSecs": 1,
+          "imageUrl": null,
+          "albumUri": null,
+          "inLibrary": false
+        }
+      ],
+      "total": 3,
+      "nextOffset": null
+    }
+  },
+  "expected": {
+    "artists": {
+      "items": [
+        {
+          "id": "a",
+          "name": "a",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        },
+        {
+          "id": "b",
+          "name": "b",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        },
+        {
+          "id": "c",
+          "name": "c",
+          "genre": null,
+          "followers": null,
+          "imageUrl": null
+        }
+      ],
+      "total": 4,
+      "nextOffset": null
+    },
+    "albums": {
+      "items": [
+        {
+          "uri": "spotify:album:a",
+          "name": "a",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        },
+        {
+          "uri": "spotify:album:b",
+          "name": "b",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        },
+        {
+          "uri": "spotify:album:c",
+          "name": "c",
+          "artist": "Artist",
+          "year": null,
+          "imageUrl": null,
+          "albumType": null,
+          "trackCount": 1,
+          "inLibrary": false
+        }
+      ],
+      "total": 3,
+      "nextOffset": null
+    },
+    "tracks": {
+      "items": [
+        {
+          "uri": "spotify:track:a",
+          "name": "a",
+          "artist": "Artist",
+          "album": "Album",
+          "durationSecs": 1,
+          "imageUrl": null,
+          "albumUri": null,
+          "inLibrary": false
+        }
+      ],
+      "total": 3,
+      "nextOffset": 1
+    }
+  }
+}

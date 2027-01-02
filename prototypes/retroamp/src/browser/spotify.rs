@@ -17,8 +17,8 @@ use crate::{
 use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    SearchGroup, SearchResults, Services, SettingsPatch, TrackRef, UserMessage, SPOTIFY_APPS_PAGE,
-    SPOTIFY_REDIRECT_URI,
+    SearchResults, Services, SettingsPatch, SpotifySearch, TrackRef, UserMessage,
+    SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -66,8 +66,7 @@ const ALBUM: &[Column] = &[
 
 /// What a search found so far.
 struct Found {
-    query: String,
-    results: SearchResults,
+    search: SpotifySearch,
     active: Pane,
     artists: Rows,
     albums: Rows,
@@ -199,9 +198,9 @@ impl Spotify {
             (Pane::Tracks, Some(Page::Album(album)), _) => {
                 album.view.as_ref().map_or(0, |view| view.tracks.len())
             }
-            (Pane::Artists, None, Some(found)) => found.results.artists.items.len(),
-            (Pane::Albums, None, Some(found)) => found.results.albums.items.len(),
-            (Pane::Tracks, None, Some(found)) => found.results.tracks.items.len(),
+            (Pane::Artists, None, Some(found)) => found.search.results().artists.items.len(),
+            (Pane::Albums, None, Some(found)) => found.search.results().albums.items.len(),
+            (Pane::Tracks, None, Some(found)) => found.search.results().tracks.items.len(),
             _ => 0,
         }
     }
@@ -296,7 +295,7 @@ impl Spotify {
         }
         let found = self.found.as_ref().filter(|_| self.pages.is_empty())?;
         let row = found.artists.selected?;
-        let artist = found.results.artists.items.get(row)?;
+        let artist = found.search.results().artists.items.get(row)?;
         Some((artist.id.clone(), artist.name.clone()))
     }
 
@@ -306,7 +305,7 @@ impl Spotify {
         match (self.pages.last(), &self.found) {
             (Some(Page::Artist(artist)), _) => artist.albums.get(row),
             (None, Some(found)) if found.active == Pane::Albums => {
-                found.results.albums.items.get(row)
+                found.search.results().albums.items.get(row)
             }
             _ => None,
         }
@@ -329,7 +328,7 @@ impl Spotify {
                 })
             }
             (None, Some(found)) if found.active == Pane::Tracks => {
-                let track = found.results.tracks.items.get(row)?;
+                let track = found.search.results().tracks.items.get(row)?;
                 Some(About {
                     id: None,
                     uri: track.uri.clone(),
@@ -360,9 +359,9 @@ impl Spotify {
         match (self.pages.last(), &self.found) {
             (Some(Page::Artist(artist)), _) => artist.next,
             (None, Some(found)) => match found.active {
-                Pane::Artists => found.results.artists.next_offset,
-                Pane::Albums => found.results.albums.next_offset,
-                _ => found.results.tracks.next_offset,
+                Pane::Artists => found.search.results().artists.next_offset,
+                Pane::Albums => found.search.results().albums.next_offset,
+                _ => found.search.results().tracks.next_offset,
             },
             _ => None,
         }
@@ -393,9 +392,9 @@ impl Spotify {
         } else if let (true, Some(found), Some(row)) = (self.pages.is_empty(), &self.found, row) {
             if found.active == Pane::Artists {
                 choices.push(choice(Action::Open, t!("open-artist-button")));
-                let artist = found.results.artists.items.get(row);
+                let artist = found.search.results().artists.items.get(row);
                 choices.extend(artist.map(|artist| self.follow_choice(&artist.id)));
-            } else if let Some(track) = found.results.tracks.items.get(row) {
+            } else if let Some(track) = found.search.results().tracks.items.get(row) {
                 choices.push(choice(Action::Play, t!("play-button")));
                 choices.push(choice(Action::Add, t!("add-button")));
                 if !track.in_library {
@@ -429,7 +428,7 @@ impl Spotify {
             },
             (Some(Page::Album(album)), _) if album.view.is_none() => t!("loading"),
             (None, Some(found)) => {
-                let results = &found.results;
+                let results = found.search.results();
                 match found.active {
                     Pane::Artists => {
                         let (shown, all) = (results.artists.items.len(), results.artists.total);
@@ -510,16 +509,16 @@ impl Spotify {
                 (cells, color)
             }
             (Pane::Artists, None, Some(found)) => {
-                let artist = found.results.artists.items.get(row)?;
+                let artist = found.search.results().artists.items.get(row)?;
                 (vec![cell(artist.name.clone())], art::AMBER)
             }
             (Pane::Albums, None, Some(found)) => {
-                let release = found.results.albums.items.get(row)?;
+                let release = found.search.results().albums.items.get(row)?;
                 let (name, _, year) = album(release);
                 (vec![name, year], mine(release.in_library))
             }
             (Pane::Tracks, None, Some(found)) => {
-                let track = found.results.tracks.items.get(row)?;
+                let track = found.search.results().tracks.items.get(row)?;
                 let cells = vec![
                     cell(track.name.clone()),
                     cell(track.artist.clone()),
@@ -544,7 +543,7 @@ impl Spotify {
             Page::Album(_) => None,
         });
         let followed = artist.and_then(|id| self.following.iter().position(|to| to.id == *id));
-        let query = self.found.as_ref().map(|found| &found.query);
+        let query = self.found.as_ref().map(|found| found.search.query());
         self.side.selected = match (followed, query) {
             (Some(row), _) => Some(self.searches.len() + 2 + row),
             (None, Some(query)) => {
@@ -570,13 +569,14 @@ impl Spotify {
     }
 
     fn mark_album(&mut self, uri: &str, saved: bool) {
-        let found = self.found.iter_mut();
-        let found = found.flat_map(|found| &mut found.results.albums.items);
+        if let Some(found) = &mut self.found {
+            found.search.mark_album(uri, saved);
+        }
         let artists = self.pages.iter_mut().filter_map(|page| match page {
             Page::Artist(artist) => Some(&mut artist.albums),
             Page::Album(_) => None,
         });
-        for album in found.chain(artists.flatten()) {
+        for album in artists.flatten() {
             if album.uri == uri {
                 album.in_library = saved;
             }
@@ -584,20 +584,9 @@ impl Spotify {
     }
 
     fn mark_track(&mut self, uri: &str, saved: bool) {
-        let found = self.found.iter_mut();
-        for track in found.flat_map(|found| &mut found.results.tracks.items) {
-            if track.uri == uri {
-                track.in_library = saved;
-            }
+        if let Some(found) = &mut self.found {
+            found.search.mark_track(uri, saved);
         }
-    }
-}
-
-/// Adds the next part of a list. The lists of a search have the same offsets.
-fn extend<T>(all: &mut SearchGroup<T>, more: SearchGroup<T>, offset: u32) {
-    if all.next_offset == Some(offset) {
-        all.items.extend(more.items);
-        all.next_offset = more.next_offset;
     }
 }
 
@@ -657,6 +646,7 @@ impl Browser {
             // Another account has other results.
             spotify.following = Arc::new([]);
             spotify.found = None;
+            spotify.searches.clear();
             spotify.pages.clear();
             spotify.searching = None;
         }
@@ -763,18 +753,17 @@ impl Browser {
         }
         let rows = |pane| super::rows(spotify.area(pane));
         let mut found = Found {
-            query,
             active: match (&results.artists.items[..], &results.tracks.items[..]) {
                 ([_, ..], _) => Pane::Artists,
                 (_, [_, ..]) => Pane::Tracks,
                 _ => Pane::Albums,
             },
-            results,
+            search: SpotifySearch::new(query, results),
             artists: rows(Pane::Artists),
             albums: rows(Pane::Albums),
             tracks: rows(Pane::Tracks),
         };
-        if !found.results.artists.items.is_empty() {
+        if !found.search.results().artists.items.is_empty() {
             found.artists.selected = Some(0);
         }
         spotify.found = Some(found);
@@ -796,23 +785,18 @@ impl Browser {
         let Some(found) = &self.spotify.found else {
             return;
         };
-        let query = found.query.clone();
-        let work = move |on: Arc<Services>| async move { on.search_spotify(&query, offset).await };
+        let Some(request) = found.search.page(offset) else {
+            return;
+        };
+        let work = move |on: Arc<Services>| async move {
+            on.search_spotify(request.query(), request.offset())
+                .await
+                .map(|page| (request, page))
+        };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| {
             this.spotify.searching = None;
             match (result, &mut this.spotify.found) {
-                (
-                    Ok(SearchResults {
-                        artists,
-                        albums,
-                        tracks,
-                    }),
-                    Some(found),
-                ) => {
-                    extend(&mut found.results.artists, artists, offset);
-                    extend(&mut found.results.albums, albums, offset);
-                    extend(&mut found.results.tracks, tracks, offset);
-                }
+                (Ok((request, page)), Some(found)) => found.search.receive(request, page),
                 (Err(error), _) => this.say(words(error), cx),
                 _ => {}
             }
@@ -826,7 +810,7 @@ impl Browser {
         if (1..=searches).contains(&row) {
             let query = self.spotify.searches[row - 1].clone();
             let same = self.spotify.found.as_ref();
-            if same.is_some_and(|found| found.query == query) {
+            if same.is_some_and(|found| found.search.query() == query) {
                 self.spotify.pages.clear();
                 self.spotify.select_side();
                 return cx.notify();
@@ -1024,14 +1008,14 @@ impl Browser {
                     (uris.collect(), saved)
                 }
                 (None, Some(found)) if found.active == Pane::Artists => {
-                    let artist = found.results.artists.items.get(row).cloned();
+                    let artist = found.search.results().artists.items.get(row).cloned();
                     if let (Action::Open, Some(artist)) = (action, artist) {
                         self.open_artist(artist, cx);
                     }
                     return;
                 }
                 (None, Some(found)) => {
-                    let tracks = &found.results.tracks.items;
+                    let tracks = &found.search.results().tracks.items;
                     if let (Action::Open, Some(track)) = (action, tracks.get(row).cloned()) {
                         if let Some(uri) = track.album_uri {
                             self.open_album(uri, track.alb, track.image_url, cx);
@@ -1371,7 +1355,7 @@ impl Browser {
     }
 
     pub fn path(&self) -> String {
-        let query = self.spotify.found.iter().map(|found| found.query.as_str());
+        let query = self.spotify.found.iter().map(|found| found.search.query());
         let pages = self.spotify.pages.iter().map(|page| match page {
             Page::Artist(artist) => artist.name.as_str(),
             Page::Album(album) => album.name.as_str(),
