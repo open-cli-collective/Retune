@@ -249,11 +249,37 @@ impl Application {
                 .unwrap_or_default()
                 .trim()
                 .is_empty();
-        if everything && keep.is_none() && request.sort.needed().is_none() {
+        if everything {
+            // A full-source sort already returns source rows. Stay in those
+            // coordinates through the optional activity filter and playback.
+            let position = |row| index.storage_position(row).expect("row of this source");
+            let ordered = request.sort.needed().map(|sort| {
+                indexes.ranks.order_library(
+                    library,
+                    (0..index.source_len()).map(position),
+                    sort,
+                    &retune_core::browse::Selection::default(),
+                )
+            });
+            let order = if ordered.is_none() && keep.is_none() {
+                None
+            } else {
+                let row = |i| ordered.as_ref().map_or(i, |order| order[i] as usize);
+                let accepted = |&i: &usize| {
+                    keep.is_none_or(|keep| {
+                        let track = &library.tracks()[position(i)];
+                        keep(&TrackView::from_track(
+                            track,
+                            library.effective_rating(track),
+                        ))
+                    })
+                };
+                Some((0..index.source_len()).map(row).filter(accepted).collect())
+            };
             return Ok(LibraryPlan {
                 revision,
                 source: indexes.navigation,
-                order: None,
+                order,
             });
         }
         let reply = self.inspect(snapshot, request, filters);

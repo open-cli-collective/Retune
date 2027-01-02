@@ -17,21 +17,10 @@ use crate::{
 use chrono::{DateTime, Local};
 use gpui::{div, prelude::*, Context, Div, Entity, Task, Window};
 use retune_app::api::{
-    PlaylistListView, Services, Song, SongGroups, SongList, SongSelection, Sort, SortColumn,
-    TrackFilter, UNCATEGORIZED,
+    PlaylistListView, Services, Song, SongBrowser, SongFacet, SongFocus, SongQuery,
+    SongView as View, SortColumn, UNCATEGORIZED,
 };
 use std::sync::Arc;
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum View {
-    All,
-    Added,
-    Played,
-    Most,
-    Rated,
-    Never,
-    Playlist(String),
-}
 
 const VIEWS: [View; 6] = [
     View::All,
@@ -42,59 +31,25 @@ const VIEWS: [View; 6] = [
     View::Never,
 ];
 
-impl View {
-    /// A playlist has a name of its own.
-    fn name(&self) -> String {
-        match self {
-            Self::All => t!("all-music"),
-            Self::Added => t!("view-added"),
-            Self::Played => t!("view-played"),
-            Self::Most => t!("view-most"),
-            Self::Rated => t!("view-rated"),
-            Self::Never => t!("view-never"),
-            Self::Playlist(_) => String::new(),
-        }
-    }
-
-    fn filter(&self) -> TrackFilter {
-        TrackFilter {
-            played: match self {
-                Self::Played | Self::Most => Some(true),
-                Self::Never => Some(false),
-                _ => None,
-            },
-            rated: (*self == Self::Rated).then_some(true),
-            ..Default::default()
-        }
-    }
-
-    fn sort(&self) -> Sort {
-        let column = match self {
-            Self::Added => Some(SortColumn::Added),
-            Self::Played => Some(SortColumn::LastPlayed),
-            Self::Most => Some(SortColumn::Plays),
-            Self::Rated => Some(SortColumn::Rating),
-            _ => None,
-        };
-        Sort {
-            column,
-            desc: column.is_some(),
-        }
+fn view_name(view: &View) -> String {
+    match view {
+        View::All => t!("all-music"),
+        View::Added => t!("view-added"),
+        View::Played => t!("view-played"),
+        View::Most => t!("view-most"),
+        View::Rated => t!("view-rated"),
+        View::Never => t!("view-never"),
+        View::Playlist(_) => String::new(),
     }
 }
 
 pub struct Mine {
     pub search: Entity<Field>,
-    view: View,
-    sort: Sort,
     playlists: Vec<PlaylistListView>,
-    songs: SongList,
-    refreshing: bool,
+    browser: SongBrowser,
     #[cfg(test)]
     simulated: std::collections::HashMap<usize, (u32, u8, u64)>,
     pub shown: Shown,
-    selection: SongSelection,
-    groups: SongGroups,
     pub active: Pane,
     extra: Extra,
     side: Rows,
@@ -111,16 +66,11 @@ impl Mine {
     pub fn new(shown: Shown, cx: &mut Context<Browser>) -> Self {
         let mut this = Self {
             search: cx.new(|cx| Field::new(String::new(), art::GREEN, cx)),
-            view: View::All,
-            sort: Sort::default(),
             playlists: vec![],
-            songs: SongList::default(),
-            refreshing: false,
+            browser: SongBrowser::default(),
             #[cfg(test)]
             simulated: Default::default(),
             shown,
-            selection: SongSelection::default(),
-            groups: SongGroups::default(),
             active: Pane::Tracks,
             extra: Extra::default(),
             side: Rows::new(0, SIDE_ROW),
@@ -149,9 +99,7 @@ impl Mine {
     pub fn lists_changed(&mut self) {
         let on = |pane| self.shown.lists().contains(&pane);
         let [genres, artists, albums] = [Pane::Genres, Pane::Artists, Pane::Albums].map(on);
-        self.selection.genre.take_if(|_| !genres);
-        self.selection.artist.take_if(|_| !artists);
-        self.selection.album.take_if(|_| !albums);
+        self.browser.visible_facets(genres, artists, albums);
         if self.active != Pane::Tracks && !on(self.active) {
             self.active = Pane::Tracks;
         }
@@ -189,48 +137,25 @@ impl Mine {
     pub fn len(&self, pane: Pane) -> usize {
         match pane {
             Pane::Side => VIEWS.len() + 2 + self.playlists.len(),
-            Pane::Genres => self.groups.genres.len() + 1,
-            Pane::Artists => self.groups.artists.len() + 1,
-            Pane::Albums => self.groups.albums.len() + 1,
-            Pane::Tracks => self.groups.rows.len(),
+            Pane::Genres => self.browser.groups().genres.len() + 1,
+            Pane::Artists => self.browser.groups().artists.len() + 1,
+            Pane::Albums => self.browser.groups().albums.len() + 1,
+            Pane::Tracks => self.browser.groups().rows.len(),
         }
     }
 
-    /// Works out the lists again, and keeps what was selected in them.
-    fn arrange(&mut self, query: &str, ignore_the: bool) {
-        let selected = self
-            .track_rows
-            .selected
-            .and_then(|row| self.groups.rows.get(row).copied());
-        self.groups =
-            self.songs
-                .groups(&mut self.selection, query, self.shown.genres(), ignore_the);
+    fn apply_focus(&mut self, focus: SongFocus) {
         let place = |i: Option<usize>| Some(i.map_or(0, |i| i + 1));
-        self.genre_rows.selected = place(
-            self.groups
-                .genres
-                .iter()
-                .position(|name| Some(name) == self.selection.genre.as_ref()),
-        );
-        self.artist_rows.selected = place(
-            self.groups
-                .artists
-                .iter()
-                .position(|(name, _)| Some(name) == self.selection.artist.as_ref()),
-        );
-        self.album_rows.selected = place(
-            self.groups
-                .albums
-                .iter()
-                .position(|(name, _)| Some(name) == self.selection.album.as_ref()),
-        );
-        self.track_rows.selected = selected.and_then(|at| self.groups.rows.binary_search(&at).ok());
+        self.genre_rows.selected = place(focus.genre);
+        self.artist_rows.selected = place(focus.artist);
+        self.album_rows.selected = place(focus.album);
+        self.track_rows.selected = focus.track;
     }
 
     #[cfg(test)]
     pub(super) fn test_rating(&self, id: u64) -> Option<u8> {
-        (0..self.songs.len())
-            .find_map(|i| self.songs.get(i).filter(|song| song.id == Some(id)))
+        (0..self.browser.groups().rows.len())
+            .find_map(|i| self.browser.song(i).filter(|song| song.id == Some(id)))
             .map(|s| s.stars)
     }
 
@@ -240,8 +165,9 @@ impl Mine {
     }
 
     fn song(&self, row: usize) -> Option<Song<'_>> {
-        let at = *self.groups.rows.get(row)?;
-        let song = self.songs.get(at)?;
+        let song = self.browser.song(row)?;
+        #[cfg(test)]
+        let at = self.browser.groups().rows[row];
         #[cfg(test)]
         if let Some(&(plays, stars, last)) = self.simulated.get(&at) {
             return Some(Song {
@@ -266,14 +192,6 @@ impl Mine {
         })
     }
 
-    fn view_at(&self, row: usize) -> Option<View> {
-        if let Some(view) = row.checked_sub(1).and_then(|row| VIEWS.get(row)) {
-            return Some(view.clone());
-        }
-        let playlist = self.playlists.get(row.checked_sub(VIEWS.len() + 2)?)?;
-        Some(View::Playlist(playlist.id.clone()))
-    }
-
     pub fn row(&self, pane: Pane, row: usize, playing: Option<&str>) -> Option<Row> {
         let green = |cells| Row {
             cells,
@@ -285,7 +203,7 @@ impl Mine {
                 let (name, color) = if row == 0 {
                     (format!("▾ {}", t!("my-music")), art::GOLD)
                 } else if let Some(view) = VIEWS.get(row - 1) {
-                    (format!("  {}", view.name()), art::GREEN)
+                    (format!("  {}", view_name(view)), art::GREEN)
                 } else if row == VIEWS.len() + 1 {
                     (format!("▾ {}", t!("playlists")), art::GOLD)
                 } else {
@@ -303,15 +221,8 @@ impl Mine {
             }
             Pane::Genres => {
                 let name = match row.checked_sub(1) {
-                    None => {
-                        let named = self
-                            .groups
-                            .genres
-                            .iter()
-                            .filter(|name| *name != UNCATEGORIZED);
-                        t!("all-genres", count = named.count()).into()
-                    }
-                    Some(row) => match self.groups.genres.get(row)?.as_str() {
+                    None => t!("all-genres", count = self.browser.groups().named_genres).into(),
+                    Some(row) => match self.browser.groups().genres.get(row)?.as_str() {
                         UNCATEGORIZED => often.no_genre.clone(),
                         name => name.to_owned().into(),
                     },
@@ -320,12 +231,12 @@ impl Mine {
             }
             Pane::Artists => match row.checked_sub(1) {
                 None => {
-                    let all: usize = self.groups.artists.iter().map(|(_, count)| count).sum();
-                    let name = t!("all-artists", count = self.groups.artists.len());
+                    let all = self.browser.groups().artist_tracks;
+                    let name = t!("all-artists", count = self.browser.groups().artists.len());
                     green(vec![cell(name), cell(all.to_string())])
                 }
                 Some(row) => {
-                    let (name, tracks) = self.groups.artists.get(row)?;
+                    let (name, tracks) = self.browser.groups().artists.get(row)?;
                     green(vec![
                         cell(often.name_or_unknown(name)),
                         cell(tracks.to_string()),
@@ -334,11 +245,11 @@ impl Mine {
             },
             Pane::Albums => match row.checked_sub(1) {
                 None => {
-                    let name = t!("all-albums", count = self.groups.albums.len());
+                    let name = t!("all-albums", count = self.browser.groups().albums.len());
                     green(vec![cell(name), cell("")])
                 }
                 Some(row) => {
-                    let (name, year) = self.groups.albums.get(row)?;
+                    let (name, year) = self.browser.groups().albums.get(row)?;
                     let year = year.clone().unwrap_or_default();
                     green(vec![cell(often.name_or_unknown(name)), cell(year)])
                 }
@@ -391,9 +302,9 @@ impl Mine {
     }
 
     pub fn info(&self) -> String {
-        match (self.loaded, self.groups.rows.len()) {
+        match (self.loaded, self.browser.groups().rows.len()) {
             (false, _) => t!("loading"),
-            (true, count) => tracks(count, self.groups.secs),
+            (true, count) => tracks(count, self.browser.groups().secs),
         }
     }
 }
@@ -421,90 +332,79 @@ impl Browser {
 
     fn select_view(&mut self) {
         let mine = &mut self.mine;
-        let rows = 0..mine.len(Pane::Side);
-        mine.side.selected = rows
-            .into_iter()
-            .find(|&row| mine.view_at(row).as_ref() == Some(&mine.view));
+        mine.side.selected = match mine.browser.view() {
+            View::Playlist(_) => mine
+                .browser
+                .playlist_position(&mine.playlists)
+                .map(|at| at + VIEWS.len() + 2),
+            view => VIEWS.iter().position(|v| v == view).map(|at| at + 1),
+        };
     }
 
     pub(super) fn library_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.mine.refreshing {
-            if let Some(changed) = self.mine.songs.refresh(&self.services) {
-                if changed {
-                    cx.notify();
-                }
-                return;
-            }
+        match self.mine.browser.refresh(&self.services) {
+            Some(true) => cx.notify(),
+            Some(false) => {}
+            None => self.read_songs(cx),
         }
-        self.read_songs(cx);
     }
 
     pub fn read_songs(&mut self, cx: &mut Context<Self>) {
-        self.mine.refreshing = true;
-        let (view, sort) = (self.mine.view.clone(), self.mine.sort);
-        let work = move |on: Arc<Services>| async move {
-            let songs = match view {
-                View::Playlist(id) => on.playlist_songs(id, sort).await,
-                _ => on.library_songs(view.filter(), sort).await,
-            }?;
-            songs.prepare_search().await
-        };
-        let then = |this: &mut Self, result, cx: &mut Context<Self>| {
-            this.mine.loaded = true;
+        let read = self.mine.browser.begin_read();
+        let work = move |on: Arc<Services>| async move { Ok(read.load(&on).await) };
+        let then = |this: &mut Self,
+                    result: Result<_, retune_app::api::UserMessage>,
+                    cx: &mut Context<Self>| {
+            let mine = &mut this.mine;
+            let query = SongQuery {
+                text: mine.search.read(cx).text(),
+                search_genre: mine.shown.genres(),
+                ignore_leading_the: this.services.settings().ignore_leading_the,
+            };
+            let result = result
+                .and_then(|reply| mine.browser.finish(reply, query, mine.track_rows.selected));
             match result {
-                Ok(songs) => {
-                    this.mine.refreshing = false;
+                Ok(None) => return,
+                Ok(Some(focus)) => {
                     #[cfg(test)]
-                    this.mine.simulated.clear();
-                    // Rows hold places in the old songs until they are arranged.
-                    let track = this.mine.track_rows.selected;
-                    let uri = track
-                        .and_then(|row| this.mine.groups.rows.get(row))
-                        .and_then(|&at| this.mine.songs.uri(at))
-                        .map(str::to_owned);
-                    this.mine.songs = songs;
-                    this.mine.groups.rows.clear();
-                    this.filter(cx);
-                    this.mine.track_rows.selected = uri.and_then(|uri| {
-                        let mut found = this.mine.groups.rows.iter();
-                        found.position(|&at| this.mine.songs.uri(at) == Some(uri.as_str()))
-                    });
+                    mine.simulated.clear();
+                    mine.apply_focus(focus);
                 }
                 Err(error) => this.say(words(error), cx),
             }
+            this.mine.loaded = true;
         };
         self.mine.reading = Some(self.ask(work, then, cx));
     }
 
     pub fn filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.mine.search.read(cx).text().to_owned();
-        let ignore_the = self.services.settings().ignore_leading_the;
-        self.mine.arrange(&query, ignore_the);
+        let mine = &mut self.mine;
+        let query = SongQuery {
+            text: mine.search.read(cx).text(),
+            search_genre: mine.shown.genres(),
+            ignore_leading_the: self.services.settings().ignore_leading_the,
+        };
+        let focus = mine.browser.filter(query, mine.track_rows.selected);
+        mine.apply_focus(focus);
         cx.notify();
     }
 
     pub fn choose_view(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(view) = self.mine.view_at(row) else {
-            return;
-        };
-        let shared = |list: &PlaylistListView| list.items_available;
-        let list = row.checked_sub(VIEWS.len() + 2);
-        if list.is_some_and(|row| !self.mine.playlists.get(row).is_some_and(shared)) {
-            return self.say(t!("playlist-not-shared"), cx);
-        }
         let mine = &mut self.mine;
-        mine.sort = view.sort();
-        mine.view = view;
-        (
-            mine.selection.genre,
-            mine.selection.artist,
-            mine.selection.album,
-        ) = (None, None, None);
+        if let Some(view) = row.checked_sub(1).and_then(|i| VIEWS.get(i)) {
+            mine.browser.navigate(view.clone());
+        } else if let Some(list) = row
+            .checked_sub(VIEWS.len() + 2)
+            .and_then(|i| mine.playlists.get(i))
+        {
+            if !mine.browser.choose_playlist(list) {
+                return self.say(t!("playlist-not-shared"), cx);
+            }
+        } else {
+            return;
+        }
         mine.loaded = false;
-        // Nothing of the last view may play as if it were this one.
-        mine.groups.rows.clear();
-        mine.songs = SongList::default();
-        mine.arrange("", false);
+        mine.apply_focus(SongFocus::default());
         mine.active = Pane::Tracks;
         mine.track_rows.selected = None;
         for pane in [Pane::Genres, Pane::Artists, Pane::Albums, Pane::Tracks] {
@@ -522,20 +422,16 @@ impl Browser {
         match pane {
             Pane::Side | Pane::Tracks => return,
             Pane::Genres => {
-                mine.selection.genre = at.and_then(|row| mine.groups.genres.get(row).cloned());
-                (mine.selection.artist, mine.selection.album) = (None, None);
+                mine.browser.select(SongFacet::Genre, at);
                 mine.artist_rows.set_top(0, 0);
                 mine.album_rows.set_top(0, 0);
             }
             Pane::Artists => {
-                let artist = at.and_then(|row| mine.groups.artists.get(row));
-                mine.selection.artist = artist.map(|(name, _)| name.clone());
-                mine.selection.album = None;
+                mine.browser.select(SongFacet::Artist, at);
                 mine.album_rows.set_top(0, 0);
             }
             Pane::Albums => {
-                let album = at.and_then(|row| mine.groups.albums.get(row));
-                mine.selection.album = album.map(|(name, _)| name.clone());
+                mine.browser.select(SongFacet::Album, at);
             }
         }
         mine.track_rows.selected = None;
@@ -562,19 +458,7 @@ impl Browser {
             Heading::LastPlayed => Some(SortColumn::LastPlayed),
             _ => None,
         };
-        let sort = &mut self.mine.sort;
-        // Most played first is what someone looks for, but names start at A.
-        use SortColumn::{Album, Artist, Disc, Genre, Kind, Name, Track};
-        let up = matches!(
-            column,
-            None | Some(Name | Artist | Album | Genre | Kind | Track | Disc)
-        );
-        let first = !up;
-        sort.desc = match sort.column == column {
-            true => !sort.desc && column.is_some(),
-            false => first,
-        };
-        sort.column = column;
+        self.mine.browser.sort_by(column);
         self.read_songs(cx);
     }
 
@@ -588,15 +472,8 @@ impl Browser {
             Pane::Tracks => mine.track_rows.selected,
             _ => None,
         };
-        let all = || {
-            let songs = mine
-                .groups
-                .rows
-                .iter()
-                .map(|&at| mine.songs.reference(at).expect("selected row"));
-            songs.collect::<Vec<_>>()
-        };
-        if mine.groups.rows.is_empty() {
+        let all = || mine.browser.references();
+        if mine.browser.groups().rows.is_empty() {
             return;
         }
         match action {

@@ -1,7 +1,9 @@
 //! A native client borrows display fields from one list, even for a playlist
 //! that mixes repeated library tracks and external recordings.
+mod navigation;
 use super::{Services, Sort, Track, TrackFilter, TrackList, TrackRef, UserMessage};
 use crate::api::MessageCode;
+pub use navigation::{SongBrowser, SongFacet, SongFocus, SongQuery, SongRead, SongReply, SongView};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, OnceLock},
@@ -267,6 +269,8 @@ pub struct SongSelection {
 #[derive(Default)]
 pub struct SongGroups {
     pub genres: Vec<String>,
+    pub named_genres: usize,
+    pub artist_tracks: usize,
     pub artists: Vec<(String, usize)>,
     pub albums: Vec<(String, Option<String>)>,
     pub rows: Vec<usize>,
@@ -309,6 +313,8 @@ impl SongList {
                 selection.genre = None;
             }
         }
+        let named_genres = genres.len() - usize::from(genres.contains(retune_core::UNCATEGORIZED));
+        let artist_tracks = rows.len();
         let mut genres: Vec<_> = genres.into_iter().map(str::to_owned).collect();
         genres.sort_by_cached_key(|name| (name != retune_core::UNCATEGORIZED, name.to_lowercase()));
         let mut artists = HashMap::<&str, usize>::new();
@@ -364,6 +370,8 @@ impl SongList {
         });
         let secs = rows.iter().map(|&i| song(i).secs).sum();
         SongGroups {
+            named_genres,
+            artist_tracks,
             genres,
             artists,
             albums,

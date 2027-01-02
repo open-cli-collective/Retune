@@ -800,3 +800,23 @@ builds it on demand. Retroamp calls `prepare_search` during loading to build
 the text on the blocking pool. Activity refreshes reuse that buffer. Play
 and selection restoration look up IDs and URIs directly, without resolving
 album ratings.
+
+Each native `SongBrowser` owns its source, order, pane choices and grouped
+results. Navigate clears the old rows immediately. The most recent
+`begin_read` issues the only ticket accepted by `finish`. Late replies,
+including failures, cannot replace a newer list. A refresh while a read is
+pending requests another load. The host supplies the current query, which
+panes are enabled, and the focused track when finishing or filtering.
+The returned positions are zero-based. Reordering restores by URI and
+original position when available, then by URI. Labels, scrolling and the
+extra row for “All” belong to the window.
+
+For a complete native source without a query or facet restrictions, sorting
+returns source positions directly. Apply played and rating filters to those
+positions after sorting. This skips the facet projection and ID map. The
+source and its revision stay pinned for playback. Text and facet restrictions
+continue through the shared inspection path.
+
+A native sidebar resolves its current playlist by borrowed ID after each
+playlist refresh. Choosing an unavailable playlist leaves the current view
+intact. The frontend owns the section headings and their row offsets.
