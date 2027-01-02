@@ -688,3 +688,7 @@ serializes the work, including against importer writes. Only the leader runs
 the commit, playback cleanup and change notification. Waiters receive the same
 IDs or error. Losing the leader interrupts waiters without replaying a write
 that might already have reached Spotify. No completed result is cached.
+
+Retroamp retains one GPUI reply task per pending URI across page changes.
+Disconnect drops those callbacks independently of the service work. A
+successful reply updates matching rows before rereading album details.

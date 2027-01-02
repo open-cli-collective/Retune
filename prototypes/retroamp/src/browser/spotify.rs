@@ -19,10 +19,10 @@ use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::SearchResults;
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    Services, SettingsPatch, SpotifyHistory, SpotifyReleases, SpotifySearch, SpotifyTracks,
-    TrackRef, UserMessage, SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
+    Services, SettingsPatch, SpotifyHistory, SpotifyMembershipChange, SpotifyReleases,
+    SpotifySearch, SpotifyTracks, TrackRef, UserMessage, SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const SEARCH: Area = (140., 16., 196., 14.);
 const SEARCH_BUTTON: Area = (339., 16., 54., 14.);
@@ -143,6 +143,7 @@ pub struct Spotify {
     history: SpotifyHistory<Page>,
     searching: Option<Task<()>>,
     pub reading_following: Option<Task<()>>,
+    editing: HashMap<String, Task<()>>,
     reading_connection: Option<Task<()>>,
 }
 
@@ -169,6 +170,7 @@ impl Spotify {
             history: SpotifyHistory::default(),
             searching: None,
             reading_following: None,
+            editing: HashMap::new(),
             reading_connection: None,
         }
     }
@@ -400,7 +402,7 @@ impl Spotify {
             choices.push(choice(Action::Play, t!("play-button")));
             choices.push(choice(Action::Add, t!("add-button")));
             // Taking it out again is on its page, which knows exactly.
-            if !album.in_library {
+            if !album.in_library && !self.editing.contains_key(&album.uri) {
                 choices.push(choice(Action::Save, t!("save-album-button")));
             }
         } else if let (Some(Page::Album(album)), Some(row)) = (self.history.pages().last(), row) {
@@ -409,6 +411,11 @@ impl Spotify {
             let track = album
                 .view
                 .as_ref()
+                .filter(|view| {
+                    view.tracks
+                        .get(row)
+                        .is_some_and(|track| !self.editing.contains_key(&track.uri))
+                })
                 .and_then(|view| SpotifyTracks::Album(&view.tracks).save_target(row));
             choices.extend(track.map(|save| {
                 let label = match save {
@@ -427,9 +434,10 @@ impl Spotify {
             } else if let Some(track) = found.search.results().tracks.items.get(row) {
                 choices.push(choice(Action::Play, t!("play-button")));
                 choices.push(choice(Action::Add, t!("add-button")));
-                if SpotifyTracks::Search(&found.search.results().tracks.items)
-                    .save_target(row)
-                    .is_some()
+                if !self.editing.contains_key(&track.uri)
+                    && SpotifyTracks::Search(&found.search.results().tracks.items)
+                        .save_target(row)
+                        .is_some()
                 {
                     choices.push(choice(Action::Save, t!("save-track-button")));
                 }
@@ -627,6 +635,10 @@ impl Spotify {
         for page in self.history.pages_mut() {
             if let Page::Artist(artist) = page {
                 artist.releases.mark_album(uri, saved);
+            } else if let Page::Album(album) = page {
+                if let Some(view) = album.view.as_mut().filter(|view| view.uri == uri) {
+                    view.saved_album = saved;
+                }
             }
         }
     }
@@ -634,6 +646,18 @@ impl Spotify {
     fn mark_track(&mut self, uri: &str, saved: bool) {
         if let Some(found) = &mut self.found {
             found.search.mark_track(uri, saved);
+        }
+        for page in self.history.pages_mut() {
+            if let Page::Album(Album {
+                view: Some(view), ..
+            }) = page
+            {
+                for track in &mut view.tracks {
+                    if track.uri == uri {
+                        track.saved_individually = saved;
+                    }
+                }
+            }
         }
     }
 }
@@ -695,6 +719,7 @@ impl Browser {
             spotify.following = Arc::new([]);
             spotify.found = None;
             spotify.history.disconnect();
+            spotify.editing.clear();
             spotify.side.selected = None;
             spotify.search.update(cx, |field, cx| field.set("", cx));
             spotify.searching = None;
@@ -1124,27 +1149,12 @@ impl Browser {
     }
 
     fn save_track(&mut self, uri: String, save: bool, cx: &mut Context<Self>) {
-        let asked = uri.clone();
-        let work = move |on: Arc<Services>| async move {
-            match save {
-                true => on.save_spotify_tracks(vec![asked]).await.map(drop),
-                false => on.unsave_spotify_track(asked).await,
-            }
+        let edit = if save {
+            SpotifyMembershipChange::SaveTrack(uri)
+        } else {
+            SpotifyMembershipChange::RemoveTrack(uri)
         };
-        let then =
-            move |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
-                if let Err(error) = result {
-                    return this.say(words(error), cx);
-                }
-                this.spotify.mark_track(&uri, save);
-                this.reread_album(cx);
-                let how = match save {
-                    true => t!("says-track-saved"),
-                    false => t!("says-track-removed"),
-                };
-                this.say(how, cx);
-            };
-        self.ask(work, then, cx).detach();
+        self.change_membership(edit, cx);
     }
 
     fn save_album(
@@ -1155,27 +1165,48 @@ impl Browser {
         save: bool,
         cx: &mut Context<Self>,
     ) {
-        let asked = uri.clone();
+        let edit = if save {
+            SpotifyMembershipChange::SaveAlbum { uri, name, artist }
+        } else {
+            SpotifyMembershipChange::RemoveAlbum(uri)
+        };
+        self.change_membership(edit, cx);
+    }
+
+    fn change_membership(&mut self, edit: SpotifyMembershipChange, cx: &mut Context<Self>) {
+        if self.spotify.editing.contains_key(edit.uri()) {
+            return;
+        }
+        let key = edit.uri().to_owned();
+        let uri = key.clone();
+        let album = edit.is_album();
+        let save = edit.saved();
         let work = move |on: Arc<Services>| async move {
-            match save {
-                true => on.save_spotify_album(&asked, &name, &artist).await,
-                false => on.unsave_spotify_album(asked).await,
-            }
+            on.change_spotify_membership(edit).await.map(drop)
         };
         let then =
             move |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
+                this.spotify.editing.remove(&uri);
                 if let Err(error) = result {
                     return this.say(words(error), cx);
                 }
-                this.spotify.mark_album(&uri, save);
+                if album {
+                    this.spotify.mark_album(&uri, save);
+                } else {
+                    this.spotify.mark_track(&uri, save);
+                }
                 this.reread_album(cx);
-                let how = match save {
-                    true => t!("says-album-saved"),
-                    false => t!("says-album-removed"),
+                let how = match (album, save) {
+                    (true, true) => t!("says-album-saved"),
+                    (true, false) => t!("says-album-removed"),
+                    (false, true) => t!("says-track-saved"),
+                    (false, false) => t!("says-track-removed"),
                 };
                 this.say(how, cx);
             };
-        self.ask(work, then, cx).detach();
+        let task = self.ask(work, then, cx);
+        self.spotify.editing.insert(key, task);
+        cx.notify();
     }
 
     /// Which tracks are in the library depends on more than the one click.
@@ -1424,6 +1455,9 @@ impl Browser {
                 )
             }
             Page::Album(album) => {
+                if self.spotify.editing.contains_key(&album.uri) {
+                    return None;
+                }
                 let label = match album.view.as_ref()?.saved_album {
                     true => t!("remove-album-button"),
                     false => t!("save-album-button"),
@@ -1560,6 +1594,51 @@ mod tests {
                 browser.spotify.rows(Pane::Artists).unwrap().selected,
                 Some(1)
             );
+        });
+    }
+
+    #[test]
+    fn membership_buttons_wait_for_one_reply_and_disconnect_retires_it() {
+        use crate::{
+            browser::tests::{live, ML},
+            player::tests::Rig,
+        };
+        let mut rig = Rig::open();
+        rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+        rig.click(ML.0, ML.1);
+        let window = rig.open_library();
+        rig.see(window, |browser, cx| {
+            browser.forget_what_was_asked();
+            let uri = live(false).uri;
+            let page = Album::new(uri.clone(), String::new(), browser.spotify.page_area());
+            browser.spotify.history.open(Page::Album(page));
+            browser.show_album(&uri, live(false));
+            browser.save_page(cx);
+            browser.save_page(cx);
+            assert_eq!(browser.spotify.editing.len(), 1);
+            let track = live(false).tracks[0].uri.clone();
+            browser.save_track(track.clone(), true, cx);
+            assert_eq!(browser.spotify.editing.len(), 2);
+            browser.spotify.mark_track(&track, true);
+            browser.spotify.mark_album(&uri, true);
+            let view = browser
+                .spotify
+                .album_page(&uri)
+                .unwrap()
+                .view
+                .as_ref()
+                .unwrap();
+            assert!(view.saved_album && view.tracks[0].saved_individually);
+            browser.connection_changed(
+                ConnectionState {
+                    connected: false,
+                    needs_reauth: false,
+                    playback_authorized: false,
+                    missing_scopes: vec![],
+                },
+                cx,
+            );
+            assert!(browser.spotify.editing.is_empty());
         });
     }
 
