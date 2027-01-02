@@ -117,7 +117,9 @@ export const receiveSpotifySearchPage = (state: SpotifySearchState, group: Spoti
   const loading = new Set(state.loading)
   loading.delete(group)
   const errors = { ...state.errors }
-  delete errors[group]
+  for (const key of GROUPS) {
+    if (groups[key] !== state.groups[key]) delete errors[key]
+  }
   return { ...state, groups, loading, errors }
 }
 

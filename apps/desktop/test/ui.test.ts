@@ -1229,3 +1229,13 @@ test('a finished Spotify page still exposes rows beyond the All preview', () => 
   assert.equal(expanded.request, undefined)
   assert.equal(moreSpotifySearchLabel(expanded.state, 'artists'), undefined)
 })
+
+test('a sibling page clears errors only for groups whose cursor it satisfies', () => {
+  const start = replaceSpotifySearchResults(createSpotifySearchState('a'), pages.head)
+  const artists = failSpotifySearchGroup(expandSpotifySearchGroup(start, 'artists').state, 'artists', 'offline', start.generation)
+  const tracks = failSpotifySearchGroup(expandSpotifySearchGroup(artists, 'tracks').state, 'tracks', 'retry', start.generation)
+  const albums = expandSpotifySearchGroup(tracks, 'albums')
+  const recovered = receiveSpotifySearchPage(albums.state, 'albums', albums.request!.offset, pages.more, start.generation)
+  assert.deepEqual(recovered.errors, { tracks: 'retry' })
+  assert.equal(recovered.groups.artists.nextOffset, null)
+})
