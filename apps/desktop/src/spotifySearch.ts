@@ -1,13 +1,12 @@
 import { plural, t } from '@lingui/core/macro'
 import { formatNumber } from './formats.ts'
-import type { SearchAlbum, SearchArtist, SearchTrack, SpotifyResultGroupKey, SpotifyResults } from './types.ts'
+import type { SpotifyResultGroupKey, SpotifyResults } from './types.ts'
 
 export type SpotifySearchTab = 'all' | SpotifyResultGroupKey
 export type SpotifySearchGroups = { [K in SpotifyResultGroupKey]: SpotifyResults[K] }
 export type SpotifySearchState = {
   query: string
   tab: SpotifySearchTab
-  pages: ReadonlyMap<number, SpotifyResults>
   groups: SpotifySearchGroups
   visible: Record<SpotifyResultGroupKey, number>
   loading: ReadonlySet<SpotifyResultGroupKey>
@@ -33,38 +32,38 @@ export const spotifySearchVisibleCounts = (tab: SpotifySearchTab): Record<Spotif
   tracks: tab === 'tracks' ? 10 : 5,
 })
 
-const itemKey = (group: SpotifyResultGroupKey, item: SearchArtist | SearchAlbum | SearchTrack) =>
-  group === 'artists' ? (item as SearchArtist).id : (item as SearchAlbum | SearchTrack).uri
+type ResultGroup<T> = { items: T[]; total: number; nextOffset: number | null }
 
-function mergeGroupPages<K extends SpotifyResultGroupKey>(pages: ReadonlyMap<number, SpotifyResults>, group: K): SpotifyResults[K] {
-  const items: (SearchArtist | SearchAlbum | SearchTrack)[] = []
-  const seen = new Set<string>()
-  let total = 0
-  let nextOffset: number | null = null
-  for (const [, page] of [...pages.entries()].sort(([left], [right]) => left - right)) {
-    const current = page[group]
-    total = current.total
-    nextOffset = current.nextOffset
-    for (const item of current.items) {
-      if (seen.has(itemKey(group, item))) continue
-      seen.add(itemKey(group, item))
-      items.push(item)
-    }
+function mergeGroup<T extends { id: string } | { uri: string }>(current: ResultGroup<T> | undefined, page: ResultGroup<T>, offset: number): ResultGroup<T> {
+  if (current && current.nextOffset !== offset) return current
+  const identity = (item: T) => 'id' in item ? item.id : item.uri
+  const items = current ? [...current.items] : []
+  const seen = new Set(items.map(identity))
+  for (const item of page.items) {
+    const key = identity(item)
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push(item)
   }
-  return { items, total, nextOffset } as SpotifyResults[K]
+  return { items, total: page.total, nextOffset: page.nextOffset !== null && page.nextOffset > offset ? page.nextOffset : null }
 }
 
-const groupsFromPages = (pages: ReadonlyMap<number, SpotifyResults>): SpotifySearchGroups => ({
-  artists: mergeGroupPages(pages, 'artists'),
-  albums: mergeGroupPages(pages, 'albums'),
-  tracks: mergeGroupPages(pages, 'tracks'),
-})
+function mergePage(current: SpotifySearchGroups | undefined, page: SpotifyResults, offset: number): SpotifySearchGroups {
+  const artists = mergeGroup(current?.artists, page.artists, offset)
+  const albums = mergeGroup(current?.albums, page.albums, offset)
+  const tracks = mergeGroup(current?.tracks, page.tracks, offset)
+  if (current && current.artists === artists && current.albums === albums && current.tracks === tracks) return current
+  return { artists, albums, tracks }
+}
 
 export const createSpotifySearchState = (query: string): SpotifySearchState => ({
   query,
   tab: 'all',
-  pages: new Map(),
-  groups: groupsFromPages(new Map()),
+  groups: {
+    artists: { items: [], total: 0, nextOffset: null },
+    albums: { items: [], total: 0, nextOffset: null },
+    tracks: { items: [], total: 0, nextOffset: null },
+  },
   visible: spotifySearchVisibleCounts('all'),
   loading: new Set(),
   errors: {},
@@ -77,8 +76,7 @@ export const resetSpotifySearchQuery = (state: SpotifySearchState, query: string
 })
 
 export const replaceSpotifySearchResults = (state: SpotifySearchState, results: SpotifyResults): SpotifySearchState => {
-  const pages = new Map([[0, results]])
-  return { ...state, pages, groups: groupsFromPages(pages), loading: new Set(), errors: {} }
+  return { ...state, groups: mergePage(undefined, results, 0), loading: new Set(), errors: {} }
 }
 
 export const setSpotifySearchTab = (state: SpotifySearchState, tab: SpotifySearchTab): SpotifySearchState =>
@@ -115,13 +113,12 @@ export const retrySpotifySearchGroup = (state: SpotifySearchState, group: Spotif
 
 export const receiveSpotifySearchPage = (state: SpotifySearchState, group: SpotifyResultGroupKey, offset: number, page: SpotifyResults, generation: number): SpotifySearchState => {
   if (generation !== state.generation) return state
-  const pages = new Map(state.pages)
-  pages.set(offset, page)
+  const groups = mergePage(state.groups, page, offset)
   const loading = new Set(state.loading)
   loading.delete(group)
   const errors = { ...state.errors }
   delete errors[group]
-  return { ...state, pages, groups: groupsFromPages(pages), loading, errors }
+  return { ...state, groups, loading, errors }
 }
 
 export const failSpotifySearchGroup = (state: SpotifySearchState, group: SpotifyResultGroupKey, error: string, generation: number): SpotifySearchState => {
@@ -144,8 +141,9 @@ export const dismissSpotifySearchGroup = (state: SpotifySearchState, group: Spot
 }
 
 export const moreSpotifySearchLabel = (state: SpotifySearchState, group: SpotifyResultGroupKey) => {
-  const remaining = state.groups[group].total - Math.min(state.visible[group], state.groups[group].total)
-  if (remaining <= 0 || state.groups[group].nextOffset === null) return undefined
+  const { items, total, nextOffset } = state.groups[group]
+  const remaining = (nextOffset === null ? items.length : Math.max(items.length, total)) - state.visible[group]
+  if (remaining <= 0) return undefined
   const more = Math.min(10, remaining)
   return group === 'artists' ? plural(more, { one: 'View # more artist', other: 'View # more artists' })
     : group === 'albums' ? plural(more, { one: 'View # more album', other: 'View # more albums' })
