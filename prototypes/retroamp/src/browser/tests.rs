@@ -1437,3 +1437,35 @@ fn pictures_to_look_at() {
     save(&mut rig, window.into(), "3-spotify-artist");
     tasks::block_on(rig.services.shutdown());
 }
+
+#[test]
+fn filtering_keeps_the_second_playlist_occurrence_selected() {
+    let data = tempfile::tempdir().unwrap();
+    let playlists = serde_json::json!({"playlists":[{
+        "id":"mix","name":"Mix","owned":true,"snapshot_id":"one",
+        "tracks":["spotify:track:a","spotify:track:b","spotify:track:b"],
+        "spotify_tracks":[
+            {"uri":"spotify:track:a","name":"First","art":"Artist","alb":"Album","duration":30000},
+            {"uri":"spotify:track:b","name":"Repeat","art":"Artist","alb":"Album","duration":30000}
+        ]
+    }]});
+    std::fs::write(data.path().join("playlists.json"), playlists.to_string()).unwrap();
+    let mut rig = Rig::open_in(data);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.until(window, "playlist", |b, _| b.mine.len(Pane::Side) > 8);
+    rig.see(window, |b, cx| {
+        b.show(Tab::Library, cx);
+        b.choose_view(8, cx);
+    });
+    rig.until(window, "songs", |b, _| b.mine.len(Pane::Tracks) == 3);
+    rig.see(window, |b, _| {
+        b.mine.rows_mut(Pane::Tracks).selected = Some(2)
+    });
+    rig.click(200., 23.);
+    rig.type_in("repeat");
+    rig.see(window, |b, _| {
+        assert_eq!(titles(b), ["Repeat", "Repeat"]);
+        assert_eq!(b.mine.rows(Pane::Tracks).selected, Some(1));
+    });
+}
