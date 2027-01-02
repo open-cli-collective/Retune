@@ -193,21 +193,27 @@ impl Services {
 
     /// Reads the token store, which may ask the system credential store.
     pub async fn connection(&self) -> Result<ConnectionState, UserMessage> {
+        let _lease = self.spotify_session.connection_read().await;
+        self.read_connection_locked().await
+    }
+
+    async fn read_connection_locked(&self) -> Result<ConnectionState, UserMessage> {
         let token_store = Arc::clone(&self.token_store);
-        let revision = self.spotify_session.revision();
         let mut connection =
             crate::tasks::spawn_blocking(move || stored_connection_state(&token_store))
                 .await
                 .map_err(|error| error.to_string())??;
-        if revision != self.spotify_session.revision() {
-            return Err(MessageCode::SpotifyConnectionChanged.into());
-        }
-        connection.session_revision = revision;
+        connection.session_revision = self.spotify_session.published_revision();
         Ok(connection)
     }
 
     pub(super) async fn publish_connection(&self) -> Result<(), UserMessage> {
-        let connection = self.connection().await?;
+        let _lease = self.spotify_session.connection_read().await;
+        self.publish_snapshot(self.read_connection_locked().await?)
+    }
+
+    fn publish_snapshot(&self, mut connection: ConnectionState) -> Result<(), UserMessage> {
+        connection.session_revision = self.spotify_session.published_revision();
         let authorized = connection.connected && connection.playback_authorized;
         self.shadow_authorized
             .send_if_modified(|previous| std::mem::replace(previous, authorized) != authorized);
@@ -531,7 +537,7 @@ impl Services {
     }
 
     async fn finish_connection(
-        &self,
+        self: &Arc<Self>,
         attempt: &SpotifyOAuthAttempt<'_>,
         client_id: String,
     ) -> Result<(), UserMessage> {
@@ -580,18 +586,22 @@ impl Services {
             now.saturating_add(token.expires_in),
             granted_scopes,
         );
-        let token_store = Arc::clone(&self.token_store);
-        crate::tasks::spawn_blocking(move || token_store.save(&tokens))
-            .await
-            .map_err(|error| error.to_string())??;
-        self.spotify_session.publish_replacement(
-            &commit,
-            &client_id,
-            Arc::clone(&self.token_store),
-            Arc::clone(&self.spotify_catalog),
-        )?;
+        let services = Arc::clone(self);
+        // The credential worker retains the lease through publication if its caller goes away.
+        crate::tasks::spawn_blocking(move || -> Result<(), UserMessage> {
+            services.token_store.save(&tokens)?;
+            services.spotify_session.publish_replacement(
+                &commit,
+                &client_id,
+                Arc::clone(&services.token_store),
+                Arc::clone(&services.spotify_catalog),
+            )?;
+            services.publish_snapshot(ConnectionState::from_tokens(Some(tokens)))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        drop(membership);
         self.set_auto_connect(true).await?;
-        self.publish_connection().await?;
         Ok(())
     }
 
@@ -690,7 +700,7 @@ impl Services {
                 "The Spotify connection changed during playback authorization. Try again.",
             ));
         }
-        self.publish_connection().await?;
+        self.publish_snapshot(ConnectionState::from_tokens(Some(tokens)))?;
         let claim = self.playback.take_retry(true, true);
         drop(_membership_guard);
         drop(_commit);
@@ -699,8 +709,9 @@ impl Services {
         Ok(())
     }
 
-    pub async fn disconnect_spotify(&self) -> Result<(), UserMessage> {
+    pub async fn disconnect_spotify(self: &Arc<Self>) -> Result<(), UserMessage> {
         self.spotify_session.invalidate().await;
+        let revision = self.spotify_session.revision();
         self.sync_orchestrator.cancel_retry();
         let client = self.provider().ok();
         let (stopped, intent) = self.playback.clear(client.as_deref()).await?;
@@ -709,17 +720,20 @@ impl Services {
         self.abandon_start(intent, MessageCode::SpotifyDisconnected);
         self.playback.switch_to_connect().await;
         self.set_auto_connect(false).await?;
+        let commit = self.spotify_session.disconnect_commit(revision).await?;
         let mut membership = self.spotify_membership.lock().await;
-        membership
-            .replace(SpotifyLibraryState::default())
+        let commit = membership
+            .replace_owned(SpotifyLibraryState::default(), commit)
             .await
             .map_err(|error| error.to_string())?;
-        drop(membership);
-        let token_store = Arc::clone(&self.token_store);
-        crate::tasks::spawn_blocking(move || token_store.clear())
-            .await
-            .map_err(|error| error.to_string())??;
-        self.publish_connection().await?;
+        let services = Arc::clone(self);
+        crate::tasks::spawn_blocking(move || -> Result<(), UserMessage> {
+            services.token_store.clear()?;
+            services.spotify_session.publish_disconnect(&commit);
+            services.publish_snapshot(ConnectionState::from_tokens(None))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         told.map_err(Into::into)
     }
 }

@@ -732,3 +732,9 @@ individual membership only on the exact URI. A new or lost identity needs a
 fresh projection, as does saving or removing the displayed album. Keep
 `LibraryChanged` for catalog consumers and bulk saves. After a missed event,
 read a fresh snapshot. A view notification failure never retries a write.
+
+A preparation revision can be retired before credential persistence. The public
+revision advances only when the new grant or sign-out commits. Connection
+reads share the commit gate with credential writers. The worker performing
+the token write retains exclusive access through publication. Disconnect
+retires any interim artist entries again when the credential clear commits.

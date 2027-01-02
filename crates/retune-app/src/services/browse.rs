@@ -90,29 +90,26 @@ impl SpotifyUpdate {
 }
 
 impl Services {
-    fn spotify_changed(&self, revision: u64, update: SpotifyUpdate) {
+    fn spotify_changed(&self, update: SpotifyUpdate) {
         // An observer failure cannot turn a committed edit into a retry.
         if let Err(error) = self.emit(AppEvent::SpotifyChanged(SpotifyChange {
-            session_revision: revision,
+            session_revision: self.spotify_session.published_revision(),
             update,
         })) {
             log::warn!("Could not publish Spotify edit: {error}");
         }
     }
 
-    fn track_changed(&self, revision: u64, uri: String, saved: bool, affected: Option<u64>) {
+    fn track_changed(&self, uri: String, saved: bool, affected: Option<u64>) {
         let library = self.library.read_snapshot();
         let track = affected.and_then(|id| library.get(retune_core::model::TrackId(id)));
-        self.spotify_changed(
-            revision,
-            SpotifyUpdate::Track {
-                uri,
-                saved,
-                track_id: track.map(|t| t.id.0),
-                removed_id: affected.filter(|_| track.is_none()),
-                enabled: track.is_none_or(|t| t.enabled),
-            },
-        );
+        self.spotify_changed(SpotifyUpdate::Track {
+            uri,
+            saved,
+            track_id: track.map(|t| t.id.0),
+            removed_id: affected.filter(|_| track.is_none()),
+            enabled: track.is_none_or(|t| t.enabled),
+        });
     }
 }
 
@@ -234,7 +231,11 @@ impl Services {
 
     /// Everyone the user follows, by name.
     pub async fn followed_artists(&self) -> Result<Arc<[SearchArtist]>, UserMessage> {
-        let missing = self.connection().await?.missing_scopes;
+        let connection = self.connection().await?;
+        if !connection.connected {
+            return Err(MessageCode::SpotifyDisconnected.into());
+        }
+        let missing = connection.missing_scopes;
         if missing.iter().any(|scope| scope == "user-follow-read") {
             return Err(MessageCode::SpotifyPermissionsMissing
                 .saying("Connect Spotify again to see the artists you follow."));
@@ -258,13 +259,10 @@ impl Services {
                     unix_now(),
                 )
                 .await?;
-                self.spotify_changed(
-                    revision,
-                    SpotifyUpdate::Artist {
-                        id: id.to_owned(),
-                        following: follow,
-                    },
-                );
+                self.spotify_changed(SpotifyUpdate::Artist {
+                    id: id.to_owned(),
+                    following: follow,
+                });
                 Ok(())
             })
             .await
@@ -320,7 +318,7 @@ impl Services {
                 .await
                 .map_err(SpotifyActionFailure::into_message)?;
                 if let Some(Edit::SaveTrack(uri)) = edit {
-                    self.track_changed(revision, uri, true, ids.first().copied());
+                    self.track_changed(uri, true, ids.first().copied());
                 }
                 drop(membership);
                 drop(grant);
@@ -394,9 +392,9 @@ impl Services {
                     }
                 };
                 if album {
-                    self.spotify_changed(revision, SpotifyUpdate::Album { uri: target, saved });
+                    self.spotify_changed(SpotifyUpdate::Album { uri: target, saved });
                 } else {
-                    self.track_changed(revision, target, saved, excluded);
+                    self.track_changed(target, saved, excluded);
                 }
                 drop(membership);
                 drop(grant);
