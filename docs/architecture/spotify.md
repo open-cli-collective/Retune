@@ -663,3 +663,7 @@ within that view. A query edit, source or scope change, direct destination,
 playlist selection or disconnect clears the restoration so new results can
 replace the launch rows. The route is resolved only on navigation or reveal.
 Starting playback still captures its path locally.
+
+The shared route resolver checks the search query limit, a 128-detail depth
+limit and 512 bytes per identifier, URI or highlight before producing a reply.
+The desktop dispatches this command asynchronously.

@@ -1,7 +1,7 @@
 //! Stateless transitions for hosts retaining independent windows and playback
 //! origins. Search rows and other UI state never cross this boundary.
 use super::SpotifyHistory;
-use crate::services::SpotifyNavigation;
+use crate::{message::UserMessage, services::SpotifyNavigation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +38,33 @@ pub struct SpotifyRoute {
     pub reveal: Option<String>,
 }
 
+// Bound both the submitted path and the reply, including a newly pushed
+// entry. Keep the error independent of user-controlled strings.
+const MAX_DEPTH: usize = 128;
+const MAX_FIELD_BYTES: usize = 512;
+
+fn fits(entry: &SpotifyNavigation) -> bool {
+    match entry {
+        SpotifyNavigation::Artist { id } => id.len() <= MAX_FIELD_BYTES,
+        SpotifyNavigation::Album { uri, highlight } => {
+            uri.len() <= MAX_FIELD_BYTES && highlight.len() <= MAX_FIELD_BYTES
+        }
+    }
+}
+
 impl SpotifyRouteRequest {
-    pub fn resolve(self) -> SpotifyRoute {
+    pub fn resolve(self) -> Result<SpotifyRoute, UserMessage> {
+        retune_spotify::client::validate_search_input(&self.query, 0)?;
+        let valid = match &self.action {
+            SpotifyRouteAction::Open { entry } => self.navigation.len() < MAX_DEPTH && fits(entry),
+            SpotifyRouteAction::Restore { uri } => uri.len() <= MAX_FIELD_BYTES,
+            SpotifyRouteAction::Back => true,
+        };
+        if !valid || self.navigation.len() > MAX_DEPTH || !self.navigation.iter().all(fits) {
+            return Err("Spotify navigation exceeds the supported size."
+                .to_owned()
+                .into());
+        }
         let direct = self.query.trim().is_empty();
         let mut history = SpotifyHistory::from_pages(self.navigation);
         let mut reveal = None;
@@ -61,12 +86,12 @@ impl SpotifyRouteRequest {
             None if direct => SpotifyBackTarget::Library,
             None => SpotifyBackTarget::Results,
         };
-        SpotifyRoute {
+        Ok(SpotifyRoute {
             close: direct && navigation.is_empty(),
             navigation,
             back_to,
             reveal,
-        }
+        })
     }
 }
 
@@ -79,7 +104,36 @@ mod tests {
             json!({ "query":query, "navigation":navigation,"action":action }),
         )
         .unwrap();
-        serde_json::to_value(request.resolve()).unwrap()
+        serde_json::to_value(request.resolve().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn limits_apply_to_existing_paths_incoming_entries_and_reveal_targets() {
+        let artist = json!({"kind":"artist","id":"a"});
+        let long = "x".repeat(MAX_FIELD_BYTES + 1);
+        let back = json!({"kind":"back"});
+        let open = json!({"kind":"open","entry":artist});
+        let request = |query: &str, navigation: Value, action: Value| {
+            serde_json::from_value::<SpotifyRouteRequest>(
+                json!({ "query":query,"navigation":navigation,"action":action }),
+            )
+            .unwrap()
+            .resolve()
+        };
+        let full = json!(vec![artist.clone(); MAX_DEPTH]);
+        assert!(request("", full.clone(), back.clone()).is_ok());
+        assert!(request("", full, open).is_err());
+        assert!(request("", json!(vec![artist; MAX_DEPTH + 1]), back.clone()).is_err());
+        assert!(request(&"x".repeat(4097), json!([]), back.clone()).is_err());
+        for entry in [
+            json!({"kind":"artist","id":long}),
+            json!({"kind":"album","uri":long}),
+            json!({"kind":"album","uri":"u","highlight":long}),
+        ] {
+            assert!(request("", json!([entry]), back.clone()).is_err());
+            assert!(request("", json!([]), json!({"kind":"open","entry":entry})).is_err());
+        }
+        assert!(request("", json!([]), json!({"kind":"restore","uri":long})).is_err());
     }
 
     #[test]

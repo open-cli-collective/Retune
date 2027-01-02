@@ -7,7 +7,9 @@ use serde::Deserialize;
 use tauri::Manager;
 
 #[tauri::command]
-pub(super) fn resolve_spotify_route(route: SpotifyRouteRequest) -> SpotifyRoute {
+pub(super) async fn resolve_spotify_route(
+    route: SpotifyRouteRequest,
+) -> Result<SpotifyRoute, UserMessage> {
     route.resolve()
 }
 
