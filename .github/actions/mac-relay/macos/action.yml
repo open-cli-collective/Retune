@@ -59,7 +59,9 @@ runs:
         workspaces: |
           . -> target
           prototypes/retroamp -> target
-        save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/perf/shared-review-controller' && inputs.checks-only == 'true' && inputs.version == '') }}
+        # The runner evaluates this again during post-job cleanup, outside
+        # the nested composite input context. Use only the event and ref.
+        save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/perf/shared-review-controller') }}
 
     - name: Install frontend dependencies
       working-directory: apps/desktop

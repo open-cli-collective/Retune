@@ -93,7 +93,9 @@ const warm = read(`${workflowDirectory}/integration-cache.yml`)
 required(warm, 'branches: [perf/shared-review-controller]')
 required(warm, 'task: integration')
 required(macJob, "inputs.version == '' && inputs.checks-only == 'true' && 'integration-debug-v1' || 'native-bundles'")
-required(macJob, "github.event_name == 'push' && github.ref == 'refs/heads/perf/shared-review-controller'")
+assert.equal(macJob.match(/^\s*save-if: (.+)$/m)?.[1],
+  "${{ github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/perf/shared-review-controller') }}",
+  'cache post-job writes must depend only on the event and ref')
 required(macJob, "github.event_name == 'pull_request' || steps.cache.outputs.cache-hit != 'true'")
 required(read(`${relay}/checks/action.yml`), "Free disk space before packaging\n      if: inputs.checks-only != 'true'")
 
