@@ -324,3 +324,18 @@ repository. CI runs it.
 Follow the [library activity subscription contract](architecture/library.md).
 Materialize rich rows with `TrackList::library_track`, use `TrackList::get` for
 external playlist entries, and await `changed()` in a task owned by the window.
+
+For a library or playlist browser that borrows rows, keep a `SongBrowser`
+per client. Choose a `SongView` with `navigate` or call `choose_playlist`
+with an available playlist. Capture `begin_read()`, await the read's
+`load(&services)` off the window thread, and call `finish` with the reply,
+current query and focused row. Ignore a superseded reply (`Ok(None)`).
+Apply the returned `SongFocus` to the window. On a library notification,
+`refresh` returns `Some(true)` to redraw, `Some(false)` for no change, or
+`None` to read again. Reload separately on playlist or ordering changes.
+
+Call `visible_facets` when panes change and `select` when the user makes
+a choice, then `filter` with the latest query. Read labels and totals from
+`groups()` and borrow visible songs with `song(row)`. Capture
+`playback(selected_row)` before leaving the view and await the resulting
+request's `play(&services)`. Positions are zero-based and preserve repeats.
