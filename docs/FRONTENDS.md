@@ -348,3 +348,12 @@ Native hosts can pass the first `Services::search_spotify` response to
 then pass the ticket and response to `receive`. Dropping a failed ticket leaves
 the cursor available for retry. Forward successful membership changes to
 `mark_album` and `mark_track`. Drop the session when the account changes.
+
+For navigation, create a `SpotifyHistory` per window. Its default page type
+is the `SpotifyNavigation` returned by track lookup. You can supply your own
+page type to retain view state. Call `begin` for a submitted query and pass its
+ticket and the result of `search_spotify` at offset zero to `finish`. Keep the
+current view on failure. A missing ticket means blank or already pending text.
+A missing completion means a more recent action superseded the request.
+Always complete a cancelled search with an error or retire it through navigation.
+Use `open`, `back` and `home` for detail pages, and `disconnect` on sign-out.

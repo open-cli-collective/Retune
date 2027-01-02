@@ -636,3 +636,10 @@ caller rechecks the revision and projects its own current library membership.
 Completed requests and errors leave the table. Cancellation lets a remaining
 waiter initialize the read, and the last cancellation removes the entry.
 Artist pages keep their existing per-artist coordination.
+
+Native hosts keep one `SpotifyHistory` per window. Only a successful current
+search returns to the results root and moves its text to the front of the
+eight distinct recent queries. Reopening that first entry reuses the existing
+rows. Opening a detail, returning home, going back or disconnecting retires
+a pending search. This deliberately scopes navigation independently of the
+shared provider reads. Desktop retains its own playback-origin restore stack.

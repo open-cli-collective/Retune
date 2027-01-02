@@ -1,5 +1,7 @@
 //! Spotify result projection and browsing independent of the desktop runtime.
+mod navigation;
 pub(crate) mod reads;
+pub use navigation::{SpotifyHistory, SpotifyQuery};
 mod search;
 mod selection;
 use crate::{
