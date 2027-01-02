@@ -1108,6 +1108,94 @@ describe('mounted native interaction boundaries', () => {
     expect(onPlay).toHaveBeenCalledTimes(1)
   })
 
+  it.each([false, true])('coalesces completions during an album read with overlapping tracks = %s', async (overlap) => {
+    const read = deferred<AlbumPageView>()
+    const saves = [deferred<void>(), deferred<void>()]
+    const empty = { items: [], total: 0, nextOffset: null }
+    const album = { uri: 'spotify:album:b', name: 'B', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const tracks = ['One', 'Two'].map(name => ({
+      uri: 'spotify:track:' + name, name, artist: 'Artist', album: 'A', durationSecs: 60, imageUrl: null, albumUri: null, inLibrary: false,
+    }))
+    const results = { artists: empty, tracks: { ...empty, items: tracks, total: 2 }, albums: { ...empty, items: [album], total: 1 } }
+    let reads = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'resolve_spotify_route') return { navigation: [{ kind: 'album', uri: album.uri }], close: false, backTo: 'results', reveal: null }
+      if (command === 'spotify_album_page') { reads++; return read.promise }
+      return null
+    })
+    const view = await render(<SpotifySearch query="artist" searching={false} results={results} playingUri={null}
+      onAdd={vi.fn()} onAddTrack={(uri) => saves[tracks.findIndex(track => uri === track.uri)].promise}
+      onRemoveTrack={vi.fn()} onPlay={vi.fn()} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+    for (const { name } of tracks) {
+      await act(async () => view.querySelector<HTMLButtonElement>(`[aria-label="Add ${name} to Library"]`)!.click())
+      expect(view.querySelector(`[aria-label="Adding… ${name}"]`)).not.toBeNull()
+    }
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="View B"]')!.click())
+    for (const save of saves) await act(async () => save.resolve())
+    expect(reads).toBe(1)
+    await act(async () => read.resolve({
+      ...album, artistId: 'artist', totalDurationSecs: 120, savedAlbum: false, contentComplete: false, addedAt: null, albumRating: null,
+      tracks: tracks.map((track, index) => ({ ...track, uri: overlap ? track.uri : track.uri + 'other', trackNo: index + 1, enabled: true, trackId: null, savedIndividually: false, rating: null })),
+    }))
+    await waitFor(() => expect(view.querySelectorAll('.spotify-track-action.library')).toHaveLength(2))
+    expect(reads).toBe(overlap ? 2 : 1)
+  })
+
+  it('keeps a pending Spotify track disabled across another save and rolls back only the failed track', async () => {
+    const page: AlbumPageView = {
+      uri: 'spotify:album:one', name: 'One', artist: 'Artist', artistId: 'artist', albumType: 'Album', year: '2026',
+      imageUrl: 'https://example.test/art-640.jpg', totalDurationSecs: 180, savedAlbum: false, contentComplete: false,
+      addedAt: null, albumRating: null,
+      tracks: [{ uri: 'spotify:track:one', name: 'One', trackNo: 1, durationSecs: 180, enabled: true, trackId: null, savedIndividually: false, rating: null }],
+    }
+    page.tracks.push({ ...page.tracks[0], name: 'Two', uri: 'spotify:track:two' })
+    const empty = { items: [], total: 0, nextOffset: null }
+    const album = { uri: page.uri, name: page.name, artist: page.artist, year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const results = { artists: empty, tracks: empty, albums: { ...empty, items: [album], total: 1 } }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'resolve_spotify_route') {
+        const { action } = args!.route as { action: { entry?: unknown } }
+        return { navigation: action.entry ? [action.entry] : [], close: false, backTo: 'results', reveal: null }
+      }
+      return command === 'spotify_album_page' ? page : null
+    })
+    const first = deferred<void>()
+    const save = vi.fn(async () => {}).mockImplementationOnce(async () => {
+      await first.promise
+      throw new Error('offline')
+    })
+    const search = (query: string) => <SpotifySearch query={query} searching={false} results={results} playingUri={null}
+      onAdd={vi.fn(async () => {})} onRemove={vi.fn(async () => {})} onAddTrack={save} onRemoveTrack={vi.fn(async () => {})}
+      onPlay={vi.fn()} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />
+    const view = await render(search('one'))
+    const open = () => act(async () => view.querySelector<HTMLButtonElement>('[aria-label="View One"]')!.click())
+    await open()
+    const buttons = () => view.querySelectorAll<HTMLButtonElement>('.spotify-track-action.library')
+    await waitFor(() => expect(buttons()).toHaveLength(2))
+    await act(async () => { buttons()[0].click(); buttons()[0].click() })
+    expect(save).toHaveBeenCalledOnce()
+    expect(buttons()[0].disabled).toBe(true)
+    await act(async () => view.querySelector<HTMLButtonElement>('.spotify-page-back')!.click())
+    await open()
+    await waitFor(() => expect(buttons()[0]?.disabled).toBe(true))
+    expect(buttons()[0].textContent).toBe('Adding…')
+    expect(buttons()[0].getAttribute('aria-label')).toBe('Adding… One')
+    await act(async () => show(search('two')))
+    await open()
+    await waitFor(() => expect(buttons()[0]?.disabled).toBe(true))
+    expect(buttons()[0].getAttribute('aria-label')).toBe('Adding… One')
+    await act(async () => buttons()[1].click())
+    await waitFor(() => expect(buttons()[1]?.title).toBe('Remove from Library'))
+    expect(buttons()[0].disabled).toBe(true)
+    await act(async () => first.resolve())
+    expect(buttons()[0].disabled).toBe(false)
+    expect(buttons()[0].title).toBe('Add to Library')
+    expect(buttons()[1].title).toBe('Remove from Library')
+    await act(async () => buttons()[0].click())
+    await waitFor(() => expect(buttons()[0]?.title).toBe('Remove from Library'))
+    expect(save).toHaveBeenCalledTimes(3)
+  })
+
   it('opens album artwork in the shared lightbox without refetching and restores focus when dismissed', async () => {
     const page: AlbumPageView = {
       uri: 'spotify:album:one', name: 'One', artist: 'Artist', artistId: 'artist', albumType: 'Album', year: '2026',

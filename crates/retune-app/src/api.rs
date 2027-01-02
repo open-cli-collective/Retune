@@ -64,6 +64,7 @@ pub use crate::{
     },
     settings::{BrowserPanes, SettingsPatch, SettingsView, Theme},
     shadow_playlists::{Candidate as ShadowCandidate, Progress as ShadowProgress},
+    spotify_actions::writes::Edit as SpotifyMembershipChange,
     spotify_browse::{
         AlbumPageTrackView, AlbumPageView, ArtistPageView, Cooldown, CooldownKind, SearchAlbum,
         SearchArtist, SearchGroup, SearchTrack, SpotifyBackTarget, SpotifyHistory, SpotifyQuery,

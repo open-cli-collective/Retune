@@ -4,7 +4,7 @@ use crate::{
     artwork::{self, authorized_local_artwork_path, Cover},
     library::BrowseSnapshot,
     message::{MessageCode, UserMessage},
-    spotify_actions as actions,
+    spotify_actions::{self as actions, writes::Edit},
     spotify_browse::{self as browse, AlbumPageView, ArtistPageView, SearchArtist},
     spotify_membership::SpotifyActionFailure,
     spotify_provider::{format_resume_time, spotify_id, ArtistAlbumsPage, SearchResults},
@@ -159,79 +159,124 @@ impl Services {
         name: &str,
         artist: &str,
     ) -> Result<(), UserMessage> {
-        let (provider, mut membership, _grant) =
-            actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
-        actions::save_album_locked(
-            provider.as_ref(),
-            &mut membership,
-            &self.library.owner(),
-            &self.cooldown_store,
-            uri,
-            name,
-            artist,
-            unix_now(),
-        )
+        self.change_spotify_membership(Edit::SaveAlbum {
+            uri: uri.to_owned(),
+            name: name.to_owned(),
+            artist: artist.to_owned(),
+        })
         .await
-        .map_err(SpotifyActionFailure::into_message)?;
-        self.emit(AppEvent::LibraryChanged).map_err(Into::into)
+        .map(drop)
     }
 
     pub async fn unsave_spotify_album(&self, uri: String) -> Result<(), UserMessage> {
-        let (provider, mut membership, grant) =
-            actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
-        actions::remove_album(
-            provider.as_ref(),
-            &mut membership,
-            &self.library.owner(),
-            &self.cooldown_store,
-            uri,
-            unix_now,
-        )
-        .await
-        .map_err(SpotifyActionFailure::into_message)?;
-        drop(membership);
-        drop(grant);
-        self.emit(AppEvent::LibraryChanged).map_err(Into::into)
-    }
-
-    /// Returns the library ID of each track, in order.
-    pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, UserMessage> {
-        actions::validate_spotify_track_uris(&uris)?;
-        let cached = self.playlists.cached_library_tracks(&uris);
-        let ids = actions::save_tracks(
-            &self.spotify_session,
-            &self.spotify_membership,
-            &self.library.owner(),
-            &self.cooldown_store,
-            uris,
-            cached,
-            unix_now(),
-        )
-        .await
-        .map_err(SpotifyActionFailure::into_message)?;
-        self.emit(AppEvent::LibraryChanged)?;
-        Ok(ids)
+        self.change_spotify_membership(Edit::RemoveAlbum(uri))
+            .await
+            .map(drop)
     }
 
     pub async fn unsave_spotify_track(&self, uri: String) -> Result<(), UserMessage> {
-        let (provider, mut membership, grant) =
-            actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
-        let excluded = actions::remove_track(
-            provider.as_ref(),
-            &mut membership,
-            &self.library.owner(),
-            &self.cooldown_store,
-            uri,
-            unix_now,
-        )
-        .await
-        .map_err(SpotifyActionFailure::into_message)?;
-        drop(membership);
-        drop(grant);
-        if let Some(id) = excluded {
-            self.playback.exclude_track(id).await;
+        self.change_spotify_membership(Edit::RemoveTrack(uri))
+            .await
+            .map(drop)
+    }
+
+    /// Returns one library ID per distinct URI, in first-occurrence order.
+    pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, UserMessage> {
+        actions::validate_spotify_track_uris(&uris)?;
+        let revision = self.spotify_session.revision();
+        let edit = match uris.as_slice() {
+            [uri] => Some(Edit::SaveTrack(uri.clone())),
+            _ => None,
+        };
+        self.spotify_session
+            .writes
+            .run(revision, edit, async {
+                let ids = actions::save_tracks(
+                    &self.spotify_session,
+                    &self.spotify_membership,
+                    &self.library.owner(),
+                    &self.cooldown_store,
+                    uris,
+                    |missing| self.playlists.cached_library_tracks(missing),
+                    revision,
+                )
+                .await
+                .map_err(SpotifyActionFailure::into_message)?;
+                self.emit(AppEvent::LibraryChanged)?;
+                Ok(ids)
+            })
+            .await
+    }
+
+    /// Single-row edits from native views and command hosts use the same
+    /// admission and completion path. Only a track save returns library IDs.
+    pub async fn change_spotify_membership(&self, edit: Edit) -> Result<Vec<u64>, UserMessage> {
+        if let Edit::SaveTrack(uri) = edit {
+            return self.save_spotify_tracks(vec![uri]).await;
         }
-        self.emit(AppEvent::LibraryChanged).map_err(Into::into)
+        let revision = self.spotify_session.revision();
+        self.spotify_session
+            .writes
+            .run(revision, Some(edit.clone()), async {
+                let (provider, mut membership, grant) = actions::membership_edit(
+                    &self.spotify_session,
+                    revision,
+                    &self.spotify_membership,
+                )
+                .await?;
+                let owner = self.library.owner();
+                let excluded = match edit {
+                    Edit::SaveAlbum { uri, name, artist } => {
+                        actions::save_album_locked(
+                            provider.as_ref(),
+                            &mut membership,
+                            &owner,
+                            &self.cooldown_store,
+                            &uri,
+                            &name,
+                            &artist,
+                            unix_now(),
+                        )
+                        .await
+                        .map_err(SpotifyActionFailure::into_message)?;
+                        None
+                    }
+                    Edit::RemoveAlbum(uri) => {
+                        actions::remove_album(
+                            provider.as_ref(),
+                            &mut membership,
+                            &owner,
+                            &self.cooldown_store,
+                            uri,
+                            unix_now,
+                        )
+                        .await
+                        .map_err(SpotifyActionFailure::into_message)?;
+                        None
+                    }
+                    Edit::RemoveTrack(uri) => actions::remove_track(
+                        provider.as_ref(),
+                        &mut membership,
+                        &owner,
+                        &self.cooldown_store,
+                        uri,
+                        unix_now,
+                    )
+                    .await
+                    .map_err(SpotifyActionFailure::into_message)?,
+                    Edit::SaveTrack(_) => {
+                        unreachable!("track saves prepare metadata before taking the grant")
+                    }
+                };
+                drop(membership);
+                drop(grant);
+                if let Some(id) = excluded {
+                    self.playback.exclude_track(id).await;
+                }
+                self.emit(AppEvent::LibraryChanged)?;
+                Ok(vec![])
+            })
+            .await
     }
 
     /// The album or first artist of a Spotify track.

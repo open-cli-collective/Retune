@@ -521,6 +521,10 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
 }
 
 impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
+    pub(crate) fn browse_snapshot(&self) -> BrowseSnapshot {
+        self.0.browse_snapshot(None)
+    }
+
     pub fn read<T>(&self, read: impl FnOnce(&Library) -> T) -> Result<T, UserMessage> {
         Ok(read(&self.0.read_snapshot()))
     }

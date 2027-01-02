@@ -670,3 +670,35 @@ The shared route resolver allows 4 KiB per query, up to 128 detail entries
 including the new entry for Open, and 512 UTF-8 bytes per identifier, URI
 or highlight.
 The desktop dispatches this command asynchronously.
+
+Interactive track saves check the active catalog and archived identities before
+looking at playlists. They borrow an existing browse URI index when warm and
+scan without building a catalog-wide set when cold. Batch scratch space scales
+with the request. Only missing URIs go to playlist metadata lookup, which stops at the last
+required hit before taking the membership gate. Preparation rechecks the
+catalog under the gate to handle concurrent changes. Provider
+writes, membership persistence and local restoration still use the original
+requested identities.
+
+### Interactive membership writes
+
+Each Spotify session shares the outcome of consecutive identical single-track
+or album edits while the first is in flight. The key includes the provider
+revision, direction and any supplied album metadata. A different interactive
+edit or a bulk request breaks the chain. The existing membership gate still
+serializes the work, including against importer writes. Only the leader runs
+the commit, playback cleanup and change notification. Waiters receive the same
+IDs or error. Losing the leader interrupts waiters without replaying a write
+that might already have reached Spotify. No completed result is cached.
+
+Retroamp retains one GPUI reply task per pending URI across page changes.
+Disconnect drops those callbacks independently of the service work. A
+successful reply updates matching rows before rereading album details.
+
+Desktop search keeps pending URIs and their requested directions above the
+query-specific results, artist releases and album controls. Query changes
+reset the confirmed overrides while pending operations retain their labels. A successful write asks the currently mounted album to
+refresh if it contains the target. A read in progress checks all edits that
+completed during the read and requests at most one follow-up for those edits.
+Back and reopen retain the pending state. A failed edit rolls back just
+that URI without refreshing the page.

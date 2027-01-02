@@ -378,3 +378,12 @@ retune spotify route '{"query":"jazz","navigation":[],"action":{"kind":"restore"
 
 See [Spotify route limits](architecture/spotify.md#spotify-route-limits) for
 request size limits. An oversized request returns an error without a new route.
+
+### Spotify membership
+
+Native clients can pass a `SpotifyMembershipChange` to
+`Services::change_spotify_membership`. The individual save/remove methods
+use the same session coordinator. Track saves return library IDs. For several
+tracks, `save_spotify_tracks` returns one ID per distinct URI in order of first
+occurrence. Keep pending
+visuals local and wait for confirmation before assuming a write succeeded.
