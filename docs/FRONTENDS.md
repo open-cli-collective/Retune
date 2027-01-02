@@ -397,3 +397,11 @@ Within one `retune serve` session, `openPlaylist` returns `rows` and
 After a stale response, reload before asking for a new edit. Never persist
 the generation across launches. One-shot commands without a generation act
 on current positions.
+
+### Spotify subscriptions
+
+Match `spotifyChanged.data.sessionRevision` to the current connection before
+applying its `update`. The event envelope uses `event: "spotifyChanged"`.
+Native views can call `SpotifyUpdate::apply_to_album`. A true return value
+requests a fresh album projection. A follow change carries the artist ID and
+confirmed direction. Drop pending UI feedback on a session replacement.

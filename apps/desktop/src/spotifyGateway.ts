@@ -13,7 +13,15 @@ export type SpotifyRoute = {
 export type ShadowProgress = { completed: number; total: number }
 const progressArgs = (handler?: (progress: ShadowProgress) => void) => ({ progress: createProgressChannel(handler ?? (() => {})) })
 
+export type SpotifyUpdate =
+  | { kind: 'artist'; id: string; following: boolean }
+  | { kind: 'album'; uri: string; saved: boolean }
+  | { kind: 'track'; uri: string; saved: boolean; trackId: number | null; removedId: number | null; enabled: boolean }
+
+export type SpotifyChange = { sessionRevision: number; update: SpotifyUpdate }
+
 export const spotifyEvents = {
+  changed: 'spotify-changed',
   connectionChanged: 'connection-changed',
   syncProgress: 'sync-progress',
   syncProgressCount: 'sync-progress-count',

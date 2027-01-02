@@ -19,8 +19,9 @@ use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
 use retune_app::api::SearchResults;
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    Services, SettingsPatch, SpotifyHistory, SpotifyMembershipChange, SpotifyReleases,
-    SpotifySearch, SpotifyTracks, TrackRef, UserMessage, SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
+    Services, SettingsPatch, SpotifyChange, SpotifyHistory, SpotifyMembershipChange,
+    SpotifyReleases, SpotifySearch, SpotifyTracks, SpotifyUpdate, TrackRef, UserMessage,
+    SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -96,6 +97,7 @@ struct Album {
     name: String,
     picture: Option<Arc<art::Picture>>,
     view: Option<AlbumPageView>,
+    changes: Vec<SpotifyUpdate>,
     rows: Rows,
     reading: Option<Task<()>>,
     artwork: Option<Task<()>>,
@@ -108,6 +110,7 @@ impl Album {
             name,
             picture: None,
             view: None,
+            changes: vec![],
             rows: super::rows(area),
             reading: None,
             artwork: None,
@@ -144,6 +147,7 @@ pub struct Spotify {
     searching: Option<Task<()>>,
     pub reading_following: Option<Task<()>>,
     editing: HashMap<String, Task<()>>,
+    pending_follows: HashMap<String, (bool, Task<()>)>,
     reading_connection: Option<Task<()>>,
 }
 
@@ -171,6 +175,7 @@ impl Spotify {
             searching: None,
             reading_following: None,
             editing: HashMap::new(),
+            pending_follows: HashMap::new(),
             reading_connection: None,
         }
     }
@@ -364,7 +369,11 @@ impl Spotify {
     }
 
     fn follow_choice(&self, id: &str) -> Choice {
-        let (label, light) = match self.follows(id) {
+        let following = self
+            .pending_follows
+            .get(id)
+            .map_or_else(|| self.follows(id), |(following, _)| *following);
+        let (label, light) = match following {
             true => (t!("following-switch"), art::AMBER),
             false => (t!("follow-switch"), art::AMBER_DIM),
         };
@@ -729,6 +738,7 @@ impl Browser {
             spotify.found = None;
             spotify.history.disconnect();
             spotify.editing.clear();
+            spotify.pending_follows.clear();
             spotify.side.selected = None;
             spotify.search.update(cx, |field, cx| field.set("", cx));
             spotify.searching = None;
@@ -1022,8 +1032,28 @@ impl Browser {
         let (asked, to) = (uri.clone(), uri.clone());
         let work = move |on: Arc<Services>| async move { on.spotify_album(&asked).await };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
-            Ok(view) => this.show_album(&to, view),
-            Err(error) => this.say(words(error), cx),
+            Ok(mut view) => {
+                let Some(album) = this.spotify.album_page(&to) else {
+                    return;
+                };
+                album.reading = None;
+                let changed = std::mem::take(&mut album.changes);
+                if changed
+                    .iter()
+                    .any(|update| update.apply_to_album(&mut view))
+                {
+                    this.read_album(to, cx);
+                } else {
+                    this.show_album(&to, view);
+                }
+            }
+            Err(error) => {
+                if let Some(album) = this.spotify.album_page(&to) {
+                    album.reading = None;
+                    album.changes.clear();
+                }
+                this.say(words(error), cx)
+            }
         };
         let reading = self.ask(work, then, cx);
         if let Some(page) = self.spotify.album_page(&uri) {
@@ -1214,7 +1244,7 @@ impl Browser {
             } else {
                 this.spotify.mark_track(&uri, save);
             }
-            this.reread_album(cx);
+
             let how = match (album, save) {
                 (true, true) => t!("says-album-saved"),
                 (true, false) => t!("says-album-removed"),
@@ -1225,10 +1255,38 @@ impl Browser {
         }
     }
 
-    /// Which tracks are in the library depends on more than the one click.
-    fn reread_album(&mut self, cx: &mut Context<Self>) {
-        if let Some(Page::Album(album)) = self.spotify.history.pages().last() {
-            self.read_album(album.uri.clone(), cx);
+    pub(super) fn spotify_changed(&mut self, change: &SpotifyChange, cx: &mut Context<Self>) {
+        if !self
+            .spotify
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.connected && c.session_revision == change.session_revision)
+        {
+            return;
+        }
+        match &change.update {
+            SpotifyUpdate::Artist { .. } => {
+                self.spotify.reading_following = None;
+                self.look_at_spotify(cx);
+                return;
+            }
+            SpotifyUpdate::Album { uri, saved } => self.spotify.mark_album(uri, *saved),
+            SpotifyUpdate::Track { uri, saved, .. } => self.spotify.mark_track(uri, *saved),
+        }
+        let mut reload = vec![];
+        for page in self.spotify.history.pages_mut() {
+            if let Page::Album(album) = page {
+                if album.reading.is_some() {
+                    album.changes.push(change.update.clone());
+                } else if let Some(view) = album.view.as_mut() {
+                    if change.update.apply_to_album(view) {
+                        reload.push(album.uri.clone());
+                    }
+                }
+            }
+        }
+        for uri in reload {
+            self.read_album(uri, cx);
         }
     }
 
@@ -1250,20 +1308,29 @@ impl Browser {
         if self.spotify.needs_follow() {
             return self.say(t!("says-connect-to-follow"), cx);
         }
+        if self.spotify.pending_follows.contains_key(&id) {
+            return;
+        }
+        let key = id.clone();
+        let target = id.clone();
         let follow = !self.spotify.follows(&id);
         let work = move |on: Arc<Services>| async move { on.follow_artist(&id, follow).await };
-        let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
-            Ok(()) => {
-                this.read_following(cx);
-                let how = match follow {
-                    true => t!("says-following", name = name),
-                    false => t!("says-not-following", name = name),
-                };
-                this.say(how, cx);
+        let then = move |this: &mut Self, result, cx: &mut Context<Self>| {
+            this.spotify.pending_follows.remove(&target);
+            match result {
+                Ok(()) => {
+                    let how = match follow {
+                        true => t!("says-following", name = name),
+                        false => t!("says-not-following", name = name),
+                    };
+                    this.say(how, cx);
+                }
+                Err(error) => this.say(words(error), cx),
             }
-            Err(error) => this.say(words(error), cx),
         };
-        self.ask(work, then, cx).detach();
+        let task = self.ask(work, then, cx);
+        self.spotify.pending_follows.insert(key, (follow, task));
+        cx.notify();
     }
 
     pub fn spotify_tab(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1669,7 +1736,7 @@ mod tests {
                     .saved_individually
             );
             let state = |connected| ConnectionState {
-                session_revision: 0,
+                session_revision: 7,
                 connected,
                 needs_reauth: false,
                 playback_authorized: false,

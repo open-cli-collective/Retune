@@ -721,3 +721,14 @@ retires artist caches immediately and fences replies from previous sessions,
 including connected-to-connected replacements. Desktop and Retroamp discard
 pending browser callbacks and navigation on replacement. The revision never
 identifies an account and must not be persisted.
+
+### Reactive browse views
+
+Single-track, album and artist writes publish `SpotifyChanged` once from the
+Rust leader. Consumers filter by session revision. Track changes carry the
+exact provider URI, saved flag, active or removed local ID and enabled flag.
+When the displayed local ID survives, update enabled state on that ID and
+individual membership only on the exact URI. A new or lost identity needs a
+fresh projection, as does saving or removing the displayed album. Keep
+`LibraryChanged` for catalog consumers and bulk saves. After a missed event,
+read a fresh snapshot. A view notification failure never retries a write.

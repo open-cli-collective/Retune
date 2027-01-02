@@ -21,7 +21,7 @@ mod startup;
 pub(crate) mod views;
 
 pub use backup::BackupImport;
-pub use browse::{SpotifyDestination, SpotifyNavigation};
+pub use browse::{SpotifyChange, SpotifyDestination, SpotifyNavigation, SpotifyUpdate};
 use clients::Clients;
 pub use clients::{ClientEvents, ClientUpdate};
 use importer_window::ImporterWindow;
@@ -82,6 +82,7 @@ pub type SharedTokenStore = Arc<CachedTokenStore<Box<dyn TokenStore>>>;
 #[serde(tag = "event", content = "data", rename_all = "camelCase")]
 pub enum AppEvent {
     LibraryChanged,
+    SpotifyChanged(SpotifyChange),
     PlaylistsChanged,
     /// Carries the theme when that changed.
     SettingsChanged(Option<Theme>),

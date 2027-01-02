@@ -15,6 +15,107 @@ use retune_spotify::client::Track;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// A confirmed interactive edit, scoped to the connection that performed it.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyChange {
+    pub session_revision: u64,
+    pub update: SpotifyUpdate,
+}
+
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SpotifyUpdate {
+    Artist {
+        id: String,
+        following: bool,
+    },
+    Album {
+        uri: String,
+        saved: bool,
+    },
+    Track {
+        uri: String,
+        saved: bool,
+        track_id: Option<u64>,
+        removed_id: Option<u64>,
+        enabled: bool,
+    },
+}
+
+impl SpotifyUpdate {
+    /// Apply an exact membership delta. Return true when the page needs
+    /// reprojection, e.g. when adding or losing a local track identity.
+    pub fn apply_to_album(&self, album: &mut AlbumPageView) -> bool {
+        match self {
+            Self::Artist { .. } => false,
+            Self::Album { uri, saved } => {
+                if *uri != album.uri {
+                    return false;
+                }
+                album.saved_album = *saved;
+                true
+            }
+            Self::Track {
+                uri,
+                saved,
+                track_id,
+                removed_id,
+                enabled,
+            } => {
+                let mut reload = false;
+                for row in &mut album.tracks {
+                    if removed_id.is_some() && row.track_id == *removed_id {
+                        reload = true;
+                    }
+                    if row.uri == *uri {
+                        row.saved_individually = *saved;
+                        if track_id.is_some() && row.track_id == *track_id {
+                            row.enabled = *enabled;
+                        } else {
+                            reload = true;
+                        }
+                    } else if track_id.is_some() && row.track_id == *track_id {
+                        row.enabled = *enabled;
+                    }
+                }
+                reload
+            }
+        }
+    }
+}
+
+impl Services {
+    fn spotify_changed(&self, revision: u64, update: SpotifyUpdate) {
+        // An observer failure cannot turn a committed edit into a retry.
+        if let Err(error) = self.emit(AppEvent::SpotifyChanged(SpotifyChange {
+            session_revision: revision,
+            update,
+        })) {
+            log::warn!("Could not publish Spotify edit: {error}");
+        }
+    }
+
+    fn track_changed(&self, revision: u64, uri: String, saved: bool, affected: Option<u64>) {
+        let library = self.library.read_snapshot();
+        let track = affected.and_then(|id| library.get(retune_core::model::TrackId(id)));
+        self.spotify_changed(
+            revision,
+            SpotifyUpdate::Track {
+                uri,
+                saved,
+                track_id: track.map(|t| t.id.0),
+                removed_id: affected.filter(|_| track.is_none()),
+                enabled: track.is_none_or(|t| t.enabled),
+            },
+        );
+    }
+}
+
 /// Where a track row can lead.
 #[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -156,7 +257,15 @@ impl Services {
                     follow,
                     unix_now(),
                 )
-                .await
+                .await?;
+                self.spotify_changed(
+                    revision,
+                    SpotifyUpdate::Artist {
+                        id: id.to_owned(),
+                        following: follow,
+                    },
+                );
+                Ok(())
             })
             .await
     }
@@ -198,8 +307,8 @@ impl Services {
         };
         self.spotify_session
             .writes
-            .run(revision, edit, async {
-                let ids = actions::save_tracks(
+            .run(revision, edit.clone(), async {
+                let (ids, membership, grant) = actions::save_tracks(
                     &self.spotify_session,
                     &self.spotify_membership,
                     &self.library.owner(),
@@ -210,6 +319,11 @@ impl Services {
                 )
                 .await
                 .map_err(SpotifyActionFailure::into_message)?;
+                if let Some(Edit::SaveTrack(uri)) = edit {
+                    self.track_changed(revision, uri, true, ids.first().copied());
+                }
+                drop(membership);
+                drop(grant);
                 self.emit(AppEvent::LibraryChanged)?;
                 Ok(ids)
             })
@@ -233,6 +347,9 @@ impl Services {
                 )
                 .await?;
                 let owner = self.library.owner();
+                let target = edit.uri().to_string();
+                let album = edit.is_album();
+                let saved = edit.saved();
                 let excluded = match edit {
                     Edit::SaveAlbum { uri, name, artist } => {
                         actions::save_album_locked(
@@ -276,6 +393,11 @@ impl Services {
                         unreachable!("track saves prepare metadata before taking the grant")
                     }
                 };
+                if album {
+                    self.spotify_changed(revision, SpotifyUpdate::Album { uri: target, saved });
+                } else {
+                    self.track_changed(revision, target, saved, excluded);
+                }
                 drop(membership);
                 drop(grant);
                 if let Some(id) = excluded {
