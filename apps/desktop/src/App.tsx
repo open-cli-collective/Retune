@@ -88,6 +88,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
   const [progress] = useState(createPlaybackProgress)
   const origin = useRef<PlaybackOrigin | undefined>(undefined)
   const playGeneration = useRef(0)
+  const cancelAlbumRead = useRef<(() => void) | null>(null)
   // Importer requests and shortcuts need the live session even while WebKit is hidden.
   const playingRef = useRef<Playing | null>(null)
   useLayoutEffect(() => {
@@ -143,6 +144,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
       dispatch({ type: 'error', error: tNow`This track can’t be played because its source isn’t supported.` })
       return
     }
+    cancelAlbumRead.current?.()
     const request = beginRequestGeneration(playGeneration)
     origin.current = launchOrigin
     dispatch({ type: 'playbackAuthorization', prompt: null })
@@ -162,6 +164,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
       dispatch({ type: 'error', error: tNow`Spotify does not make this playlist’s tracks available to Retune.` })
       return
     }
+    cancelAlbumRead.current?.()
     const request = beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
     try {
@@ -183,6 +186,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
   }, [dispatch, start])
 
   const cancelPending = useCallback(() => {
+    cancelAlbumRead.current?.()
     beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
     run(() => playbackGateway.pending(true), tNow`Couldn’t cancel pending playback. Try again.`)
@@ -190,6 +194,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
 
   const toggle = useCallback(() => {
     if (!playingRef.current || playingRef.current.external) return
+    cancelAlbumRead.current?.()
     run(playbackGateway.toggle, tNow`Couldn’t change playback. Try again.`)
   }, [run])
 
@@ -204,6 +209,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
   const step = useCallback((direction: number) => {
     const current = playingRef.current
     if (!current || current.external) return
+    cancelAlbumRead.current?.()
     beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
     run(direction < 0 ? playbackGateway.previous : playbackGateway.next, direction < 0
@@ -224,7 +230,7 @@ function usePlayer(connected: boolean, sessionRevision: number | undefined, disp
   useEffect(() => () => window.clearTimeout(volumeTimer.current), [])
 
   return useMemo(
-    () => ({ start, startPlaylist, toggle, playRequestedTrack, step, setVolume, seek, cancelPending, onState, onAuthorizationRequired, progress }),
+    () => ({ start, startPlaylist, cancelAlbumRead, toggle, playRequestedTrack, step, setVolume, seek, cancelPending, onState, onAuthorizationRequired, progress }),
     [cancelPending, onAuthorizationRequired, onState, playRequestedTrack, progress, seek, setVolume, start, startPlaylist, step, toggle],
   )
 }
@@ -877,6 +883,7 @@ function App() {
           {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t reconnect Spotify. Try again.` }))}><Trans>Reconnect</Trans></button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
+              cancelAlbumRead={player.cancelAlbumRead}
               changes={spotifyChanges}
               sessionRevision={state.connection.sessionRevision}
               queryReset={state.queryReset}

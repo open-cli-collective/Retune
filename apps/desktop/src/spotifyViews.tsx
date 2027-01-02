@@ -416,6 +416,7 @@ function useSpotifyRoute(query: string, entry: SpotifyNavEntry | undefined, rest
 }
 
 type SpotifySearchProps = {
+  cancelAlbumRead?: RefObject<(() => void) | null>
   changes?: RefObject<((change: SpotifyChange) => void) | null>
   sessionRevision?: number
   queryReset?: number
@@ -503,7 +504,7 @@ function ConnectedSearch(props: SpotifySearchProps) {
   return <SpotifyResultsView key={key} {...props} onError={report} feedback={feedback} />
 }
 
-function SpotifyResultsView({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError, feedback }: SpotifySearchProps & { feedback: ReturnType<typeof useMembershipFeedback> }) {
+function SpotifyResultsView({ cancelAlbumRead, query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError, feedback }: SpotifySearchProps & { feedback: ReturnType<typeof useMembershipFeedback> }) {
   const { adding, membership, membershipChanged, mutateMembership } = feedback
   const { t } = useLingui()
   const [searchState, setSearchState] = useState(() => restore?.origin.kind === 'spotify' ? restore.origin.search : createSpotifySearchState(query))
@@ -548,13 +549,26 @@ function SpotifyResultsView({ query, searching, results, searchError, navigation
     spotifyGateway.removeAlbum(uri).catch((error) => { onError(t`Couldn’t confirm removing this album from Retune. Refresh your library and try again.`); throw error }))
   const addTrack = (uri: string) => mutateMembership(uri, true, () => onAddTrack(uri).catch(failed(t`Couldn’t confirm adding this track to Retune. Refresh your library and try again.`)))
   const removeTrack = (uri: string) => mutateMembership(uri, false, () => onRemoveTrack(uri).catch(failed(t`Couldn’t confirm removing this track from Retune. Refresh your library and try again.`)))
-  const play = (id: number, tracks: readonly PlaybackTrack[]) => onPlay(id, tracks, { kind: 'spotify', query, navigation: nav, search: { ...searchState, loading: new Set() } })
+  const playGeneration = useRef(0)
+  const cancelRead = useCallback(() => {
+    beginRequestGeneration(playGeneration)
+    setPlayingAlbum(undefined)
+  }, [])
+  useLayoutEffect(() => {
+    if (cancelAlbumRead) cancelAlbumRead.current = cancelRead
+    return () => {
+      beginRequestGeneration(playGeneration)
+      if (cancelAlbumRead) cancelAlbumRead.current = null
+    }
+  }, [cancelAlbumRead, cancelRead])
+  const play = (id: number, tracks: readonly PlaybackTrack[]) => {
+    cancelRead()
+    onPlay(id, tracks, { kind: 'spotify', query, navigation: nav, search: { ...searchState, loading: new Set() } })
+  }
   const restoredRow = useRef<HTMLDivElement>(null)
   useEffect(() => { restoredRow.current?.scrollIntoView({ block: 'nearest' }) }, [route?.reveal])
-  const playGeneration = useRef(0)
-  useLayoutEffect(() => () => { playGeneration.current++ }, [])
   const playAlbum = async (album: SearchAlbum) => {
-    const generation = ++playGeneration.current
+    const generation = beginRequestGeneration(playGeneration)
     setPlayingAlbum(album.uri)
     try {
       const page = await spotifyGateway.albumPage(album.uri)

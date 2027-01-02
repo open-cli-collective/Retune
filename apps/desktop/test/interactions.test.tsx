@@ -880,6 +880,27 @@ describe('mounted native interaction boundaries', () => {
     expect(button('✓ Following')).toBeDefined()
   })
 
+  it('keeps a direct track choice ahead of a slower album play', async () => {
+    const album = { uri: 'spotify:album:a', name: 'First', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const song = { uri: 'spotify:track:b', name: 'Second', artist: 'Artist', album: 'B', albumUri: null, durationSecs: 60, imageUrl: null, inLibrary: false }
+    const group = { total: 1, nextOffset: null }
+    const results = { artists: { ...group, total: 0, items: [] }, albums: { ...group, items: [album] }, tracks: { ...group, items: [song] } }
+    const read = deferred<AlbumPageView>()
+    invokeMock.mockImplementation(async command => command === 'spotify_album_page' ? read.promise : null)
+    const onPlay = vi.fn()
+    const view = await render(<SpotifySearch query="artist" searching={false} results={results} playingUri={null}
+      onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={vi.fn()} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+    const play = (name: string) => view.querySelector<HTMLButtonElement>(`[aria-label="Play ${name}"]`)!
+    await act(async () => play('First').click())
+    expect(play('First').getAttribute('aria-pressed')).toBe('true')
+    await act(async () => play('Second').click())
+    expect(play('First').getAttribute('aria-pressed')).toBe('false')
+    await act(async () => read.resolve({ ...album, artistId: 'artist', totalDurationSecs: 60, savedAlbum: false, contentComplete: false,
+      addedAt: null, albumRating: null, tracks: [{ uri: 'spotify:track:t', name: 'T', durationSecs: 60, trackNo: 1, enabled: true, trackId: 1, savedIndividually: true, rating: null }] }))
+    expect(onPlay).toHaveBeenCalledOnce()
+    expect(onPlay.mock.calls[0][1][0].uri).toBe(song.uri)
+  })
+
   it('retires pending playback and follow errors across account replacement', async () => {
     const album = { uri: 'spotify:album:a', name: 'First', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }
     const empty = { items: [], total: 0, nextOffset: null }
