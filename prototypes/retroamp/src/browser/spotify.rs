@@ -1762,6 +1762,61 @@ mod tests {
     }
 
     #[test]
+    fn reactive_track_patch_needs_no_album_read_and_cannot_cross_accounts() {
+        use crate::{
+            browser::tests::{live, ML},
+            player::tests::Rig,
+        };
+        let mut rig = Rig::open();
+        rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+        rig.click(ML.0, ML.1);
+        let window = rig.open_library();
+        rig.see(window, |browser, cx| {
+            browser.forget_what_was_asked();
+            let state = |revision| ConnectionState {
+                session_revision: revision,
+                connected: true,
+                ..Default::default()
+            };
+            browser.connection_changed(state(7), cx);
+            let uri = live(true).uri;
+            let page = Album::new(uri.clone(), String::new(), browser.spotify.page_area());
+            browser.spotify.history.open(Page::Album(page));
+            browser.show_album(&uri, live(true));
+            let change = |revision| SpotifyChange {
+                session_revision: revision,
+                update: SpotifyUpdate::Track {
+                    uri: "spotify:track:Roads".into(),
+                    saved: false,
+                    track_id: Some(7),
+                    removed_id: None,
+                    enabled: false,
+                },
+            };
+            browser.spotify_changed(&change(6), cx);
+            assert!(
+                browser
+                    .spotify
+                    .album_page(&uri)
+                    .unwrap()
+                    .view
+                    .as_ref()
+                    .unwrap()
+                    .tracks[3]
+                    .saved_individually
+            );
+            browser.spotify_changed(&change(7), cx);
+            let page = browser.spotify.album_page(&uri).unwrap();
+            assert!(page.reading.is_none());
+            let row = &page.view.as_ref().unwrap().tracks[3];
+            assert!(!row.saved_individually && !row.enabled);
+            assert_eq!(row.track_id, Some(7));
+            browser.connection_changed(state(8), cx);
+            assert!(browser.spotify.history.pages().is_empty());
+        });
+    }
+
+    #[test]
     fn refreshing_album_retires_old_reply_but_keeps_pending_artwork() {
         use crate::{
             browser::tests::{live, ML},

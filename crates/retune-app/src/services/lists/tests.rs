@@ -405,6 +405,14 @@ async fn native_playlist_and_request_hosts_preserve_duplicate_and_external_posit
         serde_json::json!({"id":"mix","sort":{"column":"time"}}),
     )
     .await;
+    let page = wire(
+        &services,
+        "openPlaylist",
+        serde_json::json!({"id":"mix","sort":{"column":"time"}}),
+    )
+    .await;
+    assert_eq!(page["generation"], native.playlist_generation().unwrap());
+    assert_eq!(page["rows"], wire_rows);
     assert_eq!(wire_rows.as_array().unwrap().len(), 3);
     for (at, original) in [1, 0, 2].into_iter().enumerate() {
         assert_eq!(native.source_row(at), Some(original));

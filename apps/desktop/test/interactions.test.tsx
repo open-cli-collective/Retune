@@ -1141,6 +1141,39 @@ describe('mounted native interaction boundaries', () => {
     expect(reads).toBe(overlap ? 2 : 1)
   })
 
+  it('patches confirmed Spotify membership without reopening a stable album or accepting a retired session', async () => {
+    const { readFileSync } = await import('node:fs')
+    const change = JSON.parse(readFileSync('../../crates/retune-app/tests/fixtures/spotify-change.json', 'utf8')).data
+    const page: AlbumPageView = {
+      uri: 'spotify:album:live', name: 'Live', artist: 'Portishead', artistId: 'portishead', albumType: 'Album', year: '1998',
+      imageUrl: null, totalDurationSecs: 351, savedAlbum: true, contentComplete: true, addedAt: null, albumRating: null,
+      tracks: [{ uri: 'spotify:track:Roads', name: 'Roads', trackNo: 1, durationSecs: 351, enabled: true, trackId: 7, savedIndividually: true, rating: null }],
+    }
+    const removed = deferred<void>()
+    const onPlay = vi.fn()
+    let reads = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_album_page') { reads++; return page }
+      return null
+    })
+    const view = await render(<SpotifySearch query="" sessionRevision={7} searching={false} results={null} navigation={{ kind: 'album', uri: page.uri }}
+      playingUri={null} onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={() => removed.promise} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+    const button = () => view.querySelector<HTMLButtonElement>('.spotify-track-action.library')!
+    await waitFor(() => expect(button()?.title).toBe('Remove from Library'))
+    await emitNativeEvent('spotify-changed', { ...change, sessionRevision: 6 })
+    expect(button().title).toBe('Remove from Library')
+    await act(async () => button().click())
+    expect(button().textContent).toBe('Removing…')
+    await emitNativeEvent('spotify-changed', change)
+    await act(async () => removed.resolve())
+    expect(button().title).toBe('Add to Library')
+    expect(reads).toBe(1)
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Play Roads"]')!.click())
+    expect(onPlay.mock.calls[0][1][0]).toMatchObject({ id: 7, enabled: false })
+    await emitNativeEvent('spotify-changed', { ...change, update: { ...change.update, trackId: null, removedId: 7 } })
+    expect(reads).toBe(2)
+  })
+
   it('keeps a pending Spotify track disabled across another save and rolls back only the failed track', async () => {
     const page: AlbumPageView = {
       uri: 'spotify:album:one', name: 'One', artist: 'Artist', artistId: 'artist', albumType: 'Album', year: '2026',
