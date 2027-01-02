@@ -626,3 +626,25 @@ response handler without cancelling shared provider work.
 target one URI. Play materializes the queue at the chosen index. Only album
 details expose individual save status, so a search hit already in the library
 cannot be used to remove an individual save.
+
+### Overlapping browse reads
+
+Each Spotify session coordinates overlapping search pages by authorization
+revision, trimmed query and offset, and albums by revision and Spotify ID.
+The first caller reads provider data and handles search quota success. Each
+caller rechecks the revision and projects its own current library membership.
+Completed requests and errors leave the table. Cancellation lets a remaining
+waiter initialize the read, and the last cancellation removes the entry.
+Artist pages keep their existing per-artist coordination.
+
+Native hosts keep one `SpotifyHistory` per window. Only a successful current
+search returns to the results root and moves its text to the front of the
+eight distinct recent queries. Reopening that first entry reuses the existing
+rows. Opening a detail, returning home, going back or disconnecting retires
+a pending search. This deliberately scopes navigation independently of the
+shared provider reads. Desktop retains its own playback-origin restore stack.
+
+Retroamp stores the per-page rows, artwork and response tasks in the native
+history. Selecting the current search restores its text and selection without
+a read. Switching to a followed artist starts a new detail path. The desktop
+and Retroamp both use the same session read coordination through Services.

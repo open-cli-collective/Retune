@@ -15,9 +15,11 @@ use crate::{
     words::words,
 };
 use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task, Window};
+#[cfg(test)]
+use retune_app::api::SearchResults;
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
-    SearchResults, Services, SettingsPatch, SpotifyReleases, SpotifySearch, SpotifyTracks,
+    Services, SettingsPatch, SpotifyHistory, SpotifyReleases, SpotifySearch, SpotifyTracks,
     TrackRef, UserMessage, SPOTIFY_APPS_PAGE, SPOTIFY_REDIRECT_URI,
 };
 use std::{sync::Arc, time::Duration};
@@ -34,8 +36,6 @@ pub const PASTE: Area = (266., 140., 44., 14.);
 pub const CONNECT: Area = (72., 176., 86., 14.);
 pub const ALLOW: Area = (110., 130., 86., 14.);
 pub const LATER: Area = (204., 130., 86., 14.);
-/// How many searches the side list remembers.
-const SEARCHES: usize = 8;
 /// Covers are a few hundred kilobytes at most.
 const COVER_LIMIT: usize = 8 << 20;
 
@@ -135,13 +135,12 @@ pub struct Spotify {
     waiting: bool,
     /// Someone who does not want to play yet can still look around.
     later: bool,
-    searches: Vec<String>,
     pub following: Arc<[SearchArtist]>,
     extra: Extra,
     side: Rows,
     found: Option<Found>,
     /// Opened on top of the search. BACK closes the last.
-    pages: Vec<Page>,
+    history: SpotifyHistory<Page>,
     searching: Option<Task<()>>,
     pub reading_following: Option<Task<()>>,
     reading_connection: Option<Task<()>>,
@@ -163,12 +162,11 @@ impl Spotify {
             connection: None,
             waiting: false,
             later: false,
-            searches: vec![],
             following: Arc::new([]),
             extra: Extra::default(),
             side: Rows::new(19, SIDE_ROW),
             found: None,
-            pages: vec![],
+            history: SpotifyHistory::default(),
             searching: None,
             reading_following: None,
             reading_connection: None,
@@ -185,7 +183,7 @@ impl Spotify {
     }
 
     pub fn rows(&self, pane: Pane) -> Option<&Rows> {
-        match (pane, self.pages.last(), &self.found) {
+        match (pane, self.history.pages().last(), &self.found) {
             (Pane::Side, _, _) => Some(&self.side),
             (Pane::Tracks, Some(Page::Artist(artist)), _) => Some(&artist.rows),
             (Pane::Tracks, Some(Page::Album(album)), _) => Some(&album.rows),
@@ -197,7 +195,7 @@ impl Spotify {
     }
 
     pub fn rows_mut(&mut self, pane: Pane) -> Option<&mut Rows> {
-        match (pane, self.pages.last_mut(), &mut self.found) {
+        match (pane, self.history.pages_mut().last_mut(), &mut self.found) {
             (Pane::Side, _, _) => Some(&mut self.side),
             (Pane::Tracks, Some(Page::Artist(artist)), _) => Some(&mut artist.rows),
             (Pane::Tracks, Some(Page::Album(album)), _) => Some(&mut album.rows),
@@ -210,8 +208,8 @@ impl Spotify {
 
     pub fn len(&self, pane: Pane) -> usize {
         let following = self.following.len().max(usize::from(self.needs_follow()));
-        match (pane, self.pages.last(), &self.found) {
-            (Pane::Side, _, _) => self.searches.len() + 2 + following,
+        match (pane, self.history.pages().last(), &self.found) {
+            (Pane::Side, _, _) => self.history.recent().len() + 2 + following,
             (Pane::Tracks, Some(Page::Artist(artist)), _) => artist.releases.albums().len(),
             (Pane::Tracks, Some(Page::Album(album)), _) => {
                 album.view.as_ref().map_or(0, |view| view.tracks.len())
@@ -224,7 +222,7 @@ impl Spotify {
     }
 
     pub fn area(&self, pane: Pane) -> Area {
-        match (pane, self.pages.is_empty()) {
+        match (pane, self.history.pages().is_empty()) {
             (Pane::Tracks, false) => self.page_area(),
             _ => self.found_area(pane),
         }
@@ -259,7 +257,7 @@ impl Spotify {
             found.albums.fit(albums);
             found.tracks.fit(tracks);
         }
-        for opened in &mut self.pages {
+        for opened in self.history.pages_mut() {
             match opened {
                 Page::Artist(artist) => artist.rows.fit(page),
                 Page::Album(album) => album.rows.fit(page),
@@ -268,7 +266,7 @@ impl Spotify {
     }
 
     pub fn active(&self) -> Pane {
-        match (&self.found, self.pages.is_empty()) {
+        match (&self.found, self.history.pages().is_empty()) {
             (Some(found), true) => found.active,
             _ => Pane::Tracks,
         }
@@ -276,7 +274,7 @@ impl Spotify {
 
     /// The bottom row is about one line, so only one list has a selection.
     pub fn set_active(&mut self, active: Pane) {
-        if let (Some(found), true) = (&mut self.found, self.pages.is_empty()) {
+        if let (Some(found), true) = (&mut self.found, self.history.pages().is_empty()) {
             found.active = active;
             for (pane, rows) in [
                 (Pane::Artists, &mut found.artists),
@@ -308,10 +306,13 @@ impl Spotify {
 
     /// The artist that FOLLOW is about.
     fn artist(&self) -> Option<(String, String)> {
-        if let Some(Page::Artist(artist)) = self.pages.last() {
+        if let Some(Page::Artist(artist)) = self.history.pages().last() {
             return Some((artist.id.clone(), artist.name.clone()));
         }
-        let found = self.found.as_ref().filter(|_| self.pages.is_empty())?;
+        let found = self
+            .found
+            .as_ref()
+            .filter(|_| self.history.pages().is_empty())?;
         let row = found.artists.selected?;
         let artist = found.search.results().artists.items.get(row)?;
         Some((artist.id.clone(), artist.name.clone()))
@@ -320,7 +321,7 @@ impl Spotify {
     /// The album that the selected line is.
     fn album(&self) -> Option<&SearchAlbum> {
         let row = self.selected()?;
-        match (self.pages.last(), &self.found) {
+        match (self.history.pages().last(), &self.found) {
             (Some(Page::Artist(artist)), _) => artist.releases.albums().get(row),
             (None, Some(found)) if found.active == Pane::Albums => {
                 found.search.results().albums.items.get(row)
@@ -332,7 +333,7 @@ impl Spotify {
     /// The selected track. Where it is in the library is for that to say.
     pub fn about(&self) -> Option<About> {
         let row = self.selected()?;
-        match (self.pages.last(), &self.found) {
+        match (self.history.pages().last(), &self.found) {
             (Some(Page::Album(album)), _) => {
                 let view = album.view.as_ref()?;
                 let track = view.tracks.get(row)?;
@@ -374,7 +375,7 @@ impl Spotify {
 
     /// The offset of what MORE reads.
     fn next(&self) -> Option<u32> {
-        match (self.pages.last(), &self.found) {
+        match (self.history.pages().last(), &self.found) {
             (Some(Page::Artist(artist)), _) => {
                 if artist.releases.loading() {
                     None
@@ -402,7 +403,7 @@ impl Spotify {
             if !album.in_library {
                 choices.push(choice(Action::Save, t!("save-album-button")));
             }
-        } else if let (Some(Page::Album(album)), Some(row)) = (self.pages.last(), row) {
+        } else if let (Some(Page::Album(album)), Some(row)) = (self.history.pages().last(), row) {
             choices.push(choice(Action::Play, t!("play-button")));
             choices.push(choice(Action::Add, t!("add-button")));
             let track = album
@@ -416,7 +417,9 @@ impl Spotify {
                 };
                 choice(Action::Save, label)
             }));
-        } else if let (true, Some(found), Some(row)) = (self.pages.is_empty(), &self.found, row) {
+        } else if let (true, Some(found), Some(row)) =
+            (self.history.pages().is_empty(), &self.found, row)
+        {
             if found.active == Pane::Artists {
                 choices.push(choice(Action::Open, t!("open-artist-button")));
                 let artist = found.search.results().artists.items.get(row);
@@ -448,7 +451,7 @@ impl Spotify {
         if self.searching.is_some() {
             return t!("says-searching");
         }
-        match (self.pages.last(), &self.found) {
+        match (self.history.pages().last(), &self.found) {
             (Some(Page::Artist(artist)), _) => {
                 match (artist.releases.total(), artist.releases.next_offset()) {
                     (None, _) => t!("loading"),
@@ -496,9 +499,9 @@ impl Spotify {
                 cell(year),
             )
         };
-        let (cells, color) = match (pane, self.pages.last(), &self.found) {
+        let (cells, color) = match (pane, self.history.pages().last(), &self.found) {
             (Pane::Side, _, _) => {
-                let after = row.checked_sub(self.searches.len() + 1);
+                let after = row.checked_sub(self.history.recent().len() + 1);
                 let (name, color) = match (row, after) {
                     (0, _) => (format!("▾ {}", t!("searches")), art::BRIGHT),
                     (_, Some(0)) => (format!("▾ {}", t!("following")), art::BRIGHT),
@@ -509,7 +512,10 @@ impl Spotify {
                         let artist = self.following.get(row - 1)?;
                         (format!("  {}", artist.name), art::AMBER)
                     }
-                    (row, None) => (format!("  {}", self.searches.get(row - 1)?), art::AMBER),
+                    (row, None) => (
+                        format!("  {}", self.history.recent().get(row - 1)?),
+                        art::AMBER,
+                    ),
                 };
                 (vec![cell(name)], color)
             }
@@ -574,16 +580,20 @@ impl Spotify {
 
     /// Highlights what is in view, if the side list has it.
     fn select_side(&mut self) {
-        let artist = self.pages.iter().find_map(|page| match page {
+        let artist = self.history.pages().iter().find_map(|page| match page {
             Page::Artist(artist) => Some(&artist.id),
             Page::Album(_) => None,
         });
         let followed = artist.and_then(|id| self.following.iter().position(|to| to.id == *id));
         let query = self.found.as_ref().map(|found| found.search.query());
         self.side.selected = match (followed, query) {
-            (Some(row), _) => Some(self.searches.len() + 2 + row),
+            (Some(row), _) => Some(self.history.recent().len() + 2 + row),
             (None, Some(query)) => {
-                let row = self.searches.iter().position(|other| other == query);
+                let row = self
+                    .history
+                    .recent()
+                    .iter()
+                    .position(|other| other == query);
                 row.map(|row| row + 1)
             }
             _ => None,
@@ -591,24 +601,30 @@ impl Spotify {
     }
 
     fn artist_page(&mut self, id: &str) -> Option<&mut Artist> {
-        self.pages.iter_mut().find_map(|page| match page {
-            Page::Artist(artist) if artist.id == id => Some(artist),
-            _ => None,
-        })
+        self.history
+            .pages_mut()
+            .iter_mut()
+            .find_map(|page| match page {
+                Page::Artist(artist) if artist.id == id => Some(artist),
+                _ => None,
+            })
     }
 
     fn album_page(&mut self, uri: &str) -> Option<&mut Album> {
-        self.pages.iter_mut().find_map(|page| match page {
-            Page::Album(album) if album.uri == uri => Some(album),
-            _ => None,
-        })
+        self.history
+            .pages_mut()
+            .iter_mut()
+            .find_map(|page| match page {
+                Page::Album(album) if album.uri == uri => Some(album),
+                _ => None,
+            })
     }
 
     fn mark_album(&mut self, uri: &str, saved: bool) {
         if let Some(found) = &mut self.found {
             found.search.mark_album(uri, saved);
         }
-        for page in &mut self.pages {
+        for page in self.history.pages_mut() {
             if let Page::Artist(artist) = page {
                 artist.releases.mark_album(uri, saved);
             }
@@ -678,10 +694,9 @@ impl Browser {
             // Another account has other results.
             spotify.following = Arc::new([]);
             spotify.found = None;
-            spotify.searches.clear();
+            spotify.history.disconnect();
             spotify.side.selected = None;
             spotify.search.update(cx, |field, cx| field.set("", cx));
-            spotify.pages.clear();
             spotify.searching = None;
         }
         cx.notify();
@@ -765,26 +780,37 @@ impl Browser {
         if query.is_empty() {
             return self.say(t!("says-type-first"), cx);
         }
-        let asked = query.clone();
-        let work = move |on: Arc<Services>| async move { on.search_spotify(&asked, 0).await };
+        let Some(request) = self.spotify.history.begin(&query) else {
+            return;
+        };
+        let work = move |on: Arc<Services>| async move { on.search_spotify(&query, 0).await };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| {
             this.spotify.searching = None;
-            match result {
-                Ok(results) => this.show_results(query, results),
-                Err(error) => this.say(words(error), cx),
+            match this.spotify.history.finish(request, result) {
+                Some(Ok(search)) => this.display_search(search),
+                Some(Err(error)) => this.say(words(error), cx),
+                None => {}
             }
         };
         self.spotify.searching = Some(self.ask(work, then, cx));
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn show_results(&mut self, query: String, results: SearchResults) {
+        let request = self.spotify.history.begin(&query).unwrap();
+        let search = self
+            .spotify
+            .history
+            .finish(request, Ok(results))
+            .unwrap()
+            .unwrap();
+        self.display_search(search);
+    }
+
+    fn display_search(&mut self, search: SpotifySearch) {
         let spotify = &mut self.spotify;
-        spotify.pages.clear();
-        if !spotify.searches.contains(&query) {
-            spotify.searches.insert(0, query.clone());
-            spotify.searches.truncate(SEARCHES);
-        }
+        let results = search.results();
         let rows = |pane| super::rows(spotify.area(pane));
         let mut found = Found {
             active: match (&results.artists.items[..], &results.tracks.items[..]) {
@@ -792,7 +818,7 @@ impl Browser {
                 (_, [_, ..]) => Pane::Tracks,
                 _ => Pane::Albums,
             },
-            search: SpotifySearch::new(query, results),
+            search,
             artists: rows(Pane::Artists),
             albums: rows(Pane::Albums),
             tracks: rows(Pane::Tracks),
@@ -808,7 +834,7 @@ impl Browser {
         let Some(offset) = self.spotify.next() else {
             return;
         };
-        if let Some(Page::Artist(artist)) = self.spotify.pages.last() {
+        if let Some(Page::Artist(artist)) = self.spotify.history.pages().last() {
             let id = artist.id.clone();
             return self.read_albums(id, cx);
         }
@@ -840,17 +866,17 @@ impl Browser {
     }
 
     pub fn choose_side(&mut self, row: usize, cx: &mut Context<Self>) {
-        let searches = self.spotify.searches.len();
+        let searches = self.spotify.history.recent().len();
         if (1..=searches).contains(&row) {
-            let query = self.spotify.searches[row - 1].clone();
-            let same = self.spotify.found.as_ref();
-            if same.is_some_and(|found| found.search.query() == query) {
-                self.spotify.pages.clear();
+            let query = self.spotify.history.recent()[row - 1].clone();
+            let search = self.spotify.search.clone();
+            search.update(cx, |search, cx| search.set(&query, cx));
+            if row == 1 {
+                self.spotify.history.home();
+                self.spotify.searching = None;
                 self.spotify.select_side();
                 return cx.notify();
             }
-            let search = self.spotify.search.clone();
-            search.update(cx, |search, cx| search.set(&query, cx));
             self.search(cx);
         } else if row > searches + 1 {
             if self.spotify.needs_follow() {
@@ -858,7 +884,8 @@ impl Browser {
             }
             let artist = self.spotify.following.get(row - searches - 2).cloned();
             if let Some(artist) = artist {
-                self.spotify.pages.clear();
+                self.spotify.history.home();
+                self.spotify.searching = None;
                 self.open_artist(artist, cx);
             }
         }
@@ -892,7 +919,8 @@ impl Browser {
             };
             page.artwork = Some(self.ask(work, then, cx));
         }
-        self.spotify.pages.push(Page::Artist(page));
+        self.spotify.searching = None;
+        self.spotify.history.open(Page::Artist(page));
         self.spotify.select_side();
         self.read_albums(id, cx);
         cx.notify();
@@ -947,7 +975,8 @@ impl Browser {
             };
             page.artwork = Some(self.ask(work, then, cx));
         }
-        self.spotify.pages.push(Page::Album(page));
+        self.spotify.searching = None;
+        self.spotify.history.open(Page::Album(page));
         self.read_album(uri, cx);
         cx.notify();
     }
@@ -970,7 +999,7 @@ impl Browser {
     pub fn forget_what_was_asked(&mut self) {
         self.spotify.reading_following = None;
         self.spotify.reading_connection = None;
-        for page in &mut self.spotify.pages {
+        for page in self.spotify.history.pages_mut() {
             match page {
                 Page::Artist(artist) => {
                     artist.reading = None;
@@ -1002,7 +1031,16 @@ impl Browser {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        self.spotify.pages.pop();
+        self.spotify.searching = None;
+        self.spotify.history.back();
+        if self.spotify.history.pages().is_empty() {
+            if let Some(found) = &self.spotify.found {
+                let query = found.search.query();
+                self.spotify
+                    .search
+                    .update(cx, |field, cx| field.set(query, cx));
+            }
+        }
         self.spotify.select_side();
         cx.notify();
     }
@@ -1031,7 +1069,7 @@ impl Browser {
         let Some(row) = row else {
             return;
         };
-        let tracks = match (self.spotify.pages.last(), &self.spotify.found) {
+        let tracks = match (self.spotify.history.pages().last(), &self.spotify.found) {
             (Some(Page::Album(album)), _) => {
                 let Some(view) = &album.view else {
                     return;
@@ -1142,7 +1180,7 @@ impl Browser {
 
     /// Which tracks are in the library depends on more than the one click.
     fn reread_album(&mut self, cx: &mut Context<Self>) {
-        if let Some(Page::Album(album)) = self.spotify.pages.last() {
+        if let Some(Page::Album(album)) = self.spotify.history.pages().last() {
             self.read_album(album.uri.clone(), cx);
         }
     }
@@ -1151,7 +1189,7 @@ impl Browser {
     fn save_page(&mut self, cx: &mut Context<Self>) {
         if let Some(Page::Album(Album {
             view: Some(view), ..
-        })) = self.spotify.pages.last()
+        })) = self.spotify.history.pages().last()
         {
             let (uri, name) = (view.uri.clone(), view.name.clone());
             self.save_album(uri, name, view.artist.clone(), !view.saved_album, cx);
@@ -1290,7 +1328,7 @@ impl Browser {
             )
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
             .child(self.bottom(window, cx));
-        match (spotify.pages.last(), &spotify.found) {
+        match (spotify.history.pages().last(), &spotify.found) {
             (None, None) => tab
                 .child(
                     place(moved((103., 38., 290. + lists, 202. + extra.height)))
@@ -1376,7 +1414,7 @@ impl Browser {
     fn page_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (left, top, width, height) = PAGE_BUTTON;
         let area = |needed: f32| (left + self.extra.side(), top, needed.max(width), height);
-        let (action, drawn) = match self.spotify.pages.last()? {
+        let (action, drawn) = match self.spotify.history.pages().last()? {
             Page::Artist(artist) => {
                 let Choice { label, light, .. } = self.spotify.follow_choice(&artist.id);
                 let light = light.unwrap_or(art::AMBER_DIM);
@@ -1401,7 +1439,7 @@ impl Browser {
 
     pub fn path(&self) -> String {
         let query = self.spotify.found.iter().map(|found| found.search.query());
-        let pages = self.spotify.pages.iter().map(|page| match page {
+        let pages = self.spotify.history.pages().iter().map(|page| match page {
             Page::Artist(artist) => artist.name.as_str(),
             Page::Album(album) => album.name.as_str(),
         });
@@ -1469,6 +1507,63 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_search_reuses_rows_and_retires_pending_queries() {
+        use crate::{browser::tests::ML, player::tests::Rig};
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../crates/retune-app/src/spotify_browse/search-pages.json"
+        ))
+        .unwrap();
+        let mut rig = Rig::open();
+        rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+        rig.click(ML.0, ML.1);
+        let window = rig.open_library();
+        rig.see(window, |browser, cx| {
+            browser.forget_what_was_asked();
+            for name in ["first", "second", "first"] {
+                browser.show_results(
+                    name.into(),
+                    serde_json::from_value(fixture["head"].clone()).unwrap(),
+                );
+            }
+            assert_eq!(browser.spotify.history.recent(), &["first", "second"]);
+            browser.spotify.rows_mut(Pane::Artists).unwrap().selected = Some(1);
+            let pending = browser.spotify.history.begin("third").unwrap();
+            browser.open_album("spotify:album:test".into(), "Detail".into(), None, cx);
+            assert_eq!(browser.path(), "first ▸ Detail");
+            assert!(browser
+                .spotify
+                .history
+                .finish(pending, Err("late".to_string().into()))
+                .is_none());
+            browser
+                .spotify
+                .search
+                .update(cx, |field, cx| field.set("elsewhere", cx));
+            browser.search(cx);
+            assert!(browser.spotify.history.searching());
+            browser.back(cx);
+            assert_eq!(browser.spotify.search.read(cx).text(), "first");
+            assert_eq!(browser.path(), "first");
+            assert!(!browser.spotify.history.searching());
+            browser.open_album("spotify:album:test".into(), "Detail".into(), None, cx);
+            browser
+                .spotify
+                .search
+                .update(cx, |field, cx| field.set("elsewhere", cx));
+            browser.search(cx);
+            browser.choose_side(1, cx);
+            assert!(!browser.spotify.history.searching());
+            assert!(browser.spotify.searching.is_none());
+            assert_eq!(browser.path(), "first");
+            assert_eq!(browser.spotify.search.read(cx).text(), "first");
+            assert_eq!(
+                browser.spotify.rows(Pane::Artists).unwrap().selected,
+                Some(1)
+            );
+        });
+    }
+
+    #[test]
     fn refreshing_album_retires_old_reply_but_keeps_pending_artwork() {
         use crate::{
             browser::tests::{live, ML},
@@ -1494,7 +1589,7 @@ mod tests {
                 })
                 .unwrap();
             }));
-            browser.spotify.pages.push(Page::Album(page));
+            browser.spotify.history.open(Page::Album(page));
         });
         for response in [first, second] {
             rig.see(window, |browser, cx| {

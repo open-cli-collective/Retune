@@ -1,4 +1,7 @@
 //! Spotify result projection and browsing independent of the desktop runtime.
+mod navigation;
+pub(crate) mod reads;
+pub use navigation::{SpotifyHistory, SpotifyQuery};
 mod search;
 mod selection;
 use crate::{
@@ -556,16 +559,46 @@ pub async fn search_page<F: std::future::Future<Output = Result<(), UserMessage>
     }
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    if !provider.load_tokens().await?.is_some() {
-        return Err(MessageCode::SpotifyNotConnected.saying("Connect to Spotify to search."));
-    }
-    let response = search_with_source(provider.as_ref(), query.trim(), offset).await?;
+    let query = query.trim();
+    let key = reads::Key(revision, query.to_owned(), offset);
+    search_results(
+        session,
+        key,
+        async {
+            if !provider.load_tokens().await?.is_some() {
+                return Err(
+                    MessageCode::SpotifyNotConnected.saying("Connect to Spotify to search.")
+                );
+            }
+            search_with_source(provider.as_ref(), query, offset).await
+        },
+        network_success,
+        snapshot,
+    )
+    .await
+}
+
+async fn search_results<F: std::future::Future<Output = Result<(), UserMessage>>>(
+    session: &SpotifySession,
+    key: reads::Key,
+    load: impl std::future::Future<Output = Result<SearchResultsWithSource, UserMessage>>,
+    network_success: impl FnOnce(SearchSource) -> F,
+    snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
+) -> Result<SearchResults, UserMessage> {
+    let revision = key.0;
+    let mut results = session
+        .searches
+        .run(key, async {
+            let response = load.await?;
+            if response.source == SearchSource::Network {
+                let _grant = session.commit_revision(revision).await?;
+                network_success(response.source).await?;
+            }
+            Ok(response.results)
+        })
+        .await?;
     let _grant = session.commit_revision(revision).await?;
-    if response.source == SearchSource::Network {
-        network_success(response.source).await?;
-    }
     let (library, membership) = snapshot();
-    let mut results = response.results;
     mark_album_membership(
         library.library(),
         membership.state(),
@@ -582,7 +615,24 @@ pub async fn album_page(
 ) -> Result<AlbumPageView, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    let album = provider.album(spotify_id(uri, "album")?).await?;
+    let id = spotify_id(uri, "album")?;
+    album_results(
+        session,
+        reads::Key(revision, id.to_owned(), 0),
+        async { Ok(provider.album(id).await?) },
+        snapshot,
+    )
+    .await
+}
+
+async fn album_results(
+    session: &SpotifySession,
+    key: reads::Key,
+    load: impl std::future::Future<Output = Result<Album, UserMessage>>,
+    snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
+) -> Result<AlbumPageView, UserMessage> {
+    let revision = key.0;
+    let album = session.albums.run(key, load).await?;
     let _grant = session.commit_revision(revision).await?;
     let (library, membership) = snapshot();
     Ok(album_page_view(&library, membership.state(), album))
@@ -921,5 +971,108 @@ mod tests {
                 && result.albums.items.is_empty()
                 && result.artists.items.is_empty()
         );
+    }
+
+    fn snapshot(saved: bool) -> (BrowseSnapshot, Arc<PublishedMembership>) {
+        let library = crate::library::LibrarySession::new(Library::new());
+        let mut state = SpotifyLibraryState {
+            account_id: "test".into(),
+            complete: true,
+            ..Default::default()
+        };
+        if saved {
+            let uri = "spotify:album:a".to_string();
+            state.saved_albums.insert(
+                uri.clone(),
+                Arc::new(SavedAlbumRecord {
+                    uri,
+                    name: "a".into(),
+                    artists: vec![],
+                    release_date: None,
+                    album_type: None,
+                    added_at: None,
+                    track_uris: vec![],
+                }),
+            );
+        }
+        (
+            library.browse_snapshot(None),
+            PublishedMembership::new(state),
+        )
+    }
+
+    #[tokio::test]
+    async fn overlapping_browse_reads_share_network_work_but_project_each_snapshot() {
+        use std::cell::Cell;
+        let session = SpotifySession::default();
+        let searches = Cell::new(0);
+        let quota = Cell::new(0);
+        let albums = Cell::new(0);
+        let key = || reads::Key(session.revision(), "a".into(), 0);
+        let search = |saved| {
+            search_results(
+                &session,
+                key(),
+                async {
+                    searches.set(searches.get() + 1);
+                    tokio::task::yield_now().await;
+                    let fixture: serde_json::Value =
+                        serde_json::from_str(include_str!("spotify_browse/search-pages.json"))
+                            .unwrap();
+                    Ok(SearchResultsWithSource {
+                        results: serde_json::from_value(fixture["head"].clone()).unwrap(),
+                        source: SearchSource::Network,
+                    })
+                },
+                |_| async {
+                    quota.set(quota.get() + 1);
+                    Ok(())
+                },
+                move || snapshot(saved),
+            )
+        };
+        let album = |saved| {
+            album_results(
+                &session,
+                key(),
+                async {
+                    albums.set(albums.get() + 1);
+                    tokio::task::yield_now().await;
+                    Ok(serde_json::from_value(
+                        serde_json::json!({"id":"a","uri":"spotify:album:a","name":"a"}),
+                    )
+                    .unwrap())
+                },
+                move || snapshot(saved),
+            )
+        };
+        let (a, b, c, d) =
+            tokio::try_join!(search(false), search(true), album(false), album(true)).unwrap();
+        assert_eq!((searches.get(), quota.get(), albums.get()), (1, 1, 1));
+        assert!(!a.albums.items[0].in_library && b.albums.items[0].in_library);
+        assert!(!c.saved_album && d.saved_album);
+
+        // Let the initializer publish, then change accounts before the
+        // second caller can consume the already shared result.
+        let mut first = Box::pin(search(false));
+        let mut later = Box::pin(search(true));
+        let mut album_first = Box::pin(album(false));
+        let mut album_later = Box::pin(album(true));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut later).is_pending());
+        assert!(futures_util::poll!(&mut album_first).is_pending());
+        assert!(futures_util::poll!(&mut album_later).is_pending());
+        first.await.unwrap();
+        album_first.await.unwrap();
+        session.invalidate().await;
+        assert_eq!(
+            later.await.unwrap_err(),
+            UserMessage::from(MessageCode::SpotifyConnectionChanged)
+        );
+        assert_eq!(
+            album_later.await.unwrap_err(),
+            UserMessage::from(MessageCode::SpotifyConnectionChanged)
+        );
+        assert_eq!((searches.get(), quota.get(), albums.get()), (2, 2, 2));
     }
 }
