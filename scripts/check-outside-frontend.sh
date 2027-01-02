@@ -15,4 +15,6 @@ sed "s|path = \"../../crates/retune-app\"|git = \"file://$root\", rev = \"$commi
 grep -q "rev = \"$commit\"" "$outside/Cargo.toml"
 
 cd "$outside"
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}/outside" cargo check
+# CI can reuse compiled dependencies without changing the external workspace,
+# its feature resolution or the Git revision Cargo checks out.
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/outside}" cargo check
