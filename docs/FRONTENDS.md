@@ -390,7 +390,8 @@ visuals local and wait for confirmation before assuming a write succeeded.
 
 ### Editing a playlist from a view
 
-Within one `retune serve` session, `openPlaylist` returns `rows` and
+The CLI exposes `playlist open ID` for inspection. Within one
+`retune serve` session, `openPlaylist` returns `rows` and
 `generation`. Send that generation with `moveInPlaylist` or
 `removeFromPlaylist` and use source positions. Native callers use
 `TrackList::playlist_generation` and the corresponding `_at` methods.
