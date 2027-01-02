@@ -626,3 +626,13 @@ response handler without cancelling shared provider work.
 target one URI. Play materializes the queue at the chosen index. Only album
 details expose individual save status, so a search hit already in the library
 cannot be used to remove an individual save.
+
+### Overlapping browse reads
+
+Each Spotify session coordinates overlapping search pages by authorization
+revision, trimmed query and offset, and albums by revision and Spotify ID.
+The first caller reads provider data and handles search quota success. Each
+caller rechecks the revision and projects its own current library membership.
+Completed requests and errors leave the table. Cancellation lets a remaining
+waiter initialize the read, and the last cancellation removes the entry.
+Artist pages keep their existing per-artist coordination.

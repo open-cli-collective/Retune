@@ -1,4 +1,5 @@
 //! Spotify result projection and browsing independent of the desktop runtime.
+pub(crate) mod reads;
 mod search;
 mod selection;
 use crate::{
@@ -556,16 +557,26 @@ pub async fn search_page<F: std::future::Future<Output = Result<(), UserMessage>
     }
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    if !provider.load_tokens().await?.is_some() {
-        return Err(MessageCode::SpotifyNotConnected.saying("Connect to Spotify to search."));
-    }
-    let response = search_with_source(provider.as_ref(), query.trim(), offset).await?;
+    let query = query.trim();
+    let key = reads::Key(revision, query.to_owned(), offset);
+    let mut results = session
+        .searches
+        .run(key, async {
+            if !provider.load_tokens().await?.is_some() {
+                return Err(
+                    MessageCode::SpotifyNotConnected.saying("Connect to Spotify to search.")
+                );
+            }
+            let response = search_with_source(provider.as_ref(), query, offset).await?;
+            if response.source == SearchSource::Network {
+                let _grant = session.commit_revision(revision).await?;
+                network_success(response.source).await?;
+            }
+            Ok(response.results)
+        })
+        .await?;
     let _grant = session.commit_revision(revision).await?;
-    if response.source == SearchSource::Network {
-        network_success(response.source).await?;
-    }
     let (library, membership) = snapshot();
-    let mut results = response.results;
     mark_album_membership(
         library.library(),
         membership.state(),
@@ -582,7 +593,13 @@ pub async fn album_page(
 ) -> Result<AlbumPageView, UserMessage> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    let album = provider.album(spotify_id(uri, "album")?).await?;
+    let id = spotify_id(uri, "album")?;
+    let album = session
+        .albums
+        .run(reads::Key(revision, id.to_owned(), 0), async {
+            Ok(provider.album(id).await?)
+        })
+        .await?;
     let _grant = session.commit_revision(revision).await?;
     let (library, membership) = snapshot();
     Ok(album_page_view(&library, membership.state(), album))
