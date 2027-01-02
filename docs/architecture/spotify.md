@@ -736,7 +736,8 @@ fresh projection, as does saving or removing the displayed album. Keep
 read a fresh snapshot. A view notification failure never retries a write.
 
 A preparation revision can be retired before credential persistence. The public
-revision advances only when the new grant or sign-out commits. Connection
+revision advances on committed grant replacement, sign-out or client ID
+reconfiguration. Each publishes the updated connection to existing views. Connection
 reads share the commit gate with credential writers. The worker performing
 the token write retains exclusive access through publication. Disconnect
 retires any interim artist entries again when the credential clear commits.

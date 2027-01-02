@@ -443,6 +443,63 @@ impl Services {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn connected_client_reconfiguration_publishes_the_next_edit_revision() {
+        use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, Tokens};
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::for_test(
+            dir.path(),
+            retune_core::model::Library::new(),
+            Default::default(),
+            crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
+            crate::lastfm::importer::Service::new(dir.path()),
+        );
+        let tokens = Tokens {
+            access: "test".into(),
+            refresh: "test".into(),
+            expires_at: 0,
+            scopes: String::new(),
+            playback_credentials: None,
+        };
+        services.token_store = Arc::new(CachedTokenStore::new(Box::new(InMemoryTokenStore::new(
+            Some(tokens),
+        ))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        services.events = Arc::new(move |event| {
+            tx.send(event).unwrap();
+            Ok(())
+        });
+        let old = services.connection().await.unwrap();
+        assert!(old.connected);
+        services
+            .update_settings(crate::settings::SettingsPatch {
+                spotify_client_id: Some("replacement".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        services.spotify_changed(SpotifyUpdate::Artist {
+            id: "artist".into(),
+            following: true,
+        });
+        let revisions = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                AppEvent::ConnectionChanged(state) if state.connected => {
+                    Some(("connection", state.session_revision))
+                }
+                AppEvent::SpotifyChanged(change) => Some(("edit", change.session_revision)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let revision = services.connection().await.unwrap().session_revision;
+        assert!(revision > old.session_revision);
+        assert_eq!(
+            revisions,
+            vec![("connection", revision), ("edit", revision)]
+        );
+    }
+
     #[test]
     fn track_destinations_are_canonical() {
         let track: Track = serde_json::from_value(serde_json::json!({
