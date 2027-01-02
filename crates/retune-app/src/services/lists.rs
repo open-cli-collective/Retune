@@ -1,6 +1,6 @@
 //! Lists of tracks to show and to play from, the same for every source.
 mod songs;
-pub use songs::{Song, SongList};
+pub use songs::{Song, SongGroups, SongList, SongSelection};
 mod updates;
 use super::{views::validate_browse_input, Services};
 use crate::library::BrowseSnapshot;
@@ -323,10 +323,10 @@ impl TrackList {
     /// Complete library metadata from this list's snapshot. An external
     /// row or a queue entry without a matching identity returns None.
     pub fn library_track(&self, index: usize) -> Option<Track> {
-        self.library_view(index).map(Track::new)
+        self.library_view(index, true).map(Track::new)
     }
 
-    fn library_view(&self, index: usize) -> Option<TrackView<'_>> {
+    fn library_view(&self, index: usize, include_rating: bool) -> Option<TrackView<'_>> {
         let position = match &self.rows {
             Rows::Library(plan) => plan.position(index)?,
             Rows::Playlist { rows, .. } => match rows.get(self.source_row(index)?)? {
@@ -339,7 +339,11 @@ impl TrackList {
         let track = library.tracks().get(position)?;
         Some(TrackView::from_track(
             track,
-            library.effective_rating(track),
+            if include_rating {
+                library.effective_rating(track)
+            } else {
+                None
+            },
         ))
     }
 

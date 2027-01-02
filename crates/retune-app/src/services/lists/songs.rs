@@ -2,7 +2,10 @@
 //! that mixes repeated library tracks and external recordings.
 use super::{Services, Sort, Track, TrackFilter, TrackList, TrackRef, UserMessage};
 use crate::api::MessageCode;
-use std::sync::Arc;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Default)]
 pub struct Song<'a> {
@@ -40,11 +43,11 @@ enum Storage {
     Scan(Vec<Track>),
 }
 
-pub struct SongList(Storage);
+pub struct SongList(Storage, OnceLock<Vec<String>>);
 
 impl Default for SongList {
     fn default() -> Self {
-        Self(Storage::Scan(Vec::new()))
+        Self(Storage::Scan(Vec::new()), OnceLock::new())
     }
 }
 
@@ -55,10 +58,10 @@ impl Services {
         sort: Sort,
     ) -> Result<SongList, UserMessage> {
         match self.library_list(filter.clone(), sort).await {
-            Ok(list) => Ok(SongList(Storage::Pinned(Box::new(list)))),
+            Ok(list) => Ok(SongList(Storage::Pinned(Box::new(list)), OnceLock::new())),
             Err(error) if error.reason == MessageCode::LibraryChanged => {
                 let page = self.tracks(filter, sort).await?;
-                Ok(SongList(Storage::Scan(page.tracks)))
+                Ok(SongList(Storage::Scan(page.tracks), OnceLock::new()))
             }
             Err(error) => Err(error),
         }
@@ -70,7 +73,7 @@ impl Services {
         sort: Sort,
     ) -> Result<SongList, UserMessage> {
         let list = self.playlist_list(id, sort).await?;
-        Ok(SongList(Storage::Pinned(Box::new(list))))
+        Ok(SongList(Storage::Pinned(Box::new(list)), OnceLock::new()))
     }
 }
 
@@ -108,6 +111,10 @@ impl SongList {
     }
 
     pub fn get(&self, at: usize) -> Option<Song<'_>> {
+        self.row(at, true)
+    }
+
+    fn row(&self, at: usize, include_rating: bool) -> Option<Song<'_>> {
         fn year(date: &str) -> Option<&str> {
             date.get(..4)
         }
@@ -136,7 +143,7 @@ impl SongList {
                 });
             }
         };
-        if let Some(t) = list.library_view(at) {
+        if let Some(t) = list.library_view(at, include_rating) {
             return Some(Song {
                 id: Some(t.id),
                 uri: t.uri,
@@ -168,5 +175,131 @@ impl SongList {
             enabled: t.enabled,
             ..Song::default()
         })
+    }
+}
+
+#[derive(Default)]
+pub struct SongSelection {
+    pub genre: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+/// Positions are in the original list's display order, including duplicates.
+#[derive(Default)]
+pub struct SongGroups {
+    pub genres: Vec<String>,
+    pub artists: Vec<(String, usize)>,
+    pub albums: Vec<(String, Option<String>)>,
+    pub rows: Vec<usize>,
+    pub secs: u64,
+}
+
+impl SongList {
+    /// Narrow from genre to artist to album, repairing selections that have
+    /// disappeared. Evaluate the text predicate only once per candidate.
+    pub fn groups(
+        &self,
+        selection: &mut SongSelection,
+        query: &str,
+        search_genre: bool,
+        ignore_the: bool,
+    ) -> SongGroups {
+        let song = |i| self.row(i, false).expect("row in pinned song list");
+        let query = query.trim().to_lowercase();
+        let keys = (!query.is_empty()).then(|| {
+            self.1.get_or_init(|| {
+                (0..self.len())
+                    .map(|i| {
+                        let t = song(i);
+                        format!("{}\n{}\n{}", t.name, t.artist, t.album).to_lowercase()
+                    })
+                    .collect()
+            })
+        });
+        let mut genres = BTreeSet::new();
+        let mut rows = Vec::new();
+        for i in 0..self.len() {
+            let t = song(i);
+            if let Some(keys) = keys {
+                if !keys[i].contains(&query)
+                    && !(search_genre
+                        && t.genre != retune_core::UNCATEGORIZED
+                        && t.genre.to_lowercase().contains(&query))
+                {
+                    continue;
+                }
+            }
+            genres.insert(t.genre);
+            rows.push(i);
+        }
+        if let Some(genre) = &selection.genre {
+            if genres.contains(genre.as_str()) {
+                rows.retain(|&i| song(i).genre == genre);
+            } else {
+                selection.genre = None;
+            }
+        }
+        let mut genres: Vec<_> = genres.into_iter().map(str::to_owned).collect();
+        genres.sort_by_cached_key(|name| (name != retune_core::UNCATEGORIZED, name.to_lowercase()));
+        let mut artists = HashMap::<&str, usize>::new();
+        for &i in &rows {
+            *artists.entry(song(i).artist).or_default() += 1;
+        }
+        if let Some(artist) = &selection.artist {
+            if artists.contains_key(artist.as_str()) {
+                rows.retain(|&i| song(i).artist == artist);
+            } else {
+                selection.artist = None;
+            }
+        }
+        let mut artists: Vec<_> = artists
+            .into_iter()
+            .map(|(n, c)| (n.to_owned(), c))
+            .collect();
+        artists.sort_by_cached_key(|(name, _)| {
+            let lower = name.to_lowercase();
+            let key = match lower.strip_prefix("the ") {
+                Some(rest) if ignore_the => rest.to_owned(),
+                _ => lower,
+            };
+            (key, name.clone())
+        });
+        let mut albums = HashMap::<&str, Option<&str>>::new();
+        for &i in &rows {
+            let t = song(i);
+            let year = albums.entry(t.album).or_default();
+            *year = year.or(t.year);
+        }
+        if let Some(album) = &selection.album {
+            if albums.contains_key(album.as_str()) {
+                rows.retain(|&i| song(i).album == album);
+            } else {
+                selection.album = None;
+            }
+        }
+        let mut albums: Vec<_> = albums
+            .into_iter()
+            .map(|(n, y)| (n.to_owned(), y.map(str::to_owned)))
+            .collect();
+        albums.sort_by_cached_key(|(name, year)| {
+            (
+                if selection.artist.is_some() {
+                    year.clone()
+                } else {
+                    None
+                },
+                name.to_lowercase(),
+                name.clone(),
+            )
+        });
+        let secs = rows.iter().map(|&i| song(i).secs).sum();
+        SongGroups {
+            genres,
+            artists,
+            albums,
+            rows,
+            secs,
+        }
     }
 }

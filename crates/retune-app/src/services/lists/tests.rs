@@ -566,3 +566,37 @@ async fn native_songs_borrow_the_snapshot_and_only_refresh_stable_orders() {
     assert_eq!(songs.refresh(&services), None);
     assert_eq!(songs.get(3999).unwrap().id, Some(id));
 }
+
+#[tokio::test]
+async fn song_groups_keep_list_order_and_repair_vanished_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4000));
+    let songs = services
+        .library_songs(Default::default(), Sort::default())
+        .await
+        .unwrap();
+    let mut selected = SongSelection {
+        artist: Some("Artist 1".into()),
+        album: Some("Album 3".into()),
+        ..Default::default()
+    };
+    let page = songs.groups(&mut selected, "", true, true);
+    assert_eq!(page.artists.iter().map(|(_, n)| n).sum::<usize>(), 4000);
+    assert_eq!(page.albums.len(), 5);
+    assert!(page.rows.windows(2).all(|pair| pair[0] < pair[1]));
+    let expected: Vec<_> = (0..songs.len())
+        .filter(|&i| {
+            let t = songs.get(i).unwrap();
+            t.artist == "Artist 1" && t.album == "Album 3"
+        })
+        .collect();
+    assert_eq!(page.rows, expected);
+    let one = songs.groups(&mut selected, " sOnG 3999 ", false, true);
+    assert_eq!(one.rows.len(), 1);
+    assert_eq!(one.secs, 4059);
+    assert!(selected.album.is_none() && selected.artist.is_none());
+    assert!(songs
+        .groups(&mut selected, "uncategorized", true, true)
+        .rows
+        .is_empty());
+}

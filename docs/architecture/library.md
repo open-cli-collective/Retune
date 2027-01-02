@@ -786,3 +786,10 @@ and order are stable. This also covers repeated playlist entries and readers
 that missed more than the row history. Reopen on `None`, including for the
 scan fallback, activity-sensitive views after changes, or a new catalog.
 Playlist membership and settings still require independent invalidation.
+
+`SongList::groups` evaluates the query once per list entry, then narrows the
+remaining positions by genre, artist and album. Genre search follows pane or
+column visibility and excludes the placeholder for missing genres. The
+application repairs selections as choices disappear. Positions preserve
+display order, so a client can locate the same occurrence by binary search.
+Grouping skips inherited rating lookup. Displaying a song includes it.
