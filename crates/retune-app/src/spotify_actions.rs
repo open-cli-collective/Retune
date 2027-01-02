@@ -253,7 +253,7 @@ pub async fn save_tracks<G: ActionGuard>(
     library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
     cooldown_store: &(impl ActionErrors<G::Error> + Sync),
     uris: Vec<String>,
-    cached_tracks: Vec<NewTrack>,
+    cached_tracks: impl FnOnce(&[String]) -> Vec<NewTrack>,
     added_at: u64,
 ) -> Result<Vec<u64>, G::Error> {
     let provider = session.provider()?;
@@ -297,7 +297,7 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
         library_owner,
         cooldown_store,
         uris,
-        cached_tracks,
+        |_| cached_tracks,
         added_at,
     )
     .await?;
@@ -311,47 +311,74 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     .await
 }
 
+// A warm browse index covers active rows only. Check archives separately
+// and retain both the raw and canonical identity for merged recordings.
+fn missing_tracks(view: &crate::library::BrowseSnapshot, uris: &[String]) -> Vec<String> {
+    let library = view.library();
+    let warm = view.has_uri_index();
+    let mut candidates = uris.iter().filter(|uri| {
+        !warm || (view.resolved_track(uri).is_none() && view.track_at_uri(uri).is_none())
+    });
+    let active = (!warm).then(|| library.tracks().iter());
+    let mut rows = active
+        .into_iter()
+        .flatten()
+        .chain(library.archived_tracks());
+    if uris.len() == 1 {
+        let Some(uri) = candidates.next() else {
+            return vec![];
+        };
+        let canonical = library.canonical_uri(uri);
+        return if rows.any(|row| row.uri == *uri || row.uri == canonical) {
+            vec![]
+        } else {
+            vec![uri.clone()]
+        };
+    }
+    let candidates = candidates.collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return vec![];
+    }
+    let wanted = candidates
+        .iter()
+        .flat_map(|uri| [uri.as_str(), library.canonical_uri(uri)])
+        .collect::<HashSet<_>>();
+    let present = rows
+        .map(|row| row.uri.as_str())
+        .filter(|uri| wanted.contains(uri))
+        .collect::<HashSet<_>>();
+    candidates
+        .into_iter()
+        .filter(|uri| {
+            !present.contains(uri.as_str()) && !present.contains(library.canonical_uri(uri))
+        })
+        .cloned()
+        .collect()
+}
+
 async fn prepare_tracks<T: Transport, E: From<String> + From<UserMessage>>(
     provider: &SpotifyClient<T>,
     library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
     cooldown_store: &(impl ActionErrors<E> + Sync),
     uris: Vec<String>,
-    cached_tracks: Vec<retune_core::model::NewTrack>,
+    cached_tracks: impl FnOnce(&[String]) -> Vec<NewTrack>,
     added_at: u64,
 ) -> Result<PreparedTracks, E> {
-    let mut seen = HashSet::new();
-    let uris = uris
-        .into_iter()
-        .filter(|uri| seen.insert(uri.clone()))
-        .collect::<Vec<_>>();
+    let mut uris = uris;
+    if uris.len() > 1 {
+        let mut seen = HashSet::new();
+        uris.retain(|uri| seen.insert(uri.clone()));
+    }
     if uris.iter().any(|uri| track_id(uri).is_none()) {
         return Err("Expected Spotify track URIs".to_string().into());
     }
-    let requested_uris = uris.clone();
-    if requested_uris.is_empty() {
-        return Ok(PreparedTracks {
-            requested_uris,
-            tracks: HashMap::new(),
-            added_at,
-        });
-    }
-    let initially_present = library_owner.read(|library| {
-        let known = library
-            .known_tracks()
-            .map(|track| track.uri.as_str())
-            .collect::<HashSet<_>>();
-        requested_uris
-            .iter()
-            .filter(|uri| {
-                known.contains(uri.as_str()) || known.contains(library.canonical_uri(uri))
-            })
-            .cloned()
-            .collect::<HashSet<_>>()
-    })?;
-    let missing_uris = uris
-        .into_iter()
-        .filter(|uri| !initially_present.contains(uri))
-        .collect::<Vec<_>>();
+    let requested_uris = uris;
+    let missing_uris = missing_tracks(&library_owner.browse_snapshot(), &requested_uris);
+    let cached_tracks = if missing_uris.is_empty() {
+        vec![]
+    } else {
+        cached_tracks(&missing_uris)
+    };
     let mut tracks = cached_tracks
         .into_iter()
         .map(|mut track| {
@@ -572,6 +599,48 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn save_preflight_handles_cold_and_indexed_aliases_and_removed_rows() {
+        use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            ..Default::default()
+        }));
+        let ids = [
+            library.tracks()[0].id,
+            library.tracks()[1].id,
+            library.tracks()[2].id,
+        ];
+        library
+            .merge_tracks(
+                &ids[..2],
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Highest,
+                    merged_at: 123,
+                },
+            )
+            .unwrap();
+        library.remove_tracks(&ids[2..]).unwrap();
+        let view = crate::library::LibrarySession::new(library).browse_snapshot(None);
+        let uris = [0, 1, 2, 49999, 50000].map(|n| format!("spotify:track:{n}"));
+        for warm in [false, true] {
+            if warm {
+                assert!(view.track_at_uri(&uris[3]).is_some());
+            }
+            for uri in &uris[..4] {
+                assert!(missing_tracks(&view, std::slice::from_ref(uri)).is_empty());
+            }
+            assert_eq!(missing_tracks(&view, &uris), uris[4..]);
+            assert_eq!(missing_tracks(&view, &uris[4..]), uris[4..]);
+            assert_eq!(view.has_uri_index(), warm);
+        }
+    }
+
     #[test]
     #[ignore = "release album save matching timings"]
     fn audit_save_matching() {

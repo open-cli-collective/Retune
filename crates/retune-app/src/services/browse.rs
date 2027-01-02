@@ -197,14 +197,13 @@ impl Services {
     /// Returns the library ID of each track, in order.
     pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, UserMessage> {
         actions::validate_spotify_track_uris(&uris)?;
-        let cached = self.playlists.cached_library_tracks(&uris);
         let ids = actions::save_tracks(
             &self.spotify_session,
             &self.spotify_membership,
             &self.library.owner(),
             &self.cooldown_store,
             uris,
-            cached,
+            |missing| self.playlists.cached_library_tracks(missing),
             unix_now(),
         )
         .await

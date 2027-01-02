@@ -670,3 +670,10 @@ The shared route resolver allows 4 KiB per query, up to 128 detail entries
 including the new entry for Open, and 512 UTF-8 bytes per identifier, URI
 or highlight.
 The desktop dispatches this command asynchronously.
+
+Interactive track saves check the active catalog and archived identities before
+looking at playlists. They borrow an existing browse URI index when warm and
+scan without building a catalog-wide set when cold. Batch scratch space scales
+with the request. Only missing URIs go to playlist metadata lookup. Provider
+writes, membership persistence and local restoration still use the original
+requested identities.
