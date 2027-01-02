@@ -50,6 +50,7 @@ const COMMANDS: &[&str] = &[
     "playlist shadow p",
     "playlist stop-shadowing p",
     "playlist refresh-shadows",
+    r#"spotify route {"query":"jazz","navigation":[],"action":{"kind":"restore","uri":"u"}}"#,
     "spotify destination u album",
     "playlist order p q",
     "playlist delete p",

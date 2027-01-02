@@ -369,3 +369,9 @@ from the library. Keep the search rows in the host. Restoring retargets only
 the top album's highlight. Earlier visits to the same album retain their own
 highlights. This pure operation requires neither a connection nor a playback
 command. Native callers can use `SpotifyRouteRequest::resolve` directly.
+
+The CLI accepts the same route object directly.
+
+```sh
+retune spotify route '{"query":"jazz","navigation":[],"action":{"kind":"restore","uri":"spotify:track:example"}}'
+```

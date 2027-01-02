@@ -181,7 +181,7 @@ pub fn request(command: Command) -> Result<Request, String> {
         Command::Shuffle { on } => Request::SetShuffle { on },
         Command::PendingPlay { cancel: false } => Request::GetPendingPlay {},
         Command::PendingPlay { cancel: true } => Request::CancelPendingPlay {},
-        Command::Spotify(command) => spotify(command),
+        Command::Spotify(command) => spotify(command)?,
         Command::Playlist(command) => playlist(command),
         Command::Settings(command) => match command {
             Settings::Show => Request::GetSettings {},
@@ -244,8 +244,11 @@ fn edit_request(edit: Edit) -> Request {
     }
 }
 
-fn spotify(command: Spotify) -> Request {
-    match command {
+fn spotify(command: Spotify) -> Result<Request, String> {
+    Ok(match command {
+        Spotify::Route { json } => Request::ResolveSpotifyRoute {
+            route: read(&json)?,
+        },
         Spotify::State => Request::GetConnection {},
         Spotify::Connect => Request::ConnectSpotify {},
         Spotify::AuthorizePlayback => Request::AllowSpotifyPlayback {},
@@ -265,7 +268,7 @@ fn spotify(command: Spotify) -> Request {
         Spotify::SaveTracks { uris } => Request::SaveSpotifyTracks { uris },
         Spotify::UnsaveTrack { uri } => Request::UnsaveSpotifyTrack { uri },
         Spotify::Destination { uri, to } => Request::FindTrackPage { uri, to },
-    }
+    })
 }
 
 fn playlist(command: Playlist) -> Request {

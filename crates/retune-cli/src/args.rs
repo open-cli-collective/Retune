@@ -390,6 +390,10 @@ pub enum Spotify {
     UnsaveTrack {
         uri: String,
     },
+    /// Resolve a Spotify route from a JSON query, navigation array and action.
+    Route {
+        json: String,
+    },
     /// Find a track's album or artist.
     Destination {
         uri: String,
