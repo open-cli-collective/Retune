@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-spotify-route"
+description = "Enables the resolve_spotify_route command without any pre-configured scope."
+commands.allow = ["resolve_spotify_route"]
+
+[[permission]]
+identifier = "deny-resolve-spotify-route"
+description = "Denies the resolve_spotify_route command without any pre-configured scope."
+commands.deny = ["resolve_spotify_route"]

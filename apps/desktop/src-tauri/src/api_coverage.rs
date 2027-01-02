@@ -70,6 +70,7 @@ const REQUESTS: &[(&str, &str)] = &[
     ("disconnect_spotify", "disconnectSpotify"),
     ("sync_from_spotify", "syncSpotify"),
     ("spotify_sync_status", "getSyncStatus"),
+    ("resolve_spotify_route", "resolveSpotifyRoute"),
     ("spotify_search", "searchSpotify"),
     ("spotify_album_page", "getSpotifyAlbum"),
     ("spotify_artist_page", "getSpotifyArtist"),

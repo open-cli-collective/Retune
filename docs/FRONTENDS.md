@@ -357,3 +357,15 @@ current view on failure. A missing ticket means blank or already pending text.
 A missing completion means a more recent action superseded the request.
 Always complete a cancelled search with an error or retire it through navigation.
 Use `open`, `back` and `home` for detail pages, and `disconnect` on sign-out.
+
+### Spotify routes and playback origins
+
+`resolveSpotifyRoute` accepts a `route` with the search `query`, a `navigation`
+array of artist and album entries and one `action`. Use `{"kind":"open","entry":{"kind":"artist","id":"…"}}`,
+`{"kind":"back"}` or `{"kind":"restore","uri":"spotify:track:…"}`. The reply
+contains the updated navigation array, `backTo` label target, `close` flag and
+optional `reveal` URI for results. A blank query means the detail was opened
+from the library. Keep the search rows in the host. Restoring retargets only
+the top album's highlight. Earlier visits to the same album retain their own
+highlights. This pure operation requires neither a connection nor a playback
+command. Native callers can use `SpotifyRouteRequest::resolve` directly.

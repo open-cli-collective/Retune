@@ -648,3 +648,9 @@ Retroamp stores the per-page rows, artwork and response tasks in the native
 history. Selecting the current search restores its text and selection without
 a read. Switching to a followed artist starts a new detail path. The desktop
 and Retroamp both use the same session read coordination through Services.
+
+The stateless `resolveSpotifyRoute` request uses the same history transitions
+for open, Back and playback-origin restore. A window can keep multiple saved
+paths without sharing a mutable cursor with other windows. The request carries
+route entries and the query. No search rows, artwork or playback queue cross
+this boundary, and route resolution performs no provider reads.

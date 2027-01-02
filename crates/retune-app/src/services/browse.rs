@@ -23,11 +23,17 @@ pub enum SpotifyDestination {
     Artist,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SpotifyNavigation {
-    Album { uri: String, highlight: String },
-    Artist { id: String },
+    Album {
+        uri: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        highlight: String,
+    },
+    Artist {
+        id: String,
+    },
 }
 
 fn track_destination(

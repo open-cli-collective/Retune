@@ -270,6 +270,8 @@ requests! { |services, progress|
     SaveSpotifyTracks { uris: Vec<String> } -> Vec<u64> = services.save_spotify_tracks(uris).await;
     /// Remove a track from the Spotify library.
     UnsaveSpotifyTrack { uri: String } -> () = services.unsave_spotify_track(uri).await;
+    /// Navigate or restore a Spotify playback origin without loading any music.
+    ResolveSpotifyRoute { route: SpotifyRouteRequest } -> SpotifyRoute = Ok(route.resolve());
     /// Find a track's album or artist.
     FindTrackPage { uri: String, to: SpotifyDestination } -> SpotifyNavigation
         = services.track_destination(&uri, to).await;

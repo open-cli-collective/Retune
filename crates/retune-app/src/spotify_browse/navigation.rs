@@ -31,6 +31,16 @@ impl SpotifyQuery {
 }
 
 impl<Page> SpotifyHistory<Page> {
+    pub(super) fn from_pages(pages: Vec<Page>) -> Self {
+        Self {
+            pages,
+            ..Self::default()
+        }
+    }
+    pub(super) fn into_pages(self) -> Vec<Page> {
+        self.pages
+    }
+
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }

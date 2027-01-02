@@ -1,5 +1,7 @@
 //! Spotify result projection and browsing independent of the desktop runtime.
 mod navigation;
+mod route;
+pub use route::{SpotifyBackTarget, SpotifyRoute, SpotifyRouteAction, SpotifyRouteRequest};
 pub(crate) mod reads;
 pub use navigation::{SpotifyHistory, SpotifyQuery};
 mod search;

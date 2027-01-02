@@ -939,6 +939,7 @@ pub fn run() {
             spotify_commands::disconnect_spotify,
             spotify_commands::sync_from_spotify,
             spotify_commands::spotify_sync_status,
+            spotify_commands::resolve_spotify_route,
             spotify_commands::spotify_search,
             spotify_commands::spotify_album_page,
             spotify_commands::spotify_artist_page,

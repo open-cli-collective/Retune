@@ -1,10 +1,15 @@
 use crate::AppState;
 use retune_app::api::{
     AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, Cover, SearchResults,
-    SpotifySyncStatus, UserMessage,
+    SpotifyRoute, SpotifyRouteRequest, SpotifySyncStatus, UserMessage,
 };
 use serde::Deserialize;
 use tauri::Manager;
+
+#[tauri::command]
+pub(super) fn resolve_spotify_route(route: SpotifyRouteRequest) -> SpotifyRoute {
+    route.resolve()
+}
 
 #[tauri::command]
 pub(super) async fn spotify_sync_status(
