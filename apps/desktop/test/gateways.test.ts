@@ -142,6 +142,7 @@ test('invalidation snapshot unregisters when initial hydration fails', async () 
 test('main event dispatch is exhaustive over the tagged contract', () => {
   const received: string[] = []
   const handlers = {
+    spotifyChanged: () => received.push('spotifyChanged'),
     spotifyPlayRequested: () => received.push('spotifyPlayRequested'),
     playerState: () => received.push('playerState'),
     playbackAuthorizationRequired: () => received.push('playbackAuthorizationRequired'),
@@ -152,10 +153,11 @@ test('main event dispatch is exhaustive over the tagged contract', () => {
     startupNotice: (payload: UserMessage) => received.push(messageText(payload)),
   }
   dispatchMainEvent({ type: 'operationError', payload: { code: 'spotify-sync-failed', message: 'error' } }, handlers)
+  dispatchMainEvent({ type: 'spotifyChanged', payload: { sessionRevision: 1, update: { kind: 'artist', id: 'a', following: true } } }, handlers)
   dispatchMainEvent({ type: 'spotifySyncError' }, handlers)
   dispatchMainEvent({ type: 'operationRecovered' }, handlers)
   dispatchMainEvent({ type: 'startupNotice', payload: { code: 'other', message: 'notice' } }, handlers)
-  assert.deepEqual(received, ['spotify-sync-failed', 'spotifySyncError', 'operationRecovered', 'notice'])
+  assert.deepEqual(received, ['spotify-sync-failed', 'spotifyChanged', 'spotifySyncError', 'operationRecovered', 'notice'])
 })
 
 test('main progress visibility follows the current subscription and stops on teardown', async () => {
@@ -901,8 +903,8 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
   await spotify.playlistTracks('playlist-id')
   await spotify.addToPlaylist('playlist-id', ['spotify:track:a', 'spotify:track:b'])
   await spotify.addAlbumToPlaylist('playlist-id', 'spotify:album:a', 'Album · Album')
-  await spotify.reorderPlaylist('playlist-id', 2, 5, 3)
-  await spotify.removeFromPlaylist('playlist-id', [1, 4])
+  await spotify.reorderPlaylist('playlist-id', 2, 5, 3, 0)
+  await spotify.removeFromPlaylist('playlist-id', [1, 4], 0)
   await spotify.openPlaylist('playlist-id', 'web')
 
   assert.deepEqual(calls, [
@@ -932,8 +934,8 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
     ['playlist_tracks', { id: 'playlist-id' }],
     ['playlist_add', { id: 'playlist-id', uris: ['spotify:track:a', 'spotify:track:b'] }],
     ['playlist_add_album', { id: 'playlist-id', albumUri: 'spotify:album:a', albumLabel: 'Album · Album' }],
-    ['playlist_reorder', { id: 'playlist-id', rangeStart: 2, insertBefore: 5, rangeLength: 3 }],
-    ['playlist_remove', { id: 'playlist-id', indices: [1, 4] }],
+    ['playlist_reorder', { id: 'playlist-id', generation: 0, rangeStart: 2, insertBefore: 5, rangeLength: 3 }],
+    ['playlist_remove', { id: 'playlist-id', generation: 0, indices: [1, 4] }],
     ['open_spotify_playlist', { id: 'playlist-id', target: 'web' }],
   ])
 })
@@ -1235,4 +1237,21 @@ test('a refused command says why as text and as a code', () => {
 
   const bug = new TypeError('x')
   assert.equal(commandError(bug), bug)
+})
+
+test('playlist position edits carry the generation that supplied the rows', async () => {
+  const calls: unknown[] = []
+  const spotify = createSpotifyGateway(async <T>(command: string, args?: Record<string, unknown>) => {
+    if (command === 'playlist_tracks') return { revision: 'one', rows: [], queue: { id: 'mix', generation: 7, metadata: 2 } } as T
+    calls.push([command, args])
+    return undefined as T
+  })
+  const rows = await spotify.playlistTracks('mix')
+  const generation = spotify.playlistQueue(rows)!.generation
+  await spotify.removeFromPlaylist('mix', [0], generation)
+  await spotify.reorderPlaylist('mix', 1, 3, 1, generation)
+  assert.deepEqual(calls, [
+    ['playlist_remove', { id: 'mix', indices: [0], generation: 7 }],
+    ['playlist_reorder', { id: 'mix', rangeStart: 1, insertBefore: 3, rangeLength: 1, generation: 7 }],
+  ])
 })

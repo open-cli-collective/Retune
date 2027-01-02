@@ -26,7 +26,7 @@ import { playbackEvents, playbackGateway } from './playbackGateway.ts'
 import { createPlaybackProgress, documentVisible, onlyPlaybackProgressChanged, subscribeDocumentVisibility } from './playbackProgress.ts'
 import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { useTrackWindow } from './useTrackWindow.ts'
-import { spotifyEvents, spotifyGateway, type PlaylistQueue } from './spotifyGateway.ts'
+import { spotifyEvents, spotifyGateway, type PlaylistQueue, type SpotifyChange } from './spotifyGateway.ts'
 import { dispatchMainEvent, subscribeMainEvents, type MainEvent, type SpotifyPlayRequest } from './ipc.ts'
 import { showLanguage } from './language.ts'
 import { messageText, type UserMessage } from './messages.ts'
@@ -73,7 +73,6 @@ function useTauriEvent<T = unknown>(event: string, handler: (payload: T) => void
   }, [event])
 }
 
-
 type PlaylistOrder = { sort: TrackSort; rows?: readonly PlaylistTrack[]; positions?: number[] }
 const UPSTREAM_ORDER: PlaylistOrder = { sort: { column: null, desc: false, ignoreLeadingThe: false } }
 
@@ -85,12 +84,18 @@ function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): Pla
   return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, artist, album, durationSecs, enabled }
 }
 
-function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
+function usePlayer(connected: boolean, sessionRevision: number | undefined, dispatch: React.Dispatch<Action>) {
   const [progress] = useState(createPlaybackProgress)
   const origin = useRef<PlaybackOrigin | undefined>(undefined)
   const playGeneration = useRef(0)
+  const cancelAlbumRead = useRef<(() => void) | null>(null)
   // Importer requests and shortcuts need the live session even while WebKit is hidden.
   const playingRef = useRef<Playing | null>(null)
+  useLayoutEffect(() => {
+    if (origin.current?.kind === 'spotify') origin.current = undefined
+    const current = playingRef.current
+    if (current?.origin?.kind === 'spotify') playingRef.current = { ...current, origin: undefined }
+  }, [connected, sessionRevision])
   const deferred = useRef(false)
   const volumeTimer = useRef<number>(undefined)
   useLayoutEffect(() => subscribeDocumentVisibility(() => {
@@ -139,6 +144,7 @@ function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
       dispatch({ type: 'error', error: tNow`This track can’t be played because its source isn’t supported.` })
       return
     }
+    cancelAlbumRead.current?.()
     const request = beginRequestGeneration(playGeneration)
     origin.current = launchOrigin
     dispatch({ type: 'playbackAuthorization', prompt: null })
@@ -158,6 +164,7 @@ function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
       dispatch({ type: 'error', error: tNow`Spotify does not make this playlist’s tracks available to Retune.` })
       return
     }
+    cancelAlbumRead.current?.()
     const request = beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
     try {
@@ -179,6 +186,7 @@ function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
   }, [dispatch, start])
 
   const cancelPending = useCallback(() => {
+    cancelAlbumRead.current?.()
     beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
     run(() => playbackGateway.pending(true), tNow`Couldn’t cancel pending playback. Try again.`)
@@ -186,6 +194,7 @@ function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
 
   const toggle = useCallback(() => {
     if (!playingRef.current || playingRef.current.external) return
+    cancelAlbumRead.current?.()
     run(playbackGateway.toggle, tNow`Couldn’t change playback. Try again.`)
   }, [run])
 
@@ -200,6 +209,7 @@ function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
   const step = useCallback((direction: number) => {
     const current = playingRef.current
     if (!current || current.external) return
+    cancelAlbumRead.current?.()
     beginRequestGeneration(playGeneration)
     dispatch({ type: 'playbackAuthorization', prompt: null })
     run(direction < 0 ? playbackGateway.previous : playbackGateway.next, direction < 0
@@ -220,7 +230,7 @@ function usePlayer(connected: boolean, dispatch: React.Dispatch<Action>) {
   useEffect(() => () => window.clearTimeout(volumeTimer.current), [])
 
   return useMemo(
-    () => ({ start, startPlaylist, toggle, playRequestedTrack, step, setVolume, seek, cancelPending, onState, onAuthorizationRequired, progress }),
+    () => ({ start, startPlaylist, cancelAlbumRead, toggle, playRequestedTrack, step, setVolume, seek, cancelPending, onState, onAuthorizationRequired, progress }),
     [cancelPending, onAuthorizationRequired, onState, playRequestedTrack, progress, seek, setVolume, start, startPlaylist, step, toggle],
   )
 }
@@ -270,9 +280,11 @@ function App() {
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation || state.spotifyRestore)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
-  const player = usePlayer(state.connection.connected, dispatch)
+  const player = usePlayer(state.connection.connected, state.connection.sessionRevision, dispatch)
 
+  const spotifyChanges = useRef<((change: SpotifyChange) => void) | null>(null)
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
+    spotifyChanged: (change) => spotifyChanges.current?.(change),
     spotifyPlayRequested: player.playRequestedTrack,
     playerState: player.onState,
     playbackAuthorizationRequired: player.onAuthorizationRequired,
@@ -521,7 +533,7 @@ function App() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [state.scope, state.query, state.connection.connected, state.spotifyRestore, spotifySearchRetry])
+  }, [state.scope, state.query, state.connection.connected, state.connection.sessionRevision, state.spotifyRestore, spotifySearchRetry])
 
   const retrySpotifySearch = useCallback(() => {
     const query = state.query.trim()
@@ -871,6 +883,9 @@ function App() {
           {state.connection.needsReauth && state.spotifySyncHydrated && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: tNow`Couldn’t reconnect Spotify. Try again.` }))}><Trans>Reconnect</Trans></button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span><Trans>Checking Spotify connection…</Trans></span></div> : state.connection.connected ? <SpotifySearch
+              cancelAlbumRead={player.cancelAlbumRead}
+              changes={spotifyChanges}
+              sessionRevision={state.connection.sessionRevision}
               queryReset={state.queryReset}
               restore={state.spotifyRestore}
               query={state.query.trim()}
@@ -879,12 +894,9 @@ function App() {
               searchError={state.spotifySearchError}
               navigation={state.spotifyNavigation}
               playingUri={state.playing?.uri ?? null}
-              onAdd={(album) => spotifyGateway.addAlbum(album)
-                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this album to Retune. Refresh your library and try again.` }); throw error })}
-              onAddTrack={(uri) => spotifyGateway.addTrack(uri)
-                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm adding this track to Retune. Refresh your library and try again.` }); throw error })}
-              onRemoveTrack={(uri) => spotifyGateway.removeTrack(uri)
-                .catch((error) => { dispatch({ type: 'error', error: tNow`Couldn’t confirm removing this track from Retune. Refresh your library and try again.` }); throw error })}
+              onAdd={spotifyGateway.addAlbum}
+              onAddTrack={spotifyGateway.addTrack}
+              onRemoveTrack={spotifyGateway.removeTrack}
               onPlay={player.start}
               onPlaylist={setPlaylistSubject}
               onClose={() => dispatch({ type: 'scope', scope: 'library' })}
@@ -1485,6 +1497,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   const latestTracks = useRef(tracks)
   latestTracks.current = tracks
   // Rows stay visible while a newer revision loads, but their positions may be stale.
+  const [reloadRows, setReloadRows] = useState(0)
   const [rowsRevision, setRowsRevision] = useState<number>()
   useEffect(() => {
     onTotals({ playlistId: playlist.id, counts: playlistRowsReady(trackState, playlist.id) ? {
@@ -1582,7 +1595,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         onErrorRef.current(tNow`Couldn’t load this playlist. Existing tracks are unchanged. Try again.`)
       })
     return () => { active = false }
-  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist, orderRows])
+  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist, orderRows, reloadRows])
   useEffect(() => {
     const selectAll = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'a' || (event.target as Element | null)?.closest('input, textarea, select')) return
@@ -1715,15 +1728,27 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const indices = target !== undefined && !selected.has(target) ? [target] : [...selected]
     return indices.sort((left, right) => left - right)
   }
+  const editGeneration = () => {
+    const generation = spotifyGateway.playlistQueue(tracks)?.generation
+    if (generation == null) {
+      setRowsRevision(undefined)
+      setReloadRows((current) => current + 1)
+      setMenu(undefined)
+      setInsertBefore(undefined)
+    }
+    return generation
+  }
   const reorder = async (range: { start: number; length: number }, index: number) => {
     if (index >= range.start && index <= range.start + range.length) {
       setInsertBefore(undefined)
       return
     }
+    const generation = editGeneration()
+    if (generation == null) return
     setMutating(true)
     setInsertBefore(undefined)
     try {
-      await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length)
+      await spotifyGateway.reorderPlaylist(playlist.id, range.start, index, range.length, generation)
     } catch {
       onError(tNow`Couldn’t confirm track order in this playlist. Refresh Spotify and try again.`)
     } finally {
@@ -1741,9 +1766,11 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const indices = selectedIndices(target)
     const count = indices.length
     if (!count || !window.confirm(t`Remove ${plural(count, { one: '# selected track', other: '# selected tracks' })} from “${name}”?`)) return
+    const generation = editGeneration()
+    if (generation == null) return
     setMutating(true)
     try {
-      await spotifyGateway.removeFromPlaylist(playlist.id, indices)
+      await spotifyGateway.removeFromPlaylist(playlist.id, indices, generation)
     } catch {
       onError(tNow`Couldn’t confirm removing tracks from this playlist. Refresh Spotify and try again.`)
     } finally {

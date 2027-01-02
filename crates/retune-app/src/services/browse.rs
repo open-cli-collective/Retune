@@ -15,6 +15,104 @@ use retune_spotify::client::Track;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// A confirmed interactive edit, scoped to the connection that performed it.
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyChange {
+    pub session_revision: u64,
+    pub update: SpotifyUpdate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SpotifyUpdate {
+    Artist {
+        id: String,
+        following: bool,
+    },
+    Album {
+        uri: String,
+        saved: bool,
+    },
+    Track {
+        uri: String,
+        saved: bool,
+        track_id: Option<u64>,
+        removed_id: Option<u64>,
+        enabled: bool,
+    },
+}
+
+impl SpotifyUpdate {
+    /// Apply an exact membership delta. Return true when the page needs
+    /// reprojection, e.g. when adding or losing a local track identity.
+    pub fn apply_to_album(&self, album: &mut AlbumPageView) -> bool {
+        match self {
+            Self::Artist { .. } => false,
+            Self::Album { uri, saved } => {
+                if *uri != album.uri {
+                    return false;
+                }
+                album.saved_album = *saved;
+                true
+            }
+            Self::Track {
+                uri,
+                saved,
+                track_id,
+                removed_id,
+                enabled,
+            } => {
+                let mut reload = false;
+                for row in &mut album.tracks {
+                    if removed_id.is_some() && row.track_id == *removed_id {
+                        reload = true;
+                    }
+                    if row.uri == *uri {
+                        row.saved_individually = *saved;
+                        if track_id.is_some() && row.track_id == *track_id {
+                            row.enabled = *enabled;
+                        } else {
+                            reload = true;
+                        }
+                    } else if track_id.is_some() && row.track_id == *track_id {
+                        row.enabled = *enabled;
+                    }
+                }
+                reload
+            }
+        }
+    }
+}
+
+impl Services {
+    fn spotify_changed(&self, update: SpotifyUpdate) {
+        // An observer failure cannot turn a committed edit into a retry.
+        if let Err(error) = self.emit(AppEvent::SpotifyChanged(SpotifyChange {
+            session_revision: self.spotify_session.published_revision(),
+            update,
+        })) {
+            log::warn!("Could not publish Spotify edit: {error}");
+        }
+    }
+
+    fn track_changed(&self, uri: String, saved: bool, affected: Option<u64>) {
+        let library = self.library.read_snapshot();
+        let track = affected.and_then(|id| library.get(retune_core::model::TrackId(id)));
+        self.spotify_changed(SpotifyUpdate::Track {
+            uri,
+            saved,
+            track_id: track.map(|t| t.id.0),
+            removed_id: affected.filter(|_| track.is_none()),
+            enabled: track.is_none_or(|t| t.enabled),
+        });
+    }
+}
+
 /// Where a track row can lead.
 #[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -133,7 +231,11 @@ impl Services {
 
     /// Everyone the user follows, by name.
     pub async fn followed_artists(&self) -> Result<Arc<[SearchArtist]>, UserMessage> {
-        let missing = self.connection().await?.missing_scopes;
+        let connection = self.connection().await?;
+        if !connection.connected {
+            return Err(MessageCode::SpotifyDisconnected.into());
+        }
+        let missing = connection.missing_scopes;
         if missing.iter().any(|scope| scope == "user-follow-read") {
             return Err(MessageCode::SpotifyPermissionsMissing
                 .saying("Connect Spotify again to see the artists you follow."));
@@ -142,15 +244,28 @@ impl Services {
     }
 
     pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), UserMessage> {
-        let (provider, _grant) = actions::mutation_client(&self.spotify_session).await?;
-        browse::follow_artist(
-            &self.spotify_session,
-            provider.as_ref(),
-            artist_id,
-            follow,
-            unix_now(),
-        )
-        .await
+        let revision = self.spotify_session.revision();
+        let id = spotify_id(artist_id, "artist")?;
+        self.spotify_session
+            .writes
+            .follow(revision, id, follow, async {
+                let (provider, _grant) =
+                    actions::mutation_client(&self.spotify_session, revision).await?;
+                browse::follow_artist(
+                    &self.spotify_session,
+                    provider.as_ref(),
+                    artist_id,
+                    follow,
+                    unix_now(),
+                )
+                .await?;
+                self.spotify_changed(SpotifyUpdate::Artist {
+                    id: id.to_owned(),
+                    following: follow,
+                });
+                Ok(())
+            })
+            .await
     }
 
     pub async fn save_spotify_album(
@@ -190,8 +305,8 @@ impl Services {
         };
         self.spotify_session
             .writes
-            .run(revision, edit, async {
-                let ids = actions::save_tracks(
+            .run(revision, edit.clone(), async {
+                let (ids, membership, grant) = actions::save_tracks(
                     &self.spotify_session,
                     &self.spotify_membership,
                     &self.library.owner(),
@@ -202,6 +317,11 @@ impl Services {
                 )
                 .await
                 .map_err(SpotifyActionFailure::into_message)?;
+                if let Some(Edit::SaveTrack(uri)) = edit {
+                    self.track_changed(uri, true, ids.first().copied());
+                }
+                drop(membership);
+                drop(grant);
                 self.emit(AppEvent::LibraryChanged)?;
                 Ok(ids)
             })
@@ -225,6 +345,9 @@ impl Services {
                 )
                 .await?;
                 let owner = self.library.owner();
+                let target = edit.uri().to_string();
+                let album = edit.is_album();
+                let saved = edit.saved();
                 let excluded = match edit {
                     Edit::SaveAlbum { uri, name, artist } => {
                         actions::save_album_locked(
@@ -268,6 +391,11 @@ impl Services {
                         unreachable!("track saves prepare metadata before taking the grant")
                     }
                 };
+                if album {
+                    self.spotify_changed(SpotifyUpdate::Album { uri: target, saved });
+                } else {
+                    self.track_changed(target, saved, excluded);
+                }
                 drop(membership);
                 drop(grant);
                 if let Some(id) = excluded {
@@ -314,6 +442,63 @@ impl Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn connected_client_reconfiguration_publishes_the_next_edit_revision() {
+        use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, Tokens};
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::for_test(
+            dir.path(),
+            retune_core::model::Library::new(),
+            Default::default(),
+            crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
+            crate::lastfm::importer::Service::new(dir.path()),
+        );
+        let tokens = Tokens {
+            access: "test".into(),
+            refresh: "test".into(),
+            expires_at: 0,
+            scopes: String::new(),
+            playback_credentials: None,
+        };
+        services.token_store = Arc::new(CachedTokenStore::new(Box::new(InMemoryTokenStore::new(
+            Some(tokens),
+        ))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        services.events = Arc::new(move |event| {
+            tx.send(event).unwrap();
+            Ok(())
+        });
+        let old = services.connection().await.unwrap();
+        assert!(old.connected);
+        services
+            .update_settings(crate::settings::SettingsPatch {
+                spotify_client_id: Some("replacement".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        services.spotify_changed(SpotifyUpdate::Artist {
+            id: "artist".into(),
+            following: true,
+        });
+        let revisions = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                AppEvent::ConnectionChanged(state) if state.connected => {
+                    Some(("connection", state.session_revision))
+                }
+                AppEvent::SpotifyChanged(change) => Some(("edit", change.session_revision)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let revision = services.connection().await.unwrap().session_revision;
+        assert!(revision > old.session_revision);
+        assert_eq!(
+            revisions,
+            vec![("connection", revision), ("edit", revision)]
+        );
+    }
 
     #[test]
     fn track_destinations_are_canonical() {

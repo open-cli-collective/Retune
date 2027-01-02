@@ -10,8 +10,9 @@ import { SpotifyAlbumPresentation, SpotifyArtwork, type SpotifyAlbumPresentation
 import { albumFacts, albumTypeName, artistFacts } from './labels.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
-import { spotifyGateway, type SpotifyRoute, type SpotifyRouteAction } from './spotifyGateway.ts'
+import { spotifyGateway, type SpotifyChange, type SpotifyUpdate, type SpotifyRoute, type SpotifyRouteAction } from './spotifyGateway.ts'
 
+type MembershipUpdate = Exclude<SpotifyUpdate, { kind: 'artist' }>
 type SpotifyTab = 'all' | keyof SpotifyResults
 
 function SpotifyAlbumRow({ album, adding, added, onAdd, onRemove, onOpen, onPlaylist, showType = false, searchActions = false, onPlay, playing = false }: {
@@ -120,7 +121,7 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
   entry: Extract<SpotifyNavEntry, { kind: 'album' }>
   backTo: BackTarget
   pending: ReadonlyMap<string, boolean>
-  membershipChanged: RefObject<((uri: string) => void) | null>
+  membershipChanged: RefObject<((uri: string, update?: MembershipUpdate) => void) | null>
   membership: SpotifyMembershipOverrides
   playingUri: string | null
   onBack: () => void
@@ -144,11 +145,32 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
     let active = true
     let loadedPage: AlbumPageView | undefined
     const changed = new Set<string>()
-    const affected = (view: AlbumPageView) => changed.has(view.uri) || view.tracks.some((track) => changed.has(track.uri))
-    membershipChanged.current = (uri) => {
-      // Finish the outstanding read before deciding whether it was stale.
-      if (!loadedPage) changed.add(uri)
-      else if (loadedPage.uri === uri || loadedPage.tracks.some((track) => track.uri === uri)) {
+    const changedIds = new Set<number>()
+    const affected = (view: AlbumPageView) => changed.has(view.uri) || view.tracks.some((track) => changed.has(track.uri) || (track.trackId !== null && changedIds.has(track.trackId)))
+    membershipChanged.current = (uri, update) => {
+      if (!loadedPage) {
+        changed.add(uri)
+        if (update?.kind === 'track') {
+          const id = update.trackId ?? update.removedId
+          if (id !== null) changedIds.add(id)
+        }
+        return
+      }
+      if (update?.kind === 'track' && update.trackId !== null) {
+        const matches = loadedPage.tracks.filter((track) => track.uri === uri)
+        if (matches.every((track) => track.trackId === update.trackId)) {
+          const tracks = loadedPage.tracks.map((track) => track.trackId === update.trackId
+            ? { ...track, enabled: update.enabled, savedIndividually: track.uri === uri ? update.saved : track.savedIndividually }
+            : track)
+          if (tracks.some((track, index) => track !== loadedPage?.tracks[index])) {
+            loadedPage = { ...loadedPage, tracks }
+            setLoaded({ uri: entry.uri, status: 'ready', page: loadedPage })
+          }
+          return
+        }
+      }
+      const removed = update?.kind === 'track' ? update.removedId : null
+      if (loadedPage.uri === uri || loadedPage.tracks.some((track) => track.uri === uri || (removed !== null && track.trackId === removed))) {
         setRevision((current) => current + 1)
       }
     }
@@ -161,6 +183,7 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
           return
         }
         changed.clear()
+        changedIds.clear()
         loadedPage = view
         setLoaded({ uri: entry.uri, status: 'ready', page: view })
       })
@@ -236,9 +259,10 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
   </div>
 }
 
-function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, onAdd, onRemove, onPlaylist, onError }: {
+function SpotifyArtistPage({ mutateMembership, id, backTo, adding, membership, onBack, onAlbum, onAdd, onRemove, onPlaylist, onError }: {
   id: string
   backTo: BackTarget
+  mutateMembership: ReturnType<typeof useMembershipFeedback>['mutateMembership']
   adding: ReadonlyMap<string, boolean>
   membership: SpotifyMembershipOverrides
   onBack: () => void
@@ -258,7 +282,8 @@ function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, on
   const [loadingAlbums, setLoadingAlbums] = useState(true)
   const [albumsError, setAlbumsError] = useState<string>()
   const [follow, setFollow] = useState<{ id: string; status: 'loading' | 'error' | 'ready'; following: boolean }>({ id, status: 'loading', following: false })
-  const [toggling, setToggling] = useState(false)
+  const artistKey = `spotify:artist:${id}`
+  const toggling = adding.has(artistKey)
   const artistGeneration = useRef(0)
   const followGeneration = useRef(0)
   const albumsGeneration = useRef(0)
@@ -305,7 +330,7 @@ function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, on
   if (artist.status === 'error') return <div className="spotify-page"><BackButton to={backTo} onBack={onBack} /><ErrorNotice className="spotify-page-error" actions={<button type="button" onClick={loadArtist}><Trans>Retry</Trans></button>}><strong><Trans>Artist details are unavailable.</Trans></strong><small><Trans>Your search results are unchanged. Try another network or VPN, then retry.</Trans></small></ErrorNotice></div>
   if (artist.status !== 'ready' || artist.page.id !== id) return <div className="spotify-page"><BackButton to={backTo} onBack={onBack} /><div className="spotify-stub"><Trans>Loading artist…</Trans></div></div>
   const page = artist.page
-  const followState = follow.id === id ? follow : { id, status: 'loading' as const, following: false }
+  const followState = artistKey in membership ? { status: 'ready', following: membership[artistKey] } : follow.id === id ? follow : { id, status: 'loading' as const, following: false }
   const loadMore = async () => {
     if (discography.nextOffset === null || loadingAlbums) return
     const offset = discography.nextOffset
@@ -326,16 +351,10 @@ function SpotifyArtistPage({ id, backTo, adding, membership, onBack, onAlbum, on
   }
   const toggleFollow = async () => {
     const following = !followState.following
-    setFollow({ id, status: 'ready', following })
-    setToggling(true)
-    try {
-      await spotifyGateway.followArtist(page.id, following)
-    } catch {
-      setFollow((current) => current.id === id ? { id, status: 'ready', following: !following } : current)
+    await mutateMembership(artistKey, following, () => spotifyGateway.followArtist(page.id, following).catch((error) => {
       onError(t`Couldn’t confirm the artist follow state. Refresh Spotify and try again.`)
-    } finally {
-      setToggling(false)
-    }
+      throw error
+    }))
   }
   const shown = formatNumber(discography.albums.length)
   const total = formatNumber(discography.total)
@@ -397,6 +416,9 @@ function useSpotifyRoute(query: string, entry: SpotifyNavEntry | undefined, rest
 }
 
 type SpotifySearchProps = {
+  cancelAlbumRead?: RefObject<(() => void) | null>
+  changes?: RefObject<((change: SpotifyChange) => void) | null>
+  sessionRevision?: number
   queryReset?: number
   query: string
   searching: boolean
@@ -419,25 +441,44 @@ type SpotifySearchProps = {
 const noConfirmedEdits: SpotifyMembershipOverrides = {}
 
 // Keep pending operations above the keyed results, but within the connected browser.
-function useMembershipFeedback() {
+function useMembershipFeedback({ sessionRevision, changes }: SpotifySearchProps) {
   const pending = useRef(new Map<string, boolean>())
   const [adding, setAdding] = useState<ReadonlyMap<string, boolean>>(pending.current)
-  const membershipChanged = useRef<((uri: string) => void) | null>(null)
+  const membershipChanged = useRef<((uri: string, update?: MembershipUpdate) => void) | null>(null)
   const [confirmed, setConfirmed] = useState<SpotifyMembershipOverrides>(noConfirmedEdits)
   const membership = useMemo(() => adding.size ? { ...confirmed, ...Object.fromEntries(adding) } : confirmed, [adding, confirmed])
+  const received = useRef(new Set<string>())
+  const receive = useCallback((change: SpotifyChange) => {
+    if (change.sessionRevision !== sessionRevision) return
+    const { update } = change
+    const key = update.kind === 'artist' ? `spotify:artist:${update.id}` : update.uri
+    const saved = update.kind === 'artist' ? update.following : update.saved
+    if (pending.current.has(key)) received.current.add(key)
+    setConfirmed((current) => ({ ...current, [key]: saved }))
+    if (update.kind !== 'artist') membershipChanged.current?.(key, update)
+  }, [sessionRevision])
+  useLayoutEffect(() => {
+    if (!changes) return
+    changes.current = receive
+    return () => { changes.current = null }
+  }, [changes, receive])
   const mutateMembership = async (uri: string, saved: boolean, action: () => Promise<unknown>) => {
     if (pending.current.has(uri)) return false
     pending.current = new Map(pending.current).set(uri, saved)
     setAdding(pending.current)
     try {
       await action()
-      setConfirmed((current) => ({ ...current, [uri]: saved }))
-      membershipChanged.current?.(uri)
+      // Direct/older hosts can complete without a change event.
+      if (!received.current.has(uri)) {
+        setConfirmed((current) => ({ ...current, [uri]: saved }))
+        membershipChanged.current?.(uri)
+      }
       return true
     } catch {
       return false
     } finally {
       pending.current = new Map(pending.current)
+      received.current.delete(uri)
       pending.current.delete(uri)
       setAdding(pending.current)
     }
@@ -446,14 +487,24 @@ function useMembershipFeedback() {
 }
 
 export function SpotifySearch(props: SpotifySearchProps) {
-  const feedback = useMembershipFeedback()
+  return <ConnectedSearch key={props.sessionRevision} {...props} />
+}
+
+function ConnectedSearch(props: SpotifySearchProps) {
+  const active = useRef(true)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  const report = (error: string) => { if (active.current) props.onError(error) }
+  const feedback = useMembershipFeedback(props)
   const key = JSON.stringify([props.query, props.navigation ?? null, props.queryReset])
   const { setConfirmed } = feedback
   useLayoutEffect(() => { setConfirmed(noConfirmedEdits) }, [key, props.restore, setConfirmed])
-  return <SpotifyResultsView key={key} {...props} feedback={feedback} />
+  return <SpotifyResultsView key={key} {...props} onError={report} feedback={feedback} />
 }
 
-function SpotifyResultsView({ query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError, feedback }: SpotifySearchProps & { feedback: ReturnType<typeof useMembershipFeedback> }) {
+function SpotifyResultsView({ cancelAlbumRead, query, searching, results, searchError, navigation, restore, playingUri, onAdd, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onClose, onRetrySearch, onDismissSearch, onError, feedback }: SpotifySearchProps & { feedback: ReturnType<typeof useMembershipFeedback> }) {
   const { adding, membership, membershipChanged, mutateMembership } = feedback
   const { t } = useLingui()
   const [searchState, setSearchState] = useState(() => restore?.origin.kind === 'spotify' ? restore.origin.search : createSpotifySearchState(query))
@@ -491,25 +542,43 @@ function SpotifyResultsView({ query, searching, results, searchError, navigation
     page.then((next) => setSearchState((state) => receiveSpotifySearchPage(state, request.group, request.offset, next, request.generation)))
       .catch((error) => setSearchState((state) => failSpotifySearchGroup(state, request.group, String(error), request.generation)))
   }
+  const failed = (message: string) => (error: unknown): never => { onError(message); throw error }
   const add = (album: { uri: string; name: string; artist: string }) =>
-    mutateMembership(album.uri, true, () => onAdd(album))
+    mutateMembership(album.uri, true, () => onAdd(album).catch(failed(t`Couldn’t confirm adding this album to Retune. Refresh your library and try again.`)))
   const remove = (uri: string) => mutateMembership(uri, false, () =>
     spotifyGateway.removeAlbum(uri).catch((error) => { onError(t`Couldn’t confirm removing this album from Retune. Refresh your library and try again.`); throw error }))
-  const addTrack = (uri: string) => mutateMembership(uri, true, () => onAddTrack(uri))
-  const removeTrack = (uri: string) => mutateMembership(uri, false, () => onRemoveTrack(uri))
-  const play = (id: number, tracks: readonly PlaybackTrack[]) => onPlay(id, tracks, { kind: 'spotify', query, navigation: nav, search: { ...searchState, loading: new Set() } })
+  const addTrack = (uri: string) => mutateMembership(uri, true, () => onAddTrack(uri).catch(failed(t`Couldn’t confirm adding this track to Retune. Refresh your library and try again.`)))
+  const removeTrack = (uri: string) => mutateMembership(uri, false, () => onRemoveTrack(uri).catch(failed(t`Couldn’t confirm removing this track from Retune. Refresh your library and try again.`)))
+  const playGeneration = useRef(0)
+  const cancelRead = useCallback(() => {
+    beginRequestGeneration(playGeneration)
+    setPlayingAlbum(undefined)
+  }, [])
+  useLayoutEffect(() => {
+    if (cancelAlbumRead) cancelAlbumRead.current = cancelRead
+    return () => {
+      beginRequestGeneration(playGeneration)
+      if (cancelAlbumRead) cancelAlbumRead.current = null
+    }
+  }, [cancelAlbumRead, cancelRead])
+  const play = (id: number, tracks: readonly PlaybackTrack[]) => {
+    cancelRead()
+    onPlay(id, tracks, { kind: 'spotify', query, navigation: nav, search: { ...searchState, loading: new Set() } })
+  }
   const restoredRow = useRef<HTMLDivElement>(null)
   useEffect(() => { restoredRow.current?.scrollIntoView({ block: 'nearest' }) }, [route?.reveal])
   const playAlbum = async (album: SearchAlbum) => {
+    const generation = beginRequestGeneration(playGeneration)
     setPlayingAlbum(album.uri)
     try {
       const page = await spotifyGateway.albumPage(album.uri)
+      if (generation !== playGeneration.current) return
       const tracks = albumPlaybackTracks(page)
       if (tracks.length) play(tracks[0].id, tracks)
     } catch {
-      onError(t`Couldn’t play this Spotify album. Playback is unchanged. Try again.`)
+      if (generation === playGeneration.current) onError(t`Couldn’t play this Spotify album. Playback is unchanged. Try again.`)
     } finally {
-      setPlayingAlbum(undefined)
+      if (generation === playGeneration.current) setPlayingAlbum(undefined)
     }
   }
   const open = (entry: SpotifyNavEntry) => navigate({ kind: 'open', entry })
@@ -520,7 +589,7 @@ function SpotifyResultsView({ query, searching, results, searchError, navigation
   const { backTo } = route
   if (searching) return <div className="spotify-stub"><Trans>Searching Spotify…</Trans></div>
   if (top?.kind === 'album') return <SpotifyAlbumPage key={top.uri} entry={top} backTo={backTo} pending={adding} membershipChanged={membershipChanged} membership={membership} playingUri={playingUri} onBack={back} onArtist={(id) => open({ kind: 'artist', id })} onAdd={add} onRemove={remove} onAddTrack={addTrack} onRemoveTrack={removeTrack} onPlay={play} onPlaylist={onPlaylist} onError={onError} />
-  if (top?.kind === 'artist') return <SpotifyArtistPage key={top.id} id={top.id} backTo={backTo} adding={adding} membership={membership} onBack={back} onAlbum={pushAlbum} onAdd={add} onRemove={remove} onPlaylist={onPlaylist} onError={onError} />
+  if (top?.kind === 'artist') return <SpotifyArtistPage mutateMembership={mutateMembership} key={top.id} id={top.id} backTo={backTo} adding={adding} membership={membership} onBack={back} onAlbum={pushAlbum} onAdd={add} onRemove={remove} onPlaylist={onPlaylist} onError={onError} />
   const tab = searchState.tab
   const counts = {
     artists: searchState.groups.artists.total,

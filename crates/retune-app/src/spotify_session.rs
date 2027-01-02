@@ -28,6 +28,9 @@ pub struct SpotifySession {
 #[derive(Default)]
 struct SpotifySessionState {
     provider: Option<Arc<SpotifyClient<HttpTransport>>>,
+    // Preparation is fenced before persistence. UI generations advance only
+    // after the credential change has actually committed.
+    published_revision: u64,
     revision: u64,
     active_invalidations: u32,
     active_oauth: Option<Arc<AtomicBool>>,
@@ -104,7 +107,9 @@ impl SpotifySession {
             // Also fence operations started after replacement authorization
             // but before the new client was published.
             state.revision = state.revision.wrapping_add(1);
+            self.recent_artists.retire_before(state.revision);
             self.cancel_preparation.notify_waiters();
+            state.published_revision = state.revision;
             std::mem::replace(&mut state.provider, provider)
         };
         drop(previous);
@@ -133,6 +138,32 @@ impl SpotifySession {
 
     pub(crate) fn recent_artists(&self) -> &crate::spotify_browse::RecentArtists {
         &self.recent_artists
+    }
+
+    pub(crate) fn published_revision(&self) -> u64 {
+        self.state
+            .lock()
+            .expect("Spotify session mutex poisoned")
+            .published_revision
+    }
+
+    pub(crate) async fn connection_read(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.commit_gate.clone().read_owned().await
+    }
+
+    pub(crate) async fn disconnect_commit(
+        &self,
+        revision: u64,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, UserMessage> {
+        let guard = self.exclusive().await;
+        self.ensure_revision(revision)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn publish_disconnect(&self, _guard: &tokio::sync::OwnedRwLockWriteGuard<()>) {
+        self.bump_revision();
+        let mut state = self.state.lock().expect("Spotify session mutex poisoned");
+        state.published_revision = state.revision;
     }
 
     pub fn revision(&self) -> u64 {
@@ -247,12 +278,14 @@ impl SpotifySession {
             cancelled.store(true, Ordering::Release);
         }
         state.revision = state.revision.wrapping_add(1);
+        self.recent_artists.retire_before(state.revision);
         self.cancel_preparation.notify_waiters();
     }
 
     fn bump_revision(&self) {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         state.revision = state.revision.wrapping_add(1);
+        self.recent_artists.retire_before(state.revision);
         self.cancel_preparation.notify_waiters();
     }
 
@@ -467,6 +500,50 @@ mod tests {
         }
         drop(grant);
         disconnect.await;
+    }
+
+    #[tokio::test]
+    async fn credentials_and_public_revision_change_together_even_after_failed_replacement() {
+        let session = SpotifySession::default();
+        let initial = session.published_revision();
+        let attempt = session.begin_oauth("client".into()).unwrap();
+        let commit = attempt.commit_replacement("client").await.unwrap();
+        let read = session.connection_read();
+        tokio::pin!(read);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        drop(commit); // token save failed
+        drop(attempt);
+        drop(read.await);
+        let grant = session.commit_revision(session.revision()).await.unwrap();
+        assert_eq!(session.published_revision(), initial);
+        drop(grant);
+        session.invalidate().await;
+        let interim = session.revision();
+        let old = session.recent_artists().followed(interim);
+        let guard = session.disconnect_commit(interim).await.unwrap();
+        let read = session.connection_read();
+        tokio::pin!(read);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        session.publish_disconnect(&guard);
+        drop(guard);
+        drop(read.await);
+        assert!(session.published_revision() > initial);
+        assert!(session.commit_revision(interim).await.is_err());
+        assert_eq!(Arc::strong_count(&old), 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_releases_artist_views_without_another_visit() {
+        let session = SpotifySession::default();
+        let old = session.revision();
+        let visit = session.recent_artists().visit(old, "artist");
+        let weak = Arc::downgrade(&visit);
+        drop(visit);
+        assert!(weak.upgrade().is_some());
+        session.invalidate().await;
+        assert!(weak.upgrade().is_none());
+        let stale = session.recent_artists().visit(old, "artist");
+        assert_eq!(Arc::strong_count(&stale), 1);
     }
 
     #[tokio::test]

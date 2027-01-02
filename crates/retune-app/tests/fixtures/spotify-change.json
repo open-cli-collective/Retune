@@ -1,0 +1,14 @@
+{
+  "event": "spotifyChanged",
+  "data": {
+    "sessionRevision": 7,
+    "update": {
+      "kind": "track",
+      "uri": "spotify:track:Roads",
+      "saved": false,
+      "trackId": 7,
+      "removedId": null,
+      "enabled": false
+    }
+  }
+}

@@ -1522,6 +1522,17 @@ These are operation counts. The baseline follows the previous unconditional path
 
 In the mounted desktop test, two saves completing during an unrelated album read required one album command total. When both tracks were on the album, the read and a single refresh took two commands total.
 
+### [#275](https://github.com/open-cli-collective/Retune/pull/275) · Spotify views, account changes and playlist editing
+
+| Work per fixture | Before (a4c2527a) | After |
+| --- | ---: | ---: |
+| List page requests on the next visit after an unfollow, two-page cache | 2 | 0 |
+| Additional desktop album reads after a retained track is unsaved | 1 | 0 |
+| Additional Retroamp album reads after the same edit | 1 | 0 |
+| Cached artist visits retained after disconnect, one visit with no other owners | 1 | 0 |
+
+Operation counts from fake transports and mounted or native view tests. Baseline album counts follow the previous unconditional refresh after a matching local edit. The original follow-list expiry still forces two page requests. A lost track ID still causes one desktop refresh. Stale remove and reorder attempts made zero provider requests. No live account writes or timing extrapolation.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.

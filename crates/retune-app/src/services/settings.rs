@@ -124,6 +124,7 @@ impl Services {
                     Arc::clone(&self.spotify_catalog),
                 )
                 .await;
+            self.publish_connection().await?;
         }
         Ok(())
     }

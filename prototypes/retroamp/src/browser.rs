@@ -410,6 +410,7 @@ impl Browser {
                 self.read_views(cx);
                 self.read_songs(cx);
             }
+            AppEvent::SpotifyChanged(change) => self.spotify_changed(change, cx),
             AppEvent::ConnectionChanged(connection) => {
                 self.connection_changed(connection.clone(), cx)
             }

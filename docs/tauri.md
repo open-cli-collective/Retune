@@ -228,8 +228,9 @@ Late searches cannot populate a newer revision.
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,
-startup notices, operation errors, and the counts of a local import use the private
-main channel. Automatic Spotify sync failures use the payload-free
+Spotify membership and artist updates, startup notices, operation errors,
+and the counts of a local import use the private main channel. Spotify
+updates target live views only. A new subscriber reads fresh views. Automatic Spotify sync failures use the payload-free
 `spotifySyncError` variant so the frontend can select its closed recovery copy;
 other operation failures use the generic `operationError` fallback. Its payload,
 a `UserMessage`, is logged, not shown; the banner points to the Bug tab in Preferences. Consumers

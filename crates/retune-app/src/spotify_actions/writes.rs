@@ -40,14 +40,23 @@ impl Edit {
 
 type Outcome = Result<Vec<u64>, UserMessage>;
 
+#[derive(PartialEq, Eq)]
+enum Key {
+    Membership(Edit),
+    Artist(String, bool),
+}
+
 struct Active {
     revision: u64,
-    edit: Edit,
+    edit: Key,
     result: watch::Sender<Option<Outcome>>,
 }
 
 #[derive(Default)]
-pub(crate) struct Writes(Mutex<Weak<Active>>);
+pub(crate) struct Writes {
+    membership: Mutex<Weak<Active>>,
+    artists: Mutex<Weak<Active>>,
+}
 
 enum Admission {
     Lead(Arc<Active>),
@@ -55,8 +64,8 @@ enum Admission {
 }
 
 impl Writes {
-    fn admit(&self, revision: u64, edit: Edit) -> Admission {
-        let mut tail = self.0.lock().unwrap();
+    fn admit(slot: &Mutex<Weak<Active>>, revision: u64, edit: Key) -> Admission {
+        let mut tail = slot.lock().unwrap();
         if let Some(active) = tail.upgrade() {
             if active.revision == revision && active.edit == edit {
                 return Admission::Join(active.result.subscribe());
@@ -77,18 +86,51 @@ impl Writes {
         edit: Option<Edit>,
         work: impl Future<Output = Outcome>,
     ) -> Outcome {
+        self.run_key(revision, edit.map(Key::Membership), work)
+            .await
+    }
+
+    pub(crate) async fn follow(
+        &self,
+        revision: u64,
+        id: &str,
+        following: bool,
+        work: impl Future<Output = Result<(), UserMessage>>,
+    ) -> Result<(), UserMessage> {
+        self.run_key(
+            revision,
+            Some(Key::Artist(id.to_owned(), following)),
+            async {
+                work.await?;
+                Ok(vec![])
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn run_key(
+        &self,
+        revision: u64,
+        edit: Option<Key>,
+        work: impl Future<Output = Outcome>,
+    ) -> Outcome {
         // Multi-track saves may overlap any individual URI and always keep
         // their own ordered return value.
         let Some(edit) = edit else {
-            *self.0.lock().unwrap() = Weak::new();
+            *self.membership.lock().unwrap() = Weak::new();
             return work.await;
         };
-        match self.admit(revision, edit) {
+        let slot = match &edit {
+            Key::Artist(..) => &self.artists,
+            Key::Membership(_) => &self.membership,
+        };
+        match Self::admit(slot, revision, edit) {
             Admission::Lead(active) => {
                 let result = work.await;
                 // Remove before delivery so an explicit retry starts new work.
                 {
-                    let mut tail = self.0.lock().unwrap();
+                    let mut tail = slot.lock().unwrap();
                     if tail.ptr_eq(&Arc::downgrade(&active)) {
                         *tail = Weak::new();
                     }
@@ -168,6 +210,44 @@ mod tests {
             let mut last = Box::pin(writes.run(1, save(), async { Ok(vec![3]) }));
             assert!(futures_util::poll!(&mut last).is_ready());
         }
+    }
+
+    #[tokio::test]
+    async fn intervening_follow_does_not_repeat_an_album_save() {
+        let writes = Writes::default();
+        let album = Some(Edit::SaveAlbum {
+            uri: "a".into(),
+            name: "n".into(),
+            artist: "x".into(),
+        });
+        let mut first = Box::pin(writes.run(1, album.clone(), std::future::pending()));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        writes
+            .follow(1, "artist", true, async { Ok(()) })
+            .await
+            .unwrap();
+        let mut second = Box::pin(writes.run(1, album, async { panic!("album saved twice") }));
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(first);
+        assert!(second.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn artist_clicks_join_until_direction_or_account_changes() {
+        let writes = Writes::default();
+        let mut first = Box::pin(writes.follow(1, "a", true, std::future::pending()));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        let mut duplicate =
+            Box::pin(writes.follow(1, "a", true, async { panic!("duplicate write") }));
+        assert!(futures_util::poll!(&mut duplicate).is_pending());
+        let mut other = Box::pin(writes.follow(2, "a", true, std::future::pending()));
+        assert!(futures_util::poll!(&mut other).is_pending());
+        writes
+            .follow(2, "a", false, async { Ok(()) })
+            .await
+            .unwrap();
+        drop(first);
+        assert!(duplicate.await.is_err());
     }
 
     #[tokio::test]

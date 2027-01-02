@@ -274,6 +274,10 @@ fn spotify(command: Spotify) -> Result<Request, String> {
 fn playlist(command: Playlist) -> Request {
     match command {
         Playlist::List { uris } => Request::ListPlaylists { uris },
+        Playlist::Open { id, sort } => Request::OpenPlaylist {
+            id,
+            sort: sort.into(),
+        },
         Playlist::Tracks { id, sort } => Request::ListPlaylistTracks {
             id,
             sort: sort.into(),
@@ -288,12 +292,17 @@ fn playlist(command: Playlist) -> Request {
             before,
             count,
         } => Request::MoveInPlaylist {
+            generation: None,
             id,
             from,
             before,
             count,
         },
-        Playlist::Remove { id, positions } => Request::RemoveFromPlaylist { id, positions },
+        Playlist::Remove { id, positions } => Request::RemoveFromPlaylist {
+            id,
+            positions,
+            generation: None,
+        },
         Playlist::Order { ids } => Request::OrderPlaylists { ids },
         Playlist::ShadowCandidates => Request::ListShadowCandidates {},
         Playlist::Shadow { id, account } => Request::ShadowPlaylist { id, account },

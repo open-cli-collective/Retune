@@ -408,6 +408,12 @@ pub enum Playlist {
     List {
         uris: Vec<String>,
     },
+    /// Show rows and their session-local generation. Use serve for guarded edits.
+    Open {
+        id: String,
+        #[command(flatten)]
+        sort: Sort,
+    },
     /// List a playlist's tracks. `position` is the place to use in `move` and
     /// `remove`, however the list is sorted.
     Tracks {

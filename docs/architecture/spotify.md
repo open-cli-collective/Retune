@@ -190,7 +190,12 @@ Spotify refuses requests.
 
 The list of followed artists has its own entry in the session, also for five
 minutes, and following or unfollowing drops it before the write is sent. Reads
-wait for the write, so a cancelled one cannot leave the old list behind. It
+wait for the write, so a cancelled one cannot leave the old list behind.
+Consecutive identical artist intents share a write while the first is in
+flight in the same session revision. Artist intents and membership edits
+have independent admission slots.
+A confirmed unfollow patches the fresh list without extending its expiry.
+A new follow needs a reload when the list lacks the artist. The browser
 loads every page, 50 artists each, because Spotify's order is not by name. Pages
 that repeat, or that promise more without a cursor, fail the read instead of
 passing for a complete list. An account that connected without the follow
@@ -692,13 +697,47 @@ IDs or error. Losing the leader interrupts waiters without replaying a write
 that might already have reached Spotify. No completed result is cached.
 
 Retroamp retains one GPUI reply task per pending URI across page changes.
-Disconnect drops those callbacks independently of the service work. A
-successful reply updates matching rows before rereading album details.
+Disconnect drops those callbacks independently of the service work.
 
 Desktop search keeps pending URIs and their requested directions above the
 query-specific results, artist releases and album controls. Query changes
-reset the confirmed overrides while pending operations retain their labels. A successful write asks the currently mounted album to
-refresh if it contains the target. A read in progress checks all edits that
+reset the confirmed overrides while pending operations retain their labels. Desktop
+and Retroamp apply the reactive browse rules below. A read in progress checks all edits that
 completed during the read and requests at most one follow-up for those edits.
 Back and reopen retain the pending state. A failed edit rolls back just
 that URI without refreshing the page.
+
+### Position edits
+
+Desktop requires the generation from the playlist queue for reorder and remove.
+A missing handle reloads the rows without replaying the edit.
+After preceding mutations settle, the lifecycle checks that generation,
+ownership and item coverage before copying the playlist cache or starting a
+remote write. Even a change elsewhere in the playlist cache may invalidate a
+generation. Reject stale positions and reload instead of retrying them.
+
+### Account changes
+
+Connection snapshots carry a process-local `sessionRevision`. A new revision
+retires artist caches immediately and fences replies from previous sessions,
+including connected-to-connected replacements. Desktop and Retroamp discard
+pending browser callbacks and navigation on replacement. The revision never
+identifies an account and must not be persisted.
+
+### Reactive browse views
+
+Single-track, album and artist writes publish `SpotifyChanged` once from the
+Rust leader. Consumers filter by session revision. Track changes carry the
+exact provider URI, saved flag, active or removed local ID and enabled flag.
+When the displayed local ID survives, update enabled state on that ID and
+individual membership only on the exact URI. A new or lost identity needs a
+fresh projection, as does saving or removing the displayed album. Keep
+`LibraryChanged` for catalog consumers and bulk saves. After a missed event,
+read a fresh snapshot. A view notification failure never retries a write.
+
+A preparation revision can be retired before credential persistence. The public
+revision advances on committed grant replacement, sign-out or client ID
+reconfiguration. Each publishes the updated connection to existing views. Connection
+reads share the commit gate with credential writers. The worker performing
+the token write retains exclusive access through publication. Disconnect
+retires any interim artist entries again when the credential clear commits.

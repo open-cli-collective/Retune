@@ -29,6 +29,13 @@ struct Recent {
 }
 
 impl RecentArtists {
+    pub(crate) fn retire_before(&self, revision: u64) {
+        let mut recent = self.0.lock().expect("recent artists mutex poisoned");
+        if revision > recent.revision {
+            recent.forget(revision);
+        }
+    }
+
     /// A session revision covers one account and client, so a newer one drops
     /// everything. Work from an older one gets a visit that nobody else sees.
     pub fn visit(&self, revision: u64, id: &str) -> Arc<RecentArtist> {
@@ -74,10 +81,27 @@ impl RecentArtists {
         // Held across the write, so neither a cancelled write nor an
         // overlapping read can leave the old list behind.
         let mut list = followed.0.lock().await;
-        *list = None;
+        let previous = list.take();
         self.visit(revision, artist_id)
             .follow(provider, artist_id, follow, now)
-            .await
+            .await?;
+        // Keep the original expiry. A new follow may lack a display record.
+        if let Some(mut cached) = previous.filter(|entry| entry.fresh(now, FOLLOWING_SECS)) {
+            let present = cached.value.iter().any(|artist| artist.id == artist_id);
+            if !follow && present {
+                cached.value = cached
+                    .value
+                    .iter()
+                    .filter(|artist| artist.id != artist_id)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into();
+            }
+            if !follow || present {
+                *list = Some(cached);
+            }
+        }
+        Ok(())
     }
 }
 

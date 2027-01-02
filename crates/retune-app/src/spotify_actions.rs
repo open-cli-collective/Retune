@@ -62,6 +62,7 @@ pub async fn membership_edit<M: sync::Membership>(
 
 pub async fn mutation_client(
     session: &SpotifySession,
+    revision: u64,
 ) -> Result<
     (
         Arc<SpotifyClient<HttpTransport>>,
@@ -70,9 +71,7 @@ pub async fn mutation_client(
     UserMessage,
 > {
     let provider = session.provider()?;
-    let grant = session
-        .commit_revision(session.revision_for(&provider)?)
-        .await?;
+    let grant = session.commit_revision(revision).await?;
     Ok((provider, grant))
 }
 pub fn album_id(uri: &str) -> Option<&str> {
@@ -256,7 +255,7 @@ pub async fn save_tracks<G: ActionGuard>(
     uris: Vec<String>,
     cached_tracks: impl FnOnce(&[String]) -> Vec<NewTrack>,
     revision: u64,
-) -> Result<Vec<u64>, G::Error> {
+) -> Result<(Vec<u64>, G, tokio::sync::OwnedRwLockReadGuard<()>), G::Error> {
     let provider = session.provider()?;
     // Playlist lookup can walk the entire cache. Keep it outside the gate.
     // prepare_tracks rechecks the current catalog under the gate and fetches
@@ -268,7 +267,7 @@ pub async fn save_tracks<G: ActionGuard>(
         cached_tracks(&missing)
     };
     let added_at = crate::unix_now();
-    let ((mut guard, prepared), _grant) = session
+    let ((mut guard, prepared), grant) = session
         .prepare_edit(revision, async {
             let guard = membership.lock().await;
             let prepared = prepare_tracks(
@@ -283,14 +282,15 @@ pub async fn save_tracks<G: ActionGuard>(
             Ok::<_, G::Error>((guard, prepared))
         })
         .await?;
-    commit_tracks(
+    let ids = commit_tracks(
         provider.as_ref(),
         &mut guard,
         library_owner,
         cooldown_store,
         prepared,
     )
-    .await
+    .await?;
+    Ok((ids, guard, grant))
 }
 
 pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(

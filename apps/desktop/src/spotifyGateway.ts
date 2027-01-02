@@ -13,6 +13,13 @@ export type SpotifyRoute = {
 export type ShadowProgress = { completed: number; total: number }
 const progressArgs = (handler?: (progress: ShadowProgress) => void) => ({ progress: createProgressChannel(handler ?? (() => {})) })
 
+export type SpotifyUpdate =
+  | { kind: 'artist'; id: string; following: boolean }
+  | { kind: 'album'; uri: string; saved: boolean }
+  | { kind: 'track'; uri: string; saved: boolean; trackId: number | null; removedId: number | null; enabled: boolean }
+
+export type SpotifyChange = { sessionRevision: number; update: SpotifyUpdate }
+
 export const spotifyEvents = {
   connectionChanged: 'connection-changed',
   syncProgress: 'sync-progress',
@@ -120,8 +127,8 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     playlistQueue: (rows: readonly PlaylistTrack[]) => queues.get(rows),
     addToPlaylist: (id: string, uris: string[]) => invoke<void>('playlist_add', { id, uris }),
     addAlbumToPlaylist: (id: string, albumUri: string, albumLabel: string) => invoke<void>('playlist_add_album', { id, albumUri, albumLabel }),
-    reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength }),
-    removeFromPlaylist: (id: string, indices: number[]) => invoke<void>('playlist_remove', { id, indices }),
+    reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number, generation: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength, generation }),
+    removeFromPlaylist: (id: string, indices: number[], generation: number) => invoke<void>('playlist_remove', { id, indices, generation }),
     openPlaylist: (id: string, target: 'app' | 'web') => invoke<void>('open_spotify_playlist', { id, target }),
   }
 }

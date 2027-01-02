@@ -148,10 +148,17 @@ pub(super) async fn playlist_reorder(
     range_start: u32,
     insert_before: u32,
     range_length: u32,
+    generation: u64,
 ) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
-        .move_in_playlist(&id, range_start, insert_before, range_length)
+        .move_in_playlist_at(
+            &id,
+            range_start,
+            insert_before,
+            range_length,
+            Some(generation),
+        )
         .await
 }
 
@@ -160,10 +167,11 @@ pub(super) async fn playlist_remove(
     app: tauri::AppHandle,
     id: String,
     indices: Vec<u32>,
+    generation: u64,
 ) -> Result<(), UserMessage> {
     app.state::<AppState>()
         .services
-        .remove_from_playlist(&id, &indices)
+        .remove_from_playlist_at(&id, &indices, Some(generation))
         .await
 }
 

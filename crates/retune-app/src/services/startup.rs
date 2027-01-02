@@ -789,6 +789,7 @@ mod tests {
     #[test]
     fn startup_action_syncs_connects_or_does_nothing() {
         let connected = ConnectionState {
+            session_revision: 0,
             connected: true,
             needs_reauth: false,
             playback_authorized: false,
@@ -796,6 +797,7 @@ mod tests {
         };
         let disconnected = ConnectionState::from_tokens(None);
         let needs_reauth = ConnectionState {
+            session_revision: 0,
             connected: true,
             needs_reauth: true,
             playback_authorized: false,

@@ -1348,7 +1348,7 @@ msgstr "Der Last.fm-Vorgang konnte nicht abgeschlossen werden. Die Warteschlange
 msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
 msgstr "Ob die Titel zu Retune hinzugefügt wurden, ließ sich nicht bestätigen. Aktualisiere die Mediathek und versuche es noch einmal."
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this album to Retune. Refresh your library and try again."
 msgstr "Ob das Album zu Retune hinzugefügt wurde, ließ sich nicht bestätigen. Aktualisiere die Mediathek und versuche es noch einmal."
 
@@ -1357,6 +1357,7 @@ msgid "Couldn’t confirm adding this selection to the playlist. Refresh Spotify
 msgstr "Ob die Auswahl zur Playlist hinzugefügt wurde, ließ sich nicht bestätigen. Aktualisiere Spotify und versuche es noch einmal."
 
 #: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this track to Retune. Refresh your library and try again."
 msgstr "Ob der Titel zu Retune hinzugefügt wurde, ließ sich nicht bestätigen. Aktualisiere die Mediathek und versuche es noch einmal."
 
@@ -1376,7 +1377,7 @@ msgstr "Die Reihenfolge der Playlists ließ sich nicht bestätigen. Lade die Spo
 msgid "Couldn’t confirm removing this album from Retune. Refresh your library and try again."
 msgstr "Ob das Album aus Retune entfernt wurde, ließ sich nicht bestätigen. Aktualisiere die Mediathek und versuche es noch einmal."
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm removing this track from Retune. Refresh your library and try again."
 msgstr "Ob der Titel aus Retune entfernt wurde, ließ sich nicht bestätigen. Aktualisiere die Mediathek und versuche es noch einmal."
 

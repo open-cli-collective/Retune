@@ -1348,7 +1348,7 @@ msgstr "Last.fm 작업을 마치지 못했어요. 가져오기 대기열은 바�
 msgid "Couldn’t confirm adding these tracks to Retune. Refresh your library and try again."
 msgstr "이 노래들이 Retune에 추가됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this album to Retune. Refresh your library and try again."
 msgstr "이 앨범이 Retune에 추가됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
 
@@ -1357,6 +1357,7 @@ msgid "Couldn’t confirm adding this selection to the playlist. Refresh Spotify
 msgstr "선택한 항목이 플레이리스트에 추가됐는지 확인하지 못했어요. Spotify를 새로 고친 후 다시 시도해 주세요."
 
 #: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm adding this track to Retune. Refresh your library and try again."
 msgstr "이 노래가 Retune에 추가됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
 
@@ -1376,7 +1377,7 @@ msgstr "플레이리스트 순서를 확인하지 못했어요. Spotify 플레�
 msgid "Couldn’t confirm removing this album from Retune. Refresh your library and try again."
 msgstr "이 앨범이 Retune에서 제거됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
 
-#: src/App.tsx
+#: src/spotifyViews.tsx
 msgid "Couldn’t confirm removing this track from Retune. Refresh your library and try again."
 msgstr "이 노래가 Retune에서 제거됐는지 확인하지 못했어요. 보관함을 새로 고친 후 다시 시도해 주세요."
 

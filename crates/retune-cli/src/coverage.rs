@@ -55,6 +55,7 @@ const COMMANDS: &[&str] = &[
     "playlist order p q",
     "playlist delete p",
     "playlist create N",
+    "playlist open p --sort name",
     "playlist tracks p",
     "playlist tracks p --sort name",
     "playlist add p u",

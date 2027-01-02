@@ -880,6 +880,60 @@ describe('mounted native interaction boundaries', () => {
     expect(button('✓ Following')).toBeDefined()
   })
 
+  it('keeps a direct track choice ahead of a slower album play', async () => {
+    const album = { uri: 'spotify:album:a', name: 'First', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const song = { uri: 'spotify:track:b', name: 'Second', artist: 'Artist', album: 'B', albumUri: null, durationSecs: 60, imageUrl: null, inLibrary: false }
+    const group = { total: 1, nextOffset: null }
+    const results = { artists: { ...group, total: 0, items: [] }, albums: { ...group, items: [album] }, tracks: { ...group, items: [song] } }
+    const read = deferred<AlbumPageView>()
+    invokeMock.mockImplementation(async command => command === 'spotify_album_page' ? read.promise : null)
+    const onPlay = vi.fn()
+    const view = await render(<SpotifySearch query="artist" searching={false} results={results} playingUri={null}
+      onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={vi.fn()} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+    const play = (name: string) => view.querySelector<HTMLButtonElement>(`[aria-label="Play ${name}"]`)!
+    await act(async () => play('First').click())
+    expect(play('First').getAttribute('aria-pressed')).toBe('true')
+    await act(async () => play('Second').click())
+    expect(play('First').getAttribute('aria-pressed')).toBe('false')
+    await act(async () => read.resolve({ ...album, artistId: 'artist', totalDurationSecs: 60, savedAlbum: false, contentComplete: false,
+      addedAt: null, albumRating: null, tracks: [{ uri: 'spotify:track:t', name: 'T', durationSecs: 60, trackNo: 1, enabled: true, trackId: 1, savedIndividually: true, rating: null }] }))
+    expect(onPlay).toHaveBeenCalledOnce()
+    expect(onPlay.mock.calls[0][1][0].uri).toBe(song.uri)
+  })
+
+  it('retires pending playback and follow errors across account replacement', async () => {
+    const album = { uri: 'spotify:album:a', name: 'First', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const empty = { items: [], total: 0, nextOffset: null }
+    const results = { artists: empty, albums: { ...empty, items: [album], total: 1 }, tracks: empty }
+    const read = deferred<AlbumPageView>()
+    const follow = deferred<void>()
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_album_page') return read.promise
+      if (command === 'spotify_artist_page') return { id: 'artist', name: 'Artist', genre: null, followers: null, imageUrl: null }
+      if (command === 'spotify_artist_following') return false
+      if (command === 'spotify_artist_albums') return { albums: [], nextOffset: null, total: 0 }
+      if (command === 'spotify_follow_artist') { await follow.promise; throw new Error('retired') }
+      return null
+    })
+    const onPlay = vi.fn()
+    const onError = vi.fn()
+    const search = (sessionRevision: number, artist = false) => <SpotifySearch sessionRevision={sessionRevision}
+      query="first" navigation={artist ? { kind: 'artist', id: 'artist' } : undefined} searching={false} results={results} playingUri={null}
+      onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={vi.fn()} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={onError} />
+    const view = await render(search(1))
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Play First"]')!.click())
+    await act(async () => show(search(2, true)))
+    await act(async () => read.resolve({ ...album, artistId: 'artist', totalDurationSecs: 60, savedAlbum: false, contentComplete: false,
+      addedAt: null, albumRating: null, tracks: [{ uri: 'spotify:track:t', name: 'T', durationSecs: 60, trackNo: 1, enabled: true, trackId: 1, savedIndividually: true, rating: null }] }))
+    const button = [...view.querySelectorAll('button')].find((candidate) => candidate.textContent === '+ Follow')!
+    await act(async () => button.click())
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'spotify_follow_artist')).toBe(true)
+    await act(async () => show(search(3)))
+    await act(async () => follow.resolve())
+    expect(onPlay).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('returns to every loaded release and restores a follow change that failed', async () => {
     const albums = Array.from({ length: 12 }, (_, index) => ({ uri: `spotify:album:${index}`, name: `Release ${index}`, artist: 'Artist A', year: null, imageUrl: null, albumType: 'Album', trackCount: 1, inLibrary: false }))
     invokeMock.mockImplementation(async (command) => {
@@ -1139,6 +1193,41 @@ describe('mounted native interaction boundaries', () => {
     }))
     await waitFor(() => expect(view.querySelectorAll('.spotify-track-action.library')).toHaveLength(2))
     expect(reads).toBe(overlap ? 2 : 1)
+  })
+
+  it('patches confirmed Spotify membership without reopening a stable album or accepting a retired session', async () => {
+    const { readFileSync } = await import('node:fs')
+    const changes = createRef<(change: import('../src/spotifyGateway.ts').SpotifyChange) => void>()
+    const emit = (update: typeof change) => act(async () => changes.current!(update))
+    const change = JSON.parse(readFileSync('../../crates/retune-app/tests/fixtures/spotify-change.json', 'utf8')).data
+    const page: AlbumPageView = {
+      uri: 'spotify:album:live', name: 'Live', artist: 'Portishead', artistId: 'portishead', albumType: 'Album', year: '1998',
+      imageUrl: null, totalDurationSecs: 351, savedAlbum: true, contentComplete: true, addedAt: null, albumRating: null,
+      tracks: [{ uri: 'spotify:track:Roads', name: 'Roads', trackNo: 1, durationSecs: 351, enabled: true, trackId: 7, savedIndividually: true, rating: null }],
+    }
+    const removed = deferred<void>()
+    const onPlay = vi.fn()
+    let reads = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_album_page') { reads++; return page }
+      return null
+    })
+    const view = await render(<SpotifySearch query="" changes={changes} sessionRevision={7} searching={false} results={null} navigation={{ kind: 'album', uri: page.uri }}
+      playingUri={null} onAdd={vi.fn()} onAddTrack={vi.fn()} onRemoveTrack={() => removed.promise} onPlay={onPlay} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+    const button = () => view.querySelector<HTMLButtonElement>('.spotify-track-action.library')!
+    await waitFor(() => expect(button()?.title).toBe('Remove from Library'))
+    await emit({ ...change, sessionRevision: 6 })
+    expect(button().title).toBe('Remove from Library')
+    await act(async () => button().click())
+    expect(button().textContent).toBe('Removing…')
+    await emit(change)
+    await act(async () => removed.resolve())
+    expect(button().title).toBe('Add to Library')
+    expect(reads).toBe(1)
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Play Roads"]')!.click())
+    expect(onPlay.mock.calls[0][1][0]).toMatchObject({ id: 7, enabled: false })
+    await emit({ ...change, update: { ...change.update, trackId: null, removedId: 7 } })
+    expect(reads).toBe(2)
   })
 
   it('keeps a pending Spotify track disabled across another save and rolls back only the failed track', async () => {
@@ -3142,6 +3231,7 @@ describe('mounted native interaction boundaries', () => {
   })
 
   it('windows playlist rows while retaining duplicate positions, range selection, playback, and drag indices', async () => {
+    let reads = 0
     const tracks = Array.from({ length: 4000 }, (_, index) => ({ ...track(index, `Track ${index % 100}`), id: null, uri: `spotify:track:${index % 100}` }))
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
@@ -3150,7 +3240,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: tracks.length }]
-      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks, queue: ++reads === 1 ? undefined : { id: 'fixture', generation: 5, metadata: 0 } }
       if (command === 'play_tracks') return 'started'
       return null
     })
@@ -3174,7 +3264,10 @@ describe('mounted native interaction boundaries', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     try {
       await act(async () => view.querySelector<HTMLButtonElement>('.playlist-header button')!.click())
-      expect(invokeMock).toHaveBeenCalledWith('playlist_remove', { id: 'fixture', indices: Array.from({ length: 4000 }, (_, index) => index) })
+      expect(reads).toBe(2)
+      expect(invokeMock.mock.calls.some(([command]) => command === 'playlist_remove')).toBe(false)
+      await act(async () => view.querySelector<HTMLButtonElement>('.playlist-header button')!.click())
+      expect(invokeMock).toHaveBeenCalledWith('playlist_remove', { id: 'fixture', generation: 5, indices: Array.from({ length: 4000 }, (_, index) => index) })
     } finally { confirm.mockRestore() }
     const scroll = view.querySelector<HTMLElement>('.playlist-track-scroll')!
     await act(async () => { scroll.scrollTop = 40_000; scroll.dispatchEvent(new Event('scroll')) })
@@ -3185,7 +3278,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => pointer('pointerdown', 0))
     await act(async () => pointer('pointermove', 40))
     await act(async () => pointer('pointerup', 40))
-    expect(invokeMock).toHaveBeenCalledWith('playlist_reorder', { id: 'fixture', rangeStart: 2000, insertBefore: 2002, rangeLength: 1 })
+    expect(invokeMock).toHaveBeenCalledWith('playlist_reorder', { id: 'fixture', generation: 5, rangeStart: 2000, insertBefore: 2002, rangeLength: 1 })
     expect(view.querySelectorAll('.playlist-track-row').length).toBeLessThan(100)
   })
 

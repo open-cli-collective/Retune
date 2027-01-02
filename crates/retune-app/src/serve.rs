@@ -470,6 +470,34 @@ mod tests {
     }
 
     #[test]
+    fn spotify_membership_change_reaches_native_and_wire_subscribers() {
+        use crate::api::{ClientUpdate, SpotifyChange, SpotifyUpdate};
+        let (_data, services) = open();
+        crate::tasks::block_on(async {
+            let mut events = services.subscribe_events();
+            services
+                .emit(AppEvent::SpotifyChanged(SpotifyChange {
+                    session_revision: 7,
+                    update: SpotifyUpdate::Track {
+                        uri: "spotify:track:Roads".into(),
+                        saved: false,
+                        track_id: Some(7),
+                        removed_id: None,
+                        enabled: false,
+                    },
+                }))
+                .unwrap();
+            let Some(ClientUpdate::Event(change)) = events.next().await else {
+                panic!()
+            };
+            let fixture: serde_json::Value =
+                serde_json::from_str(include_str!("../tests/fixtures/spotify-change.json"))
+                    .unwrap();
+            assert_eq!(serde_json::to_value(change.as_ref()).unwrap(), fixture);
+        });
+    }
+
+    #[test]
     fn independent_clients_share_events_and_can_fall_behind_or_leave() {
         use crate::api::ClientUpdate;
         let (_data, services) = open();
