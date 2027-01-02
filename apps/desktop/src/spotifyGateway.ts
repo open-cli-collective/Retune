@@ -2,6 +2,14 @@ import { libraryGateway } from './libraryGateway.ts'
 import { createProgressChannel, tauriInvoker, type Invoker } from './ipc.ts'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, PlaylistListView, PlaylistTrack, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, TrackSort } from './types.ts'
 
+export type SpotifyRouteAction = { kind: 'open'; entry: SpotifyNavEntry } | { kind: 'back' } | { kind: 'restore'; uri: string }
+export type SpotifyRoute = {
+  navigation: SpotifyNavEntry[]
+  backTo: 'library' | 'results' | SpotifyNavEntry['kind']
+  reveal: string | null
+  close: boolean
+}
+
 export type ShadowProgress = { completed: number; total: number }
 const progressArgs = (handler?: (progress: ShadowProgress) => void) => ({ progress: createProgressChannel(handler ?? (() => {})) })
 
@@ -78,6 +86,8 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     authorizePlayback: () => invoke<void>('authorize_spotify_playback'),
     sync: () => invoke<void>('sync_from_spotify'),
     syncStatus: () => invoke<SpotifySyncStatus>('spotify_sync_status'),
+    route: (query: string, navigation: SpotifyNavEntry[], action: SpotifyRouteAction) =>
+      invoke<SpotifyRoute>('resolve_spotify_route', { route: { query, navigation, action } }),
     search: (query: string, offset: number) => invoke<SpotifyResults>('spotify_search', { query, offset }),
     albumPage: (uri: string) => invoke<AlbumPageView>('spotify_album_page', { uri }),
     artistPage: (artistId: string) => invoke<ArtistPageView>('spotify_artist_page', { artistId }),

@@ -29,6 +29,7 @@ permissions = [
   "allow-authorize-spotify-playback",
   "allow-disconnect-spotify",
   "allow-sync-from-spotify",
+  "allow-resolve-spotify-route",
   "allow-spotify-search",
   "allow-spotify-album-page",
   "allow-spotify-artist-page",

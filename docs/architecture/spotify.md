@@ -642,9 +642,31 @@ search returns to the results root and moves its text to the front of the
 eight distinct recent queries. Reopening that first entry reuses the existing
 rows. Opening a detail, returning home, going back or disconnecting retires
 a pending search. This deliberately scopes navigation independently of the
-shared provider reads. Desktop retains its own playback-origin restore stack.
+shared provider reads. Desktop retains an immutable copy of the route at playback launch and
+uses the Rust transition to interpret it. Later navigation invalidates pending
+route replies. The playing URI targets only the restored album or result row.
 
 Retroamp stores the per-page rows, artwork and response tasks in the native
 history. Selecting the current search restores its text and selection without
 a read. Switching to a followed artist starts a new detail path. The desktop
 and Retroamp both use the same session read coordination through Services.
+
+The stateless `resolveSpotifyRoute` request uses the same history transitions
+for open, Back and playback-origin restore. A window can keep multiple saved
+paths without sharing a mutable cursor with other windows. The request carries
+route entries and the query. No search rows, artwork or playback queue cross
+this boundary, and route resolution performs no provider reads.
+
+Restoring Spotify playback reuses the launch search snapshot instead of
+starting the debounced first-page request. The snapshot survives navigation
+within that view. A query edit, source or scope change, direct destination,
+playlist selection or disconnect clears the restoration so new results can
+replace the launch rows. The route is resolved only on navigation or reveal.
+Starting playback still captures its path locally.
+
+### Spotify route limits
+
+The shared route resolver allows 4 KiB per query, up to 128 detail entries
+including the new entry for Open, and 512 UTF-8 bytes per identifier, URI
+or highlight.
+The desktop dispatches this command asynchronously.

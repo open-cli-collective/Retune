@@ -66,8 +66,9 @@ pub use crate::{
     shadow_playlists::{Candidate as ShadowCandidate, Progress as ShadowProgress},
     spotify_browse::{
         AlbumPageTrackView, AlbumPageView, ArtistPageView, Cooldown, CooldownKind, SearchAlbum,
-        SearchArtist, SearchGroup, SearchTrack, SpotifyHistory, SpotifyQuery, SpotifyReleases,
-        SpotifySearch, SpotifySearchPage, SpotifyTracks,
+        SearchArtist, SearchGroup, SearchTrack, SpotifyBackTarget, SpotifyHistory, SpotifyQuery,
+        SpotifyReleases, SpotifyRoute, SpotifyRouteAction, SpotifyRouteRequest, SpotifySearch,
+        SpotifySearchPage, SpotifyTracks,
     },
     spotify_provider::{ArtistAlbumsPage, SearchResults},
     spotify_sync::{LibraryKind, SectionProgress, SyncProgressCount},

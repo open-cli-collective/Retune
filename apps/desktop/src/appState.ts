@@ -35,6 +35,7 @@ export type State = {
   spotifySearching: boolean
   spotifySearchError?: string
   spotifyNavigation?: SpotifyNavEntry
+  spotifyRestore?: { uri: string; origin: Extract<PlaybackOrigin, { kind: 'spotify' }> }
   selectedPlaylist?: string
   playlistRevision: number
   syncPhase?: UserMessage
@@ -145,9 +146,13 @@ export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'playingOrigin': {
       const origin = action.origin
-      const base = { ...state, query: '', queryReset: state.queryReset + 1, scope: 'library' as const, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
+      const base = { ...state, query: '', queryReset: state.queryReset + 1, scope: 'library' as const, spotifyRestore: undefined, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
       if (origin.kind === 'playlist') return { ...base, selectedPlaylist: origin.id }
-      if (origin.kind === 'spotify') return { ...base, scope: 'spotify', query: origin.query, spotifyNavigation: origin.query.trim() ? undefined : origin.navigation[0] }
+      if (origin.kind === 'spotify') return {
+        ...base, scope: 'spotify', query: origin.query,
+        spotifyRestore: { uri: state.playing?.uri ?? '', origin },
+        spotifySearching: false, spotifySearchError: undefined, spotifyResults: null,
+      }
       const sel = origin.selection ?? {}
       return { ...base, source: origin.source, sel, query: origin.query ?? '', savedSelections: rememberSelection(state.savedSelections, origin.source, sel) }
     }
@@ -160,17 +165,21 @@ export function reducer(state: State, action: Action): State {
     case 'clear-error':
       return { ...state, error: undefined }
     case 'source':
-      return { ...state, source: action.source, sel: restoreSelection(state.savedSelections, action.source), query: '', queryReset: state.queryReset + 1, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
-    case 'playlist':
-      return { ...state, selectedPlaylist: action.id, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
+      return { ...state, source: action.source, sel: restoreSelection(state.savedSelections, action.source), query: '', queryReset: state.queryReset + 1, spotifyRestore: undefined, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
+    case 'playlist': {
+      const leaveSearch = action.id && state.scope === 'spotify'
+        ? { scope: 'library' as const, query: '', queryReset: state.queryReset + 1, spotifyResults: null, spotifySearching: false, spotifySearchError: undefined }
+        : {}
+      return { ...state, ...leaveSearch, selectedPlaylist: action.id, spotifyRestore: undefined, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
+    }
     case 'select': {
       const sel = selectionAfterFacet(state.sel, action.facet, action.values)
       return { ...state, sel, savedSelections: rememberSelection(state.savedSelections, state.source, sel), trackSelection: createTrackSelection() }
     }
     case 'query':
-      return { ...state, query: action.query, spotifyResults: null, spotifySearching: false, spotifySearchError: undefined, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
+      return { ...state, query: action.query, spotifyResults: null, spotifySearching: false, spotifySearchError: undefined, spotifyRestore: undefined, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
     case 'scope':
-      return { ...state, scope: action.scope, spotifyNavigation: undefined }
+      return { ...state, scope: action.scope, spotifyRestore: undefined, spotifyNavigation: undefined }
     case 'playerState':
       return { ...state, playing: action.playing }
     case 'hydrateSettings': {
@@ -208,6 +217,7 @@ export function reducer(state: State, action: Action): State {
       return {
         ...state,
         connection: action.connection,
+        spotifyRestore: action.connection.connected ? state.spotifyRestore : undefined,
         connectionHydrated: true,
         spotifySyncStatus: { ...state.spotifySyncStatus, connected: action.connection.connected },
         playbackAuthorization: action.connection.playbackAuthorized ? null : state.playbackAuthorization,
@@ -225,7 +235,7 @@ export function reducer(state: State, action: Action): State {
     case 'spotifySearchError':
       return { ...state, spotifySearchError: action.error, spotifySearching: false }
     case 'spotifyNavigate':
-      return { ...state, scope: 'spotify', query: '', queryReset: state.queryReset + 1, spotifyNavigation: action.entry, selectedPlaylist: undefined }
+      return { ...state, scope: 'spotify', query: '', queryReset: state.queryReset + 1, spotifyRestore: undefined, spotifyNavigation: action.entry, selectedPlaylist: undefined }
     case 'syncPhase':
       return { ...state, syncPhase: action.phase, syncProgress: action.phase ? state.syncProgress : undefined }
     case 'syncProgress':

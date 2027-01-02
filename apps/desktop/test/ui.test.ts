@@ -994,7 +994,11 @@ test('Spotify origin keeps search navigation rooted in results', () => {
   assert.equal(restored.query, origin.query)
   assert.equal(restored.spotifyNavigation, undefined)
   const direct = reducer(initialState, playbackOriginAction({ ...origin, query: '' }))
-  assert.deepEqual(direct.spotifyNavigation, origin.navigation[0])
+  assert.deepEqual(direct.spotifyRestore?.origin.navigation[0], origin.navigation[0])
+  assert.equal(restored.spotifyRestore?.origin.search, origin.search)
+  assert.equal(reducer(restored, { type: 'query', query: 'new' }).spotifyRestore, undefined)
+  assert.equal(reducer(restored, { type: 'scope', scope: 'library' }).spotifyRestore, undefined)
+  assert.equal(reducer(restored, { type: 'connection', connection: { ...restored.connection, connected: false } }).spotifyRestore, undefined)
 })
 
 test('play outcome UI handling matches the shared Rust wire fixture', () => {

@@ -1497,6 +1497,18 @@ These are operation counts from the code paths and synthetic fixtures. Native se
 
 Baseline counts follow the unconditional call sites before coordination. The new counts use a yielding synthetic loader and native history tickets. These counts exclude underlying provider caches, network traffic and wall time. The table shares work only within a session. Distinct processes remain independent. Overlapping callers still receive owned results. These operation counts do not change the cumulative latency totals.
 
+### [#273](https://github.com/open-cli-collective/Retune/pull/273) · Desktop Spotify navigation and playback restoration
+
+| Mounted desktop flow | Before (6fc5c0ef) | After |
+| --- | ---: | ---: |
+| Initial search + play + Library + return, search commands | 2 | 1 |
+| Additional search commands on return | 1 | 0 |
+| Local route commands on return | 0 | 1 |
+| Rows displayed after editing to a new one-match query | 0 | 1 |
+| Playback commands through return and edit | 1 | 1 |
+
+Measured with the same mounted App sequence, mocked Tauri replies and fake timers advanced past the debounce on both revisions. Counts are commands at the desktop boundary. A provider cache can satisfy search commands locally. No live Spotify, latency or cumulative timing claim. Opening a detail inside the Spotify view and pressing Back each make one local route call. Direct entry from Library initializes the path locally. The route payload scales with the path and query, independent of result and queue size. Play adds no route call.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.

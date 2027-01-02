@@ -30,6 +30,7 @@ const APP_COMMANDS: &[&str] = &[
     "disconnect_spotify",
     "sync_from_spotify",
     "spotify_sync_status",
+    "resolve_spotify_route",
     "spotify_search",
     "spotify_album_page",
     "spotify_artist_page",

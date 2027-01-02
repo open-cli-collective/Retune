@@ -429,3 +429,7 @@ Importer invalidations carry a commit revision for coordinated decisions, a
 batch number for an addressed detail reply, or no data for a general reload.
 An importer running in a separate process also reloads when another editor
 publishes a detail. A revision only covers its own successful reply.
+
+The main-only `resolve_spotify_route` command delegates to the same pure
+`SpotifyRouteRequest::resolve` operation as `resolveSpotifyRoute` in the
+headless API. It does not access credentials or start playback.
