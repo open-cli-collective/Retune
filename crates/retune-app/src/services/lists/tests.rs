@@ -708,3 +708,27 @@ async fn full_source_sorts_and_activity_filters_match_serialized_tracks() {
         }
     }
 }
+
+#[test]
+fn playlist_navigation_borrows_ids_and_preserves_the_view_on_denial() {
+    let mut playlists: Vec<_> = (0..4000)
+        .map(|i| crate::api::PlaylistListView {
+            id: i.to_string(),
+            name: "Same name".into(),
+            owned: false,
+            owner: None,
+            contains: false,
+            track_count: 1,
+            items_available: i != 0,
+            shadow: None,
+        })
+        .collect();
+    let mut browser = SongBrowser::default();
+    assert!(browser.choose_playlist(&playlists[3999]));
+    assert!(!browser.choose_playlist(&playlists[0]));
+    assert_eq!(browser.playlist_position(&playlists), Some(3999));
+    playlists.swap(1, 3999);
+    assert_eq!(browser.playlist_position(&playlists), Some(1));
+    playlists.remove(1);
+    assert_eq!(browser.playlist_position(&playlists), None);
+}

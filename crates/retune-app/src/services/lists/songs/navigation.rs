@@ -2,6 +2,7 @@
 use super::{
     Services, Song, SongGroups, SongList, SongSelection, Sort, Storage, TrackFilter, UserMessage,
 };
+use crate::playlist_view::PlaylistListView;
 use crate::track_order::SortColumn;
 use std::sync::Arc;
 
@@ -109,6 +110,23 @@ pub struct SongFocus {
 }
 
 impl SongBrowser {
+    /// Match by stable ID even when a refresh has reordered the sidebar.
+    pub fn playlist_position(&self, playlists: &[PlaylistListView]) -> Option<usize> {
+        let SongView::Playlist(id) = &self.view else {
+            return None;
+        };
+        playlists.iter().position(|list| list.id == *id)
+    }
+
+    /// An unavailable playlist leaves the current view and focus intact.
+    pub fn choose_playlist(&mut self, playlist: &PlaylistListView) -> bool {
+        if !playlist.items_available {
+            return false;
+        }
+        self.navigate(SongView::Playlist(playlist.id.clone()));
+        true
+    }
+
     pub fn view(&self) -> &SongView {
         &self.view
     }

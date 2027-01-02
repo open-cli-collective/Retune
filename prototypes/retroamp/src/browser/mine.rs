@@ -192,14 +192,6 @@ impl Mine {
         })
     }
 
-    fn view_at(&self, row: usize) -> Option<View> {
-        if let Some(view) = row.checked_sub(1).and_then(|row| VIEWS.get(row)) {
-            return Some(view.clone());
-        }
-        let playlist = self.playlists.get(row.checked_sub(VIEWS.len() + 2)?)?;
-        Some(View::Playlist(playlist.id.clone()))
-    }
-
     pub fn row(&self, pane: Pane, row: usize, playing: Option<&str>) -> Option<Row> {
         let green = |cells| Row {
             cells,
@@ -340,10 +332,13 @@ impl Browser {
 
     fn select_view(&mut self) {
         let mine = &mut self.mine;
-        let rows = 0..mine.len(Pane::Side);
-        mine.side.selected = rows
-            .into_iter()
-            .find(|&row| mine.view_at(row).as_ref() == Some(mine.browser.view()));
+        mine.side.selected = match mine.browser.view() {
+            View::Playlist(_) => mine
+                .browser
+                .playlist_position(&mine.playlists)
+                .map(|at| at + VIEWS.len() + 2),
+            view => VIEWS.iter().position(|v| v == view).map(|at| at + 1),
+        };
     }
 
     pub(super) fn library_changed(&mut self, cx: &mut Context<Self>) {
@@ -395,16 +390,19 @@ impl Browser {
     }
 
     pub fn choose_view(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(view) = self.mine.view_at(row) else {
-            return;
-        };
-        let shared = |list: &PlaylistListView| list.items_available;
-        let list = row.checked_sub(VIEWS.len() + 2);
-        if list.is_some_and(|row| !self.mine.playlists.get(row).is_some_and(shared)) {
-            return self.say(t!("playlist-not-shared"), cx);
-        }
         let mine = &mut self.mine;
-        mine.browser.navigate(view);
+        if let Some(view) = row.checked_sub(1).and_then(|i| VIEWS.get(i)) {
+            mine.browser.navigate(view.clone());
+        } else if let Some(list) = row
+            .checked_sub(VIEWS.len() + 2)
+            .and_then(|i| mine.playlists.get(i))
+        {
+            if !mine.browser.choose_playlist(list) {
+                return self.say(t!("playlist-not-shared"), cx);
+            }
+        } else {
+            return;
+        }
         mine.loaded = false;
         mine.apply_focus(SongFocus::default());
         mine.active = Pane::Tracks;

@@ -816,3 +816,7 @@ returns source positions directly. Apply played and rating filters to those
 positions after sorting. This skips the facet projection and ID map. The
 source and its revision stay pinned for playback. Text and facet restrictions
 continue through the shared inspection path.
+
+A native sidebar resolves its current playlist by borrowed ID after each
+playlist refresh. Choosing an unavailable playlist leaves the current view
+intact. The frontend owns the section headings and their row offsets.
