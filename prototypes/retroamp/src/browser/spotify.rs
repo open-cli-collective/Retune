@@ -1178,35 +1178,39 @@ impl Browser {
             return;
         }
         let key = edit.uri().to_owned();
-        let uri = key.clone();
-        let album = edit.is_album();
-        let save = edit.saved();
+        let then = Self::membership_reply(key.clone(), edit.is_album(), edit.saved());
         let work = move |on: Arc<Services>| async move {
             on.change_spotify_membership(edit).await.map(drop)
         };
-        let then =
-            move |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
-                this.spotify.editing.remove(&uri);
-                if let Err(error) = result {
-                    return this.say(words(error), cx);
-                }
-                if album {
-                    this.spotify.mark_album(&uri, save);
-                } else {
-                    this.spotify.mark_track(&uri, save);
-                }
-                this.reread_album(cx);
-                let how = match (album, save) {
-                    (true, true) => t!("says-album-saved"),
-                    (true, false) => t!("says-album-removed"),
-                    (false, true) => t!("says-track-saved"),
-                    (false, false) => t!("says-track-removed"),
-                };
-                this.say(how, cx);
-            };
         let task = self.ask(work, then, cx);
         self.spotify.editing.insert(key, task);
         cx.notify();
+    }
+
+    fn membership_reply(
+        uri: String,
+        album: bool,
+        save: bool,
+    ) -> impl FnOnce(&mut Self, Result<(), UserMessage>, &mut Context<Self>) {
+        move |this: &mut Self, result: Result<(), UserMessage>, cx: &mut Context<Self>| {
+            this.spotify.editing.remove(&uri);
+            if let Err(error) = result {
+                return this.say(words(error), cx);
+            }
+            if album {
+                this.spotify.mark_album(&uri, save);
+            } else {
+                this.spotify.mark_track(&uri, save);
+            }
+            this.reread_album(cx);
+            let how = match (album, save) {
+                (true, true) => t!("says-album-saved"),
+                (true, false) => t!("says-album-removed"),
+                (false, true) => t!("says-track-saved"),
+                (false, false) => t!("says-track-removed"),
+            };
+            this.say(how, cx);
+        }
     }
 
     /// Which tracks are in the library depends on more than the one click.
@@ -1607,20 +1611,65 @@ mod tests {
         rig.wait("empty", |p| p.title() == "Connect Spotify to start");
         rig.click(ML.0, ML.1);
         let window = rig.open_library();
-        rig.see(window, |browser, cx| {
-            browser.forget_what_was_asked();
-            let uri = live(false).uri;
+        let uri = live(false).uri;
+        let track = live(false).tracks[0].uri.clone();
+        let show = |browser: &mut Browser| {
             let page = Album::new(uri.clone(), String::new(), browser.spotify.page_area());
             browser.spotify.history.open(Page::Album(page));
             browser.show_album(&uri, live(false));
+        };
+        let pending = |browser: &mut Browser, cx: &mut Context<Browser>, key: &str, album| {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let then = Browser::membership_reply(key.to_owned(), album, true);
+            let task = cx.spawn(async move |this, cx| {
+                let result = receive.await.unwrap();
+                this.update(cx, |browser, cx| then(browser, result, cx))
+                    .unwrap();
+            });
+            browser.spotify.editing.insert(key.to_owned(), task);
+            send
+        };
+        let (first, late) = rig.see(window, |browser, cx| {
+            browser.forget_what_was_asked();
+            show(browser);
+            let first = pending(browser, cx, &track, false);
+            let late = pending(browser, cx, &uri, true);
             browser.save_page(cx);
-            browser.save_page(cx);
-            assert_eq!(browser.spotify.editing.len(), 1);
-            let track = live(false).tracks[0].uri.clone();
             browser.save_track(track.clone(), true, cx);
             assert_eq!(browser.spotify.editing.len(), 2);
-            browser.spotify.mark_track(&track, true);
-            browser.spotify.mark_album(&uri, true);
+            (first, late)
+        });
+        rig.cx.run_until_parked();
+        first.send(Ok(())).unwrap();
+        rig.cx.run_until_parked();
+        rig.see(window, |browser, cx| {
+            assert!(!browser.spotify.editing.contains_key(&track));
+            assert!(browser.spotify.editing.contains_key(&uri));
+            assert!(
+                browser
+                    .spotify
+                    .album_page(&uri)
+                    .unwrap()
+                    .view
+                    .as_ref()
+                    .unwrap()
+                    .tracks[0]
+                    .saved_individually
+            );
+            let state = |connected| ConnectionState {
+                connected,
+                needs_reauth: false,
+                playback_authorized: false,
+                missing_scopes: vec![],
+            };
+            browser.connection_changed(state(false), cx);
+            assert!(browser.spotify.editing.is_empty());
+            browser.connection_changed(state(true), cx);
+            show(browser);
+        });
+        let _ = late.send(Ok(()));
+        rig.cx.run_until_parked();
+        rig.see(window, |browser, _| {
             let view = browser
                 .spotify
                 .album_page(&uri)
@@ -1628,17 +1677,7 @@ mod tests {
                 .view
                 .as_ref()
                 .unwrap();
-            assert!(view.saved_album && view.tracks[0].saved_individually);
-            browser.connection_changed(
-                ConnectionState {
-                    connected: false,
-                    needs_reauth: false,
-                    playback_authorized: false,
-                    missing_scopes: vec![],
-                },
-                cx,
-            );
-            assert!(browser.spotify.editing.is_empty());
+            assert!(!view.saved_album && !view.tracks[0].saved_individually);
         });
     }
 
