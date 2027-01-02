@@ -697,6 +697,7 @@ successful reply updates matching rows before rereading album details.
 
 Desktop search owns the pending URI set for results, artist releases and
 album controls. A successful write asks the currently mounted album to
-refresh if it contains the target or its initial read is still pending.
+refresh if it contains the target. A read in progress checks all edits that
+completed during the read and requests at most one follow-up for those edits.
 Back and reopen retain the pending state. A failed edit rolls back just
 that URI without refreshing the page.

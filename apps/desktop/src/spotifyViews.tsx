@@ -29,13 +29,14 @@ function SpotifyAlbumRow({ album, adding, added, onAdd, onRemove, onOpen, onPlay
 }) {
   const { t } = useLingui()
   const [menu, setMenu] = useState<{ x: number; y: number }>()
+  const progress = adding ? added ? t`Adding…` : t`Removing…` : undefined
   const { name } = album
   const subject: PlaylistSubject = { kind: 'album', label: t`Album · ${name}`, albumUri: album.uri }
   return <div className={`spotify-row${searchActions ? ' spotify-search-row' : ''} playlist-draggable`} aria-current={playing ? 'true' : undefined} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
     <SpotifyArtwork imageUrl={album.imageUrl} />
     <button type="button" className="spotify-copy spotify-copy-button" onClick={onOpen}><strong>{name}</strong><small>{showType ? [album.year, album.albumType && albumTypeName(album.albumType)].filter(Boolean).join(' · ') : <>{album.artist}{album.year && ` · ${album.year}`}</>}</small></button>
     {searchActions ? <SpotifyResultActions name={name} onPlay={onPlay} playing={playing} adding={adding} added={added} onAdd={onAdd} onRemove={onRemove} onOpen={onOpen} />
-      : <button className="spotify-add" {...roomFor(t`+ Add`, t`✓ In Library`)} disabled={adding} title={added ? t`Remove from Library` : t`Add to Library`} aria-label={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? t`Removing…` : t`Adding…` : added ? t`✓ In Library` : t`+ Add`}</button>}
+      : <button className="spotify-add" {...roomFor(t`+ Add`, t`✓ In Library`)} disabled={adding} title={progress ?? (added ? t`Remove from Library` : t`Add to Library`)} aria-label={progress ? `${progress} ${name}` : added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{progress ?? (added ? t`✓ In Library` : t`+ Add`)}</button>}
     {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button disabled={adding || added} onClick={() => { setMenu(undefined); onAdd() }}><Trans>Add to Library</Trans></button><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}><Trans>Add to Playlist…</Trans></button></ContextMenu>}
   </div>
 }
@@ -52,10 +53,11 @@ function SpotifyResultActions({ name, meta = '', onPlay, playing = false, adding
   onOpen?: () => void
 }) {
   const { t } = useLingui()
+  const progress = adding ? added ? t`Adding…` : t`Removing…` : undefined
   return <span className="spotify-result-actions">
     <span className="spotify-result-meta">{meta}</span>
     {onPlay ? <button className="spotify-play-round" type="button" disabled={adding} title={t`Play ${name}`} aria-label={t`Play ${name}`} aria-pressed={playing} onClick={(event) => { event.stopPropagation(); onPlay() }} onDoubleClick={(event) => event.stopPropagation()}>▶</button> : <span className="spotify-result-empty" />}
-    {onAdd && onRemove ? <button className="spotify-add" {...roomFor(t`+ Add`, t`✓ Added`)} type="button" disabled={adding} title={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} aria-label={added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? t`Removing…` : t`Adding…` : added ? t`✓ Added` : t`+ Add`}</button> : <span className="spotify-result-empty" />}
+    {onAdd && onRemove ? <button className="spotify-add" {...roomFor(t`+ Add`, t`✓ Added`)} type="button" disabled={adding} title={progress ?? (added ? t`Remove ${name} from Library` : t`Add ${name} to Library`)} aria-label={progress ? `${progress} ${name}` : added ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{progress ?? (added ? t`✓ Added` : t`+ Add`)}</button> : <span className="spotify-result-empty" />}
     <button className="spotify-result-view" type="button" disabled={!onOpen} title={t`View ${name}`} aria-label={t`View ${name}`} onClick={(event) => { event.stopPropagation(); onOpen?.() }} onDoubleClick={(event) => event.stopPropagation()}><span aria-hidden="true">›</span></button>
   </span>
 }
@@ -138,24 +140,38 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
   const [menu, setMenu] = useState<{ x: number; y: number; index: number }>()
   const highlighted = useRef<HTMLDivElement>(null)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
-  useEffect(() => {
-    let active = true
-    setLoaded({ uri: entry.uri, status: 'loading' })
-    spotifyGateway.albumPage(entry.uri)
-      .then((view) => active && setLoaded({ uri: entry.uri, status: 'ready', page: view }))
-      .catch(() => active && setLoaded({ uri: entry.uri, status: 'error' }))
-    return () => { active = false }
-  }, [entry.uri, revision])
-  const page = loaded.uri === entry.uri && loaded.status === 'ready' ? loaded.page : undefined
   useLayoutEffect(() => {
+    let active = true
+    let loadedPage: AlbumPageView | undefined
+    const changed = new Set<string>()
+    const affected = (view: AlbumPageView) => changed.has(view.uri) || view.tracks.some((track) => changed.has(track.uri))
     membershipChanged.current = (uri) => {
-      // An in-flight page read could still return pre-edit data.
-      if (uri === entry.uri || !page || page.tracks.some((track) => track.uri === uri)) {
+      // Finish the outstanding read before deciding whether it was stale.
+      if (!loadedPage) changed.add(uri)
+      else if (loadedPage.uri === uri || loadedPage.tracks.some((track) => track.uri === uri)) {
         setRevision((current) => current + 1)
       }
     }
-    return () => { membershipChanged.current = null }
-  }, [entry.uri, membershipChanged, page])
+    setLoaded({ uri: entry.uri, status: 'loading' })
+    spotifyGateway.albumPage(entry.uri)
+      .then((view) => {
+        if (!active) return
+        if (changed.size && affected(view)) {
+          setRevision((current) => current + 1)
+          return
+        }
+        changed.clear()
+        loadedPage = view
+        setLoaded({ uri: entry.uri, status: 'ready', page: view })
+      })
+      .catch(() => {
+        if (!active) return
+        membershipChanged.current = null
+        setLoaded({ uri: entry.uri, status: 'error' })
+      })
+    return () => { active = false; membershipChanged.current = null }
+  }, [entry.uri, revision, membershipChanged])
+  const page = loaded.uri === entry.uri && loaded.status === 'ready' ? loaded.page : undefined
   useEffect(() => {
     if (page && entry.highlight) highlighted.current?.scrollIntoView({ block: 'center' })
   }, [entry.highlight, page])
@@ -203,13 +219,14 @@ function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membershi
         const subject: PlaylistSubject = { kind: 'tracks', label: t`Track · ${name}`, uris: [track.uri] }
         const savedIndividually = trackIsSavedIndividually(track)
         const mutating = pending.has(track.uri)
+        const progress = mutating ? savedIndividually ? t`Adding…` : t`Removing…` : undefined
         return <div key={track.uri} ref={track.uri === entry.highlight ? highlighted : undefined} aria-current={playingUri === track.uri ? 'true' : undefined} className={`spotify-track-row playlist-draggable ${track.uri === entry.highlight ? 'highlighted' : ''}`} onDoubleClick={() => onPlay(tracks[index].id, tracks)} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, index }) }}>
         <span>{track.trackNo ?? index + 1}</span>
         <span>{name}</span>
         <RatingStars rating={track.rating?.stars ?? null} explicit={track.rating?.explicit} onRate={track.trackId === null ? undefined : (stars) => rateTrack(track.trackId!, stars)} />
         <time>{formatTime(track.durationSecs)}</time>
         <button className="spotify-track-action" draggable={false} title={t`Play ${name}`} aria-label={t`Play ${name}`} onClick={(event) => { event.stopPropagation(); onPlay(tracks[index].id, tracks) }} onDoubleClick={(event) => event.stopPropagation()}>{t({ message: '▶ Play', comment: 'Button: start playback' })}</button>
-        <button className="spotify-track-action library" {...roomFor(t`+ Add`, t`✓ Added`)} draggable={false} disabled={mutating} title={savedIndividually ? t`Remove from Library` : t`Add to Library`} aria-label={savedIndividually ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); void toggleTrack(track) }} onDoubleClick={(event) => event.stopPropagation()}>{mutating ? savedIndividually ? t`Removing…` : t`Adding…` : savedIndividually ? t`✓ Added` : t`+ Add`}</button>
+        <button className="spotify-track-action library" {...roomFor(t`+ Add`, t`✓ Added`)} draggable={false} disabled={mutating} title={progress ?? (savedIndividually ? t`Remove from Library` : t`Add to Library`)} aria-label={progress ? `${progress} ${name}` : savedIndividually ? t`Remove ${name} from Library` : t`Add ${name} to Library`} onClick={(event) => { event.stopPropagation(); void toggleTrack(track) }} onDoubleClick={(event) => event.stopPropagation()}>{progress ?? (savedIndividually ? t`✓ Added` : t`+ Add`)}</button>
         {menu?.index === index && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button disabled={mutating || savedIndividually} onClick={() => { setMenu(undefined); void toggleTrack(track) }}><Trans>Add to Library</Trans></button><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}><Trans>Add to Playlist…</Trans></button></ContextMenu>}
       </div>
       }}

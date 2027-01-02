@@ -1520,6 +1520,8 @@ Measured with the same mounted App sequence, mocked Tauri replies and fake timer
 
 These are operation counts. The baseline follows the previous unconditional paths. The Rust fixture covers active, merged, removed and missing tracks with and without a built index. A cold lookup can still scan the library. The concurrency test counts synthetic work invocations for both failure and a subsequent successful attempt. Actual provider calls depend on local state. No live account writes or wall-clock estimates.
 
+In the mounted desktop test, two saves completing during an unrelated album read required one album command total. When both tracks were on the album, the read and a single refresh took two commands total.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
