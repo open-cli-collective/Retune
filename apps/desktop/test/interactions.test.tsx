@@ -1108,6 +1108,54 @@ describe('mounted native interaction boundaries', () => {
     expect(onPlay).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a pending Spotify track disabled across another save and rolls back only the failed track', async () => {
+    const page: AlbumPageView = {
+      uri: 'spotify:album:one', name: 'One', artist: 'Artist', artistId: 'artist', albumType: 'Album', year: '2026',
+      imageUrl: 'https://example.test/art-640.jpg', totalDurationSecs: 180, savedAlbum: false, contentComplete: false,
+      addedAt: null, albumRating: null,
+      tracks: [{ uri: 'spotify:track:one', name: 'One', trackNo: 1, durationSecs: 180, enabled: true, trackId: null, savedIndividually: false, rating: null }],
+    }
+    page.tracks.push({ ...page.tracks[0], name: 'Two', uri: 'spotify:track:two' })
+    const empty = { items: [], total: 0, nextOffset: null }
+    const album = { uri: page.uri, name: page.name, artist: page.artist, year: null, imageUrl: null, albumType: 'album', inLibrary: false }
+    const results = { artists: empty, tracks: empty, albums: { ...empty, items: [album], total: 1 } }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'resolve_spotify_route') {
+        const { action } = args!.route as { action: { entry?: unknown } }
+        return { navigation: action.entry ? [action.entry] : [], close: false, backTo: 'results', reveal: null }
+      }
+      return command === 'spotify_album_page' ? page : null
+    })
+    const first = deferred<void>()
+    const save = vi.fn(async () => {}).mockImplementationOnce(async () => {
+      await first.promise
+      throw new Error('offline')
+    })
+    const view = await render(<SpotifySearch query="one" searching={false} results={results} playingUri={null}
+      onAdd={vi.fn(async () => {})} onRemove={vi.fn(async () => {})} onAddTrack={save} onRemoveTrack={vi.fn(async () => {})}
+      onPlay={vi.fn()} onPlaylist={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />)
+    const open = () => act(async () => view.querySelector<HTMLButtonElement>('[aria-label="View One"]')!.click())
+    await open()
+    const buttons = () => view.querySelectorAll<HTMLButtonElement>('.spotify-track-action.library')
+    await waitFor(() => expect(buttons()).toHaveLength(2))
+    await act(async () => { buttons()[0].click(); buttons()[0].click() })
+    expect(save).toHaveBeenCalledOnce()
+    expect(buttons()[0].disabled).toBe(true)
+    await act(async () => view.querySelector<HTMLButtonElement>('.spotify-page-back')!.click())
+    await open()
+    await waitFor(() => expect(buttons()[0]?.disabled).toBe(true))
+    await act(async () => buttons()[1].click())
+    await waitFor(() => expect(buttons()[1]?.title).toBe('Remove from Library'))
+    expect(buttons()[0].disabled).toBe(true)
+    await act(async () => first.resolve())
+    expect(buttons()[0].disabled).toBe(false)
+    expect(buttons()[0].title).toBe('Add to Library')
+    expect(buttons()[1].title).toBe('Remove from Library')
+    await act(async () => buttons()[0].click())
+    await waitFor(() => expect(buttons()[0]?.title).toBe('Remove from Library'))
+    expect(save).toHaveBeenCalledTimes(3)
+  })
+
   it('opens album artwork in the shared lightbox without refetching and restores focus when dismissed', async () => {
     const page: AlbumPageView = {
       uri: 'spotify:album:one', name: 'One', artist: 'Artist', artistId: 'artist', albumType: 'Album', year: '2026',

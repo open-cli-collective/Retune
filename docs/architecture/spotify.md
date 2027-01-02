@@ -692,3 +692,9 @@ that might already have reached Spotify. No completed result is cached.
 Retroamp retains one GPUI reply task per pending URI across page changes.
 Disconnect drops those callbacks independently of the service work. A
 successful reply updates matching rows before rereading album details.
+
+Desktop search owns the pending URI set for results, artist releases and
+album controls. A successful write asks the currently mounted album to
+refresh if it contains the target or its initial read is still pending.
+Back and reopen retain the pending state. A failed edit rolls back just
+that URI without refreshing the page.

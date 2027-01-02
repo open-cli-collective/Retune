@@ -1,6 +1,6 @@
 import { plural } from '@lingui/core/macro'
 import { Trans, useLingui } from '@lingui/react/macro'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, PlaybackTrack, PlaylistSubject, SearchAlbum, SearchArtist, SearchTrack, SpotifyNavEntry, SpotifyResults } from './types.ts'
 import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchGroupName, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
 import { formatDate, formatNumber } from './formats.ts'
@@ -114,10 +114,11 @@ function BackButton({ to, onBack }: { to: BackTarget; onBack: () => void }) {
   return <button className="spotify-page-back" onClick={onBack}>{to === 'library' ? t`‹ Back to library` : to === 'results' ? t`‹ Back to results` : to === 'album' ? t`‹ Back to album` : t`‹ Back to artist`}</button>
 }
 
-function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBack, onArtist, onAdd, onRemove, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onError }: {
+function SpotifyAlbumPage({ entry, backTo, pending, membershipChanged, membership, playingUri, onBack, onArtist, onAdd, onRemove, onAddTrack, onRemoveTrack, onPlay, onPlaylist, onError }: {
   entry: Extract<SpotifyNavEntry, { kind: 'album' }>
   backTo: BackTarget
-  adding: boolean
+  pending: ReadonlySet<string>
+  membershipChanged: RefObject<((uri: string) => void) | null>
   membership: SpotifyMembershipOverrides
   playingUri: string | null
   onBack: () => void
@@ -134,16 +135,9 @@ function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBac
   const [loaded, setLoaded] = useState<{ uri: string; status: 'loading' | 'error' | 'ready'; page?: AlbumPageView }>({ uri: entry.uri, status: 'loading' })
   const [artworkExpanded, setArtworkExpanded] = useState(false)
   const [revision, setRevision] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [trackBusy, setTrackBusy] = useState<Set<string>>(new Set())
-  const pendingTracks = useRef(new Set<string>())
   const [menu, setMenu] = useState<{ x: number; y: number; index: number }>()
   const highlighted = useRef<HTMLDivElement>(null)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
-  useEffect(() => {
-    pendingTracks.current.clear()
-    setTrackBusy(new Set())
-  }, [entry.uri])
   useEffect(() => {
     let active = true
     setLoaded({ uri: entry.uri, status: 'loading' })
@@ -153,6 +147,15 @@ function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBac
     return () => { active = false }
   }, [entry.uri, revision])
   const page = loaded.uri === entry.uri && loaded.status === 'ready' ? loaded.page : undefined
+  useLayoutEffect(() => {
+    membershipChanged.current = (uri) => {
+      // An in-flight page read could still return pre-edit data.
+      if (uri === entry.uri || !page || page.tracks.some((track) => track.uri === uri)) {
+        setRevision((current) => current + 1)
+      }
+    }
+    return () => { membershipChanged.current = null }
+  }, [entry.uri, membershipChanged, page])
   useEffect(() => {
     if (page && entry.highlight) highlighted.current?.scrollIntoView({ block: 'center' })
   }, [entry.highlight, page])
@@ -160,32 +163,14 @@ function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBac
   if (!page) return <div className="spotify-page"><BackButton to={backTo} onBack={onBack} /><div className="spotify-stub"><Trans>Loading album…</Trans></div></div>
   const tracks = albumPlaybackTracks(page)
   const savedAlbum = spotifyMembership(page.savedAlbum, page.uri, membership)
+  const adding = pending.has(page.uri)
+  const removing = adding && !savedAlbum
   const refresh = () => setRevision((current) => current + 1)
   const trackIsSavedIndividually = (track: AlbumPageView['tracks'][number]) => spotifyMembership(track.savedIndividually, track.uri, membership)
   const rateAlbum = (stars: number) => void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, `album:${page.uri}`), () => libraryGateway.setAlbumRating('music', page.artist, page.name, stars === page.albumRating ? null : stars), refresh, () => onError(t`Couldn’t update the album rating. Your library is unchanged. Try again.`))
   const rateTrack = (id: number, stars: number) => void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, `track:${id}`), () => libraryGateway.clickTrackStar(id, stars), refresh, () => onError(t`Couldn’t update the track rating. Your library is unchanged. Try again.`))
-  const remove = async () => {
-    setBusy(true)
-    try {
-      if (await onRemove(page.uri)) refresh()
-    } finally {
-      setBusy(false)
-    }
-  }
-  const add = async () => {
-    if (await onAdd({ uri: page.uri, name: page.name, artist: page.artist })) refresh()
-  }
-  const toggleTrack = async (track: AlbumPageView['tracks'][number]) => {
-    if (!beginPendingEntity(pendingTracks.current, track.uri)) return
-    const savedIndividually = trackIsSavedIndividually(track)
-    setTrackBusy(pendingEntities(pendingTracks.current))
-    try {
-      if (await (savedIndividually ? onRemoveTrack(track.uri) : onAddTrack(track.uri))) refresh()
-    } finally {
-      pendingTracks.current.delete(track.uri)
-      setTrackBusy(pendingEntities(pendingTracks.current))
-    }
-  }
+  const toggleTrack = (track: AlbumPageView['tracks'][number]) =>
+    trackIsSavedIndividually(track) ? onRemoveTrack(track.uri) : onAddTrack(track.uri)
   const { name: albumName } = page
   const dateAdded = page.addedAt === null ? undefined : formatDate(page.addedAt)
   const presentation: SpotifyAlbumPresentationData = {
@@ -204,12 +189,12 @@ function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBac
       titleAs="h1"
       onArtwork={page.imageUrl ? () => setArtworkExpanded(true) : undefined}
       artistContent={<button className="spotify-link artist-link" onClick={() => onArtist(page.artistId)}>{page.artist}</button>}
-      headerMeta={<div className="spotify-page-meta"><RatingStars rating={page.albumRating} explicit onRate={page.contentComplete && !adding && !busy ? rateAlbum : undefined} /><span>{albumFacts(page.year, page.tracks.length, page.totalDurationSecs)}</span>{dateAdded && <time><Trans>Date Added: {dateAdded}</Trans></time>}</div>}
+      headerMeta={<div className="spotify-page-meta"><RatingStars rating={page.albumRating} explicit onRate={page.contentComplete && !adding ? rateAlbum : undefined} /><span>{albumFacts(page.year, page.tracks.length, page.totalDurationSecs)}</span>{dateAdded && <time><Trans>Date Added: {dateAdded}</Trans></time>}</div>}
       headerActions={<div className="spotify-page-actions">
         <button className="primary" onClick={() => onPlay(tracks[0].id, tracks)} disabled={!tracks.length}><Trans comment="Button: start playback">▶ Play</Trans></button>
         {savedAlbum
-          ? <button disabled={adding || busy} onClick={() => void remove()}>{busy ? t`Removing…` : adding ? t`Adding…` : t`✓ In Library — Remove`}</button>
-          : <button disabled={adding || busy} onClick={() => void add()}>{busy ? t`Removing…` : adding ? t`Adding…` : t`+ Add to Library`}</button>}
+          ? <button disabled={adding} onClick={() => void onRemove(page.uri)}>{removing ? t`Removing…` : adding ? t`Adding…` : t`✓ In Library — Remove`}</button>
+          : <button disabled={adding} onClick={() => void onAdd({ uri: page.uri, name: page.name, artist: page.artist })}>{removing ? t`Removing…` : adding ? t`Adding…` : t`+ Add to Library`}</button>}
         <button onClick={() => onPlaylist({ kind: 'album', label: t`Album · ${albumName}`, albumUri: page.uri })}><Trans>Add to Playlist…</Trans></button>
       </div>}
       renderTrack={(_presentationTrack, index) => {
@@ -217,7 +202,7 @@ function SpotifyAlbumPage({ entry, backTo, adding, membership, playingUri, onBac
         const { name } = track
         const subject: PlaylistSubject = { kind: 'tracks', label: t`Track · ${name}`, uris: [track.uri] }
         const savedIndividually = trackIsSavedIndividually(track)
-        const mutating = trackBusy.has(track.uri)
+        const mutating = pending.has(track.uri)
         return <div key={track.uri} ref={track.uri === entry.highlight ? highlighted : undefined} aria-current={playingUri === track.uri ? 'true' : undefined} className={`spotify-track-row playlist-draggable ${track.uri === entry.highlight ? 'highlighted' : ''}`} onDoubleClick={() => onPlay(tracks[index].id, tracks)} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, index }) }}>
         <span>{track.trackNo ?? index + 1}</span>
         <span>{name}</span>
@@ -416,6 +401,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   const [searchState, setSearchState] = useState(() => restore?.origin.kind === 'spotify' ? restore.origin.search : createSpotifySearchState(query))
   const searchStateRef = useRef(searchState)
   const [adding, setAdding] = useState<Set<string>>(new Set())
+  const membershipChanged = useRef<((uri: string) => void) | null>(null)
   const pendingMembership = useRef(new Set<string>())
   const [playingAlbum, setPlayingAlbum] = useState<string>()
   const [membership, setMembership] = useState<Record<string, boolean>>({})
@@ -467,6 +453,8 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
     setAdding(pendingEntities(pendingMembership.current))
     try {
       await action()
+      // The page that started this write may have closed and reopened.
+      membershipChanged.current?.(uri)
       return true
     } catch {
       setMembership((current) => {
@@ -509,7 +497,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
   if (!route) return <div className="spotify-stub" aria-busy="true" />
   const { backTo } = route
   if (searching) return <div className="spotify-stub"><Trans>Searching Spotify…</Trans></div>
-  if (top?.kind === 'album') return <SpotifyAlbumPage key={top.uri} entry={top} backTo={backTo} adding={adding.has(top.uri)} membership={membership} playingUri={playingUri} onBack={back} onArtist={(id) => open({ kind: 'artist', id })} onAdd={add} onRemove={remove} onAddTrack={addTrack} onRemoveTrack={removeTrack} onPlay={play} onPlaylist={onPlaylist} onError={onError} />
+  if (top?.kind === 'album') return <SpotifyAlbumPage key={top.uri} entry={top} backTo={backTo} pending={adding} membershipChanged={membershipChanged} membership={membership} playingUri={playingUri} onBack={back} onArtist={(id) => open({ kind: 'artist', id })} onAdd={add} onRemove={remove} onAddTrack={addTrack} onRemoveTrack={removeTrack} onPlay={play} onPlaylist={onPlaylist} onError={onError} />
   if (top?.kind === 'artist') return <SpotifyArtistPage key={top.id} id={top.id} backTo={backTo} adding={adding} membership={membership} onBack={back} onAlbum={pushAlbum} onAdd={add} onRemove={remove} onPlaylist={onPlaylist} onError={onError} />
   const tab = searchState.tab
   const counts = {
