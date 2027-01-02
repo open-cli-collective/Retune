@@ -810,3 +810,9 @@ panes are enabled, and the focused track when finishing or filtering.
 The returned positions are zero-based. Reordering restores by URI and
 original position when available, then by URI. Labels, scrolling and the
 extra row for “All” belong to the window.
+
+For a complete native source without a query or facet restrictions, sorting
+returns source positions directly. Apply played and rating filters to those
+positions after sorting. This skips the facet projection and ID map. The
+source and its revision stay pinned for playback. Text and facet restrictions
+continue through the shared inspection path.

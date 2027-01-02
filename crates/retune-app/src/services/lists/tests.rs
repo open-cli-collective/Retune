@@ -667,3 +667,44 @@ async fn song_navigation_rejects_superseded_reads_and_owns_focus() {
         .unwrap();
     assert_eq!(browser.groups().rows.len(), 0);
 }
+
+#[tokio::test]
+async fn full_source_sorts_and_activity_filters_match_serialized_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = library(4001);
+    lib.remove_uris(&["file:///missing/7.mp3".into()]);
+    let services = services(dir.path(), lib);
+    services
+        .library
+        .record_play("file:///missing/100.mp3", 7)
+        .unwrap();
+    let base = services.track_list(ListSource::Library).await.unwrap();
+    services
+        .click_track_star(base.get(12).unwrap().id.unwrap(), 4)
+        .await
+        .unwrap();
+    for (column, played, rated) in [
+        (Some(SortColumn::Name), None, None),
+        (Some(SortColumn::Time), Some(false), None),
+        (Some(SortColumn::Rating), None, Some(true)),
+        (None, Some(true), None),
+        (Some(SortColumn::Album), None, None),
+    ] {
+        let filter = TrackFilter {
+            played,
+            rated,
+            ..Default::default()
+        };
+        let sort = Sort { column, desc: true };
+        let page = services.tracks(filter.clone(), sort).await.unwrap();
+        let list = services.library_list(filter, sort).await.unwrap();
+        assert_eq!(list.len(), page.tracks.len());
+        for (i, t) in page.tracks.iter().enumerate() {
+            assert_eq!(list.get(i).unwrap().uri, t.uri);
+            assert_eq!(
+                base.get(list.source_row(i).unwrap()).unwrap().id,
+                Some(t.id)
+            );
+        }
+    }
+}
