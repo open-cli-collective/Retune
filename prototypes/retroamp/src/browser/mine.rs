@@ -472,19 +472,18 @@ impl Browser {
             Pane::Tracks => mine.track_rows.selected,
             _ => None,
         };
-        let all = || mine.browser.references();
         if mine.browser.groups().rows.is_empty() {
             return;
         }
         match action {
             Action::Play => {
-                let tracks = all();
-                self.play(move |_| async { Ok(tracks) }, chosen, cx);
+                let intent = mine.browser.playback(chosen);
+                self.play_with(move |on| async move { intent.play(&on).await }, cx);
             }
             Action::Add => {
-                let tracks = match chosen.and_then(|row| mine.song(row)) {
-                    Some(song) => vec![song.reference()],
-                    None => all(),
+                let tracks = match chosen.and_then(|row| mine.browser.reference(row)) {
+                    Some(track) => vec![track],
+                    None => mine.browser.references(),
                 };
                 self.add(move |_| async { Ok(tracks) }, cx);
             }
