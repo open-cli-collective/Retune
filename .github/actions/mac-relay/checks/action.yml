@@ -50,7 +50,8 @@ runs:
       shell: bash
 
     # Both players in debug and release do not fit on the Mac Relay disk.
-    - name: Free disk space
+    - name: Free disk space before packaging
+      if: inputs.checks-only != 'true'
       run: |
         cargo clean --profile dev --manifest-path prototypes/retroamp/Cargo.toml
         df -h .

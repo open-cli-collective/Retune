@@ -88,6 +88,15 @@ required(macJob, "Build native bundle\n      if: inputs.version == '' && inputs.
 required(macJob, "Verify native bundle output\n      if: inputs.version != '' || inputs.checks-only != 'true'")
 required(read(`${relay}/checks/action.yml`), "if: inputs.checks-only != 'true'\n      run: cargo test --workspace --release --locked")
 
+// PRs only read the base branch cache. A hit must never skip PR checks.
+const warm = read(`${workflowDirectory}/integration-cache.yml`)
+required(warm, 'branches: [perf/shared-review-controller]')
+required(warm, 'task: integration')
+required(macJob, "inputs.version == '' && inputs.checks-only == 'true' && 'integration-debug-v1' || 'native-bundles'")
+required(macJob, "github.event_name == 'push' && github.ref == 'refs/heads/perf/shared-review-controller'")
+required(macJob, "github.event_name == 'pull_request' || steps.cache.outputs.cache-hit != 'true'")
+required(read(`${relay}/checks/action.yml`), "Free disk space before packaging\n      if: inputs.checks-only != 'true'")
+
 // GitHub only finds release-jobs.yml at a commit that a branch or tag contains.
 // A squash merge leaves the pull request's own commits on neither, and then no
 // release can start. So the pin must already be on main.

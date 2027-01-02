@@ -86,7 +86,15 @@ Clippy and debug tests. CI also compiles the example frontend outside the
 repository. The target branch determines what follows.
 
 - `perf/shared-review-controller` is the integration branch. Its
-  `integration / build` job stops after those checks.
+  `integration / build` job stops after those checks. It omits Rust debug
+  symbols, keeps debug assertions and retains both workspaces' debug
+  dependencies. The `integration-cache.yml` workflow seeds the separate
+  `integration-debug-v1` cache on pushes to this branch that change Cargo
+  manifests, lockfiles, toolchain, Cargo configuration or cache setup.
+  PRs only read this cache and always run the checks. If the cache expires
+  or stable Rust changes, the next qualifying push refreshes it. To refresh
+  sooner, rerun a matching cache workflow if GitHub still offers a rerun.
+  A miss still runs the full checks.
 - All other targets, including `main`, run `macos / build`. This adds
   release-mode Rust tests for the native credential store and builds and
   verifies the app bundle, including the Retroamp executable.
