@@ -447,8 +447,7 @@ impl Browser {
                 View::Playlist(id) => on.playlist_songs(id, sort).await,
                 _ => on.library_songs(view.filter(), sort).await,
             }?;
-            songs.prepare_search();
-            Ok(songs)
+            songs.prepare_search().await
         };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| {
             this.mine.loaded = true;
@@ -459,14 +458,16 @@ impl Browser {
                     this.mine.simulated.clear();
                     // Rows hold places in the old songs until they are arranged.
                     let track = this.mine.track_rows.selected;
-                    let uri =
-                        track.and_then(|row| this.mine.song(row).map(|song| song.uri.to_owned()));
+                    let uri = track
+                        .and_then(|row| this.mine.groups.rows.get(row))
+                        .and_then(|&at| this.mine.songs.uri(at))
+                        .map(str::to_owned);
                     this.mine.songs = songs;
                     this.mine.groups.rows.clear();
                     this.filter(cx);
                     this.mine.track_rows.selected = uri.and_then(|uri| {
                         let mut found = this.mine.groups.rows.iter();
-                        found.position(|&at| this.mine.songs.get(at).is_some_and(|s| s.uri == uri))
+                        found.position(|&at| this.mine.songs.uri(at) == Some(uri.as_str()))
                     });
                 }
                 Err(error) => this.say(words(error), cx),
@@ -592,7 +593,7 @@ impl Browser {
                 .groups
                 .rows
                 .iter()
-                .map(|&at| mine.songs.get(at).expect("selected row").reference());
+                .map(|&at| mine.songs.reference(at).expect("selected row"));
             songs.collect::<Vec<_>>()
         };
         if mine.groups.rows.is_empty() {

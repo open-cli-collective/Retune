@@ -102,8 +102,34 @@ impl SongList {
     }
 
     /// Optional warmup on a worker before giving a searchable list to a window.
-    pub fn prepare_search(&self) {
-        self.search_text();
+    pub async fn prepare_search(self) -> Result<Self, UserMessage> {
+        crate::tasks::spawn_blocking(move || {
+            self.search_text();
+            self
+        })
+        .await
+        .map_err(|e| e.to_string().into())
+    }
+
+    /// Access identity without resolving ratings or constructing a display row.
+    pub fn uri(&self, at: usize) -> Option<&str> {
+        match &self.storage {
+            Storage::Pinned(list) => Some(list.get(at)?.uri),
+            Storage::Scan(tracks) => Some(&tracks.get(at)?.uri),
+        }
+    }
+
+    pub fn reference(&self, at: usize) -> Option<TrackRef> {
+        match &self.storage {
+            Storage::Pinned(list) => {
+                let row = list.get(at)?;
+                Some(
+                    row.id
+                        .map_or_else(|| TrackRef::Uri(row.uri.to_owned()), TrackRef::Id),
+                )
+            }
+            Storage::Scan(tracks) => Some(TrackRef::Id(tracks.get(at)?.id)),
+        }
     }
 
     fn search_text(&self) -> &SearchText {

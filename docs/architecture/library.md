@@ -788,13 +788,15 @@ scan fallback, activity-sensitive views after changes, or a new catalog.
 Playlist membership and settings still require independent invalidation.
 
 `SongList::groups` evaluates the query once per list entry, then narrows the
-remaining positions by genre, artist and album. Genre search follows pane or
-column visibility and excludes the placeholder for missing genres. The
-application repairs selections as choices disappear. Positions preserve
+remaining positions by genre, artist and album. Retroamp searches
+genres when the pane or column is enabled, even if the column does not fit. It excludes the placeholder
+for missing genres. The application repairs selections as choices disappear. Positions preserve
 display order, so a client can locate the same occurrence by binary search.
 Grouping skips inherited rating lookup. Displaying a song includes it.
 
 Search text uses one UTF-8 buffer and a byte end per entry. Offsets isolate
 adjacent songs, even for multi-byte lowercase expansions. The first query
-builds it on demand. Retroamp calls `prepare_search` in the loading task
-to keep that work off the window thread. Activity refreshes reuse it.
+builds it on demand. Retroamp calls `prepare_search` during loading to build
+the text on the blocking pool. Activity refreshes reuse that buffer. Play
+and selection restoration look up IDs and URIs directly, without resolving
+album ratings.
