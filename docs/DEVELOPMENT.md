@@ -92,8 +92,9 @@ repository. The target branch determines what follows.
   `integration-debug-v1` cache on pushes to this branch that change Cargo
   manifests, lockfiles, toolchain, Cargo configuration or cache setup.
   PRs only read this cache and always run the checks. If the cache expires
-  or stable Rust changes, rerun the latest successful cache workflow on
-  the branch with matching dependencies. A miss still runs the full checks.
+  or stable Rust changes, the next qualifying push refreshes it. To refresh
+  sooner, rerun a matching cache workflow if GitHub still offers a rerun.
+  A miss still runs the full checks.
 - All other targets, including `main`, run `macos / build`. This adds
   release-mode Rust tests for the native credential store and builds and
   verifies the app bundle, including the Retroamp executable.
